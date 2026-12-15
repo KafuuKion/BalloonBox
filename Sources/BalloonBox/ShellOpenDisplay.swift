@@ -64,7 +64,9 @@ struct ShellOpenDisplay: Sendable {
     init(shell: InflationShell, source: ShellOpenSource, cut: Double, outer: [RoundOpenSource.Endpoint: ShellWalls.Wall],
          surfaces: [RoundOpenSource.Endpoint: TriangleTree], innerPuffed: ShellWalls.Wall,
          lowerVolumes: (puffed: Double, normal: Double), upper: (normal: Key, max: Key), between: [Key],
-         starts: [RoundOpenSource.Endpoint: [[SIMD3<Double>]]], levels: Int) throws {
+         starts: [RoundOpenSource.Endpoint: [[SIMD3<Double>]]], levels: Int,
+         cancellation: OpenBalloonFitCancellation? = nil) throws {
+        try Task.checkCancellation()
         let stencil = SubdivisionStencil(nodeCount: shell.rest.count, triangles: shell.triangles, boundary: shell.fixed, levels: levels)
         self.stencil = stencil
         self.levels = levels
@@ -78,9 +80,11 @@ struct ShellOpenDisplay: Sendable {
         let fineNeighbours = Self.neighbours(stencil.triangles, count: stencil.vertexCount)
         // MAX before Normal: where Normal's registration leaves the eye shut, it is registered again there from MAX as drawn.
         for endpoint in [RoundOpenSource.Endpoint.puffed, .max, .normal] {
+            try Task.checkCancellation()
             let surface = surfaces[endpoint]!
             var coarse = Self.registered(onto: surface, rest: shell.rest, starts: starts[endpoint]!, triangles: shell.triangles,
-                                         fixed: shell.fixed)
+                                         fixed: shell.fixed, cancellation: cancellation)
+            try Task.checkCancellation()
             var fine = Self.register(stencil.apply(coarse), triangles: stencil.triangles, fixed: stencil.boundary,
                                      onto: surface, rounds: [1, 0.3, 0.1])
             if endpoint == .normal, let maxDrawn = targets[.max] {
@@ -157,7 +161,7 @@ struct ShellOpenDisplay: Sendable {
         let fineBead = ShellWalls.bead(of: source.shapes[.puffed]!, below: cut)
         let beadFaces = outer[.puffed]!.flipped ? fineBead.triangles.map { SIMD3($0.x, $0.z, $0.y) } : fineBead.triangles
         let beadTree = TriangleTree(vertices: fineBead.vertices, triangles: beadFaces)
-        let coarse = SurfaceCoarsener.coarsen(vertices: fineBead.vertices, triangles: beadFaces, edge: 0.3e-3, onto: beadTree,
+        let coarse = try SurfaceCoarsener.coarsen(vertices: fineBead.vertices, triangles: beadFaces, edge: 0.3e-3, onto: beadTree,
                                               smoothing: 2)
         let beadNormals = ShellOpenFit.vertexNormals(coarse.vertices, coarse.triangles)
         let base = UInt32(2 * stencil.vertexCount)
@@ -189,7 +193,7 @@ struct ShellOpenDisplay: Sendable {
         neck = Self.neck(stencil: stencil, maxPhysics: upper.max.positions, maxOffsets: corrections[1].offsets,
                          neighbours: fineNeighbours, centre: loopCentre, bead: bead.positions)
         smoothingEnds = Self.ends(of: smoothingPlan, weights: smoothing.weights, stencil: stencil, normalDrawn: targets[.normal]!,
-                                  maxPhysics: upper.max.positions, maxOffsets: corrections[1].offsets, centre: loopCentre, bead: bead.positions)
+                                  maxPhysics: upper.max.positions, maxOffsets: corrections[1].offsets, centre: loopCentre, bead: bead.positions, fairEye: source.family == .treble)
     }
 
     /// Rings around MAX's sharp corners (`Pleats.sharpCorners`) over which its correction is smoothed for the way's end.
@@ -204,13 +208,14 @@ struct ShellOpenDisplay: Sendable {
     /// band's width beyond the neck's reach. Built the same way from a fit and from a snapshot.
     private static func ends(of plan: SmoothingPlan, weights: [Double], stencil: SubdivisionStencil, normalDrawn: [SIMD3<Double>],
                              maxPhysics: [SIMD3<Double>], maxOffsets: [SIMD3<Double>], centre: SIMD3<Double>,
-                             bead: [SIMD3<Float>]) -> SmoothingEnds {
-        guard !plan.slots.isEmpty else { return SmoothingEnds(normal: [], max: [], byWay: []) }
+                             bead: [SIMD3<Float>], fairEye: Bool) -> SmoothingEnds {
+        guard !plan.slots.isEmpty else { return SmoothingEnds(normal: [], max: [], byWay: [], eyeWeights: []) }
         let max = stencil.apply(maxPhysics)
         var slot: [Int32: Int] = [:]
         for i in 0..<plan.smoothed { slot[plan.slots[i]] = i }
         var crumpled = [Bool](repeating: false, count: plan.smoothed)
-        for v in Pleats(stencil.triangles).sharpCorners(zip(max, maxOffsets).map { $0 + $1 }) { if let i = slot[v] { crumpled[i] = true } }
+        let maxDrawn = zip(max, maxOffsets).map { $0 + $1 }
+        for v in Pleats(stencil.triangles).sharpCorners(maxDrawn) { if let i = slot[v] { crumpled[i] = true } }
         for _ in 0..<crumpleRings {
             let front = crumpled
             for i in 0..<plan.smoothed where front[i] {
@@ -225,14 +230,24 @@ struct ShellOpenDisplay: Sendable {
             let t = Swift.min(Swift.max(((d.x * d.x + d.y * d.y).squareRoot() + d.z - ShellOpenNeck.reach) / ShellOpenNeck.band, 0), 1)
             return t * t * (3 - 2 * t)
         }
+        // Keep the narrow throat on its existing path. The softer crease extends onto the sides of the curl.
+        let maxHeight = fairEye ? (maxDrawn.map(\.z).max() ?? 0) : 0
+        let eyeWeights: [Double] = fairEye ? weights.indices.map { i in
+            let v = Int(plan.slots[i])
+            guard byWay[i] == 1, maxDrawn[v].z > 0.45 * maxHeight else { return 0.0 }
+            let depth = Swift.min(abs(normalDrawn[v].y - centre.y), abs(maxDrawn[v].y - centre.y))
+            let t = Swift.min(Swift.max((depth - 16e-3) / 10e-3, 0), 1)
+            return weights[i].squareRoot() * t * t * (3 - 2 * t)
+        } : []
         return SmoothingEnds(normal: plan.slots.map { normalDrawn[Int($0)] },
-                             max: plan.slots.indices.map { max[Int(plan.slots[$0])] + offsets[$0] }, byWay: byWay)
+                             max: plan.slots.indices.map { max[Int(plan.slots[$0])] + offsets[$0] }, byWay: byWay, eyeWeights: eyeWeights)
     }
 
     struct SmoothingEnds: Sendable {
         let normal: [SIMD3<Double>]
         let max: [SIMD3<Double>]
         let byWay: [Double]
+        let eyeWeights: [Double]
     }
 
     /// The neck's fairing from the drawn MAX, built the same way from a fit and from a snapshot.
@@ -276,7 +291,7 @@ struct ShellOpenDisplay: Sendable {
 
     /// Rebuilds the display of a stored model over its membrane; nil when the snapshot does not fit it. `maxPhysics` is
     /// the physics' pose at MAX.
-    init?(snapshot s: Snapshot, shell: InflationShell, maxPhysics: [SIMD3<Double>]) {
+    init?(snapshot s: Snapshot, shell: InflationShell, maxPhysics: [SIMD3<Double>], fairEye: Bool) {
         let stencil = SubdivisionStencil(nodeCount: shell.rest.count, triangles: shell.triangles, boundary: shell.fixed, levels: s.levels)
         let count = stencil.vertexCount
         let vertexLimit = UInt32(2 * count + s.beadPositions.count)
@@ -298,7 +313,8 @@ struct ShellOpenDisplay: Sendable {
         smoothing = (s.smoothVertices, s.smoothWeights)
         smoothingPlan = SmoothingPlan(vertices: s.smoothVertices, neighbours: neighbours)
         smoothingEnds = Self.ends(of: smoothingPlan, weights: s.smoothWeights, stencil: stencil, normalDrawn: s.normalDrawn,
-                                  maxPhysics: maxPhysics, maxOffsets: s.correctionOffsets[1], centre: s.loopCentre, bead: s.beadPositions)
+                                  maxPhysics: maxPhysics, maxOffsets: s.correctionOffsets[1], centre: s.loopCentre, bead: s.beadPositions,
+                                  fairEye: fairEye)
         slackPuffed = s.slackPuffed
         corners = Corners(stencil.triangles, count: count)
         restArea = Self.vertexAreas(s.slackPuffed, stencil, corners)
@@ -380,7 +396,7 @@ struct ShellOpenDisplay: Sendable {
         guard chunks > 1 else { if count > 0 { body(0..<count) }; return }
         withoutActuallyEscaping(body) { body in
             let shared = SharedBody(run: body)
-            DispatchQueue.concurrentPerform(iterations: chunks) { c in shared.run(c * chunk..<Swift.min(count, (c + 1) * chunk)) }
+            DiagnosticParallel.perform(iterations: chunks) { c in shared.run(c * chunk..<Swift.min(count, (c + 1) * chunk)) }
         }
     }
 
@@ -437,13 +453,20 @@ struct ShellOpenDisplay: Sendable {
         }
         var departure = plan.slots.indices.map { surface[Int(plan.slots[$0])] - way[$0] }
         Self.jacobi(&departure, plan: plan, factors: smoothing.weights.map { 0.5 * strength * $0 })
-        for i in 0..<plan.smoothed { surface[Int(plan.slots[i])] = way[i] + departure[i] }
+        // Soften the remaining shallow creases near the eye itself between Normal and MAX.
+        // The weight falls across the patch and at both approved endpoints.
+        var patch = way.indices.map { way[$0] + departure[$0] }
+        if !ends.eyeWeights.isEmpty {
+            let window = 4 * w * (1 - w)
+            Self.jacobi(&patch, plan: plan, factors: ends.eyeWeights.map { 0.5 * window * $0 }, steps: 7)
+        }
+        for i in 0..<plan.smoothed { surface[Int(plan.slots[i])] = patch[i] }
     }
 
     /// `smoothingSteps` Jacobi steps over values at a plan's slots: each smoothed slot moves `factors` of the way to its
     /// neighbours' mean, the slots around the region staying put. The steps alternate between two buffers; each vertex
     /// sums its neighbours in the same order as ever, so the result is the same.
-    private static func jacobi(_ values: inout [SIMD3<Double>], plan: SmoothingPlan, factors: [Double]) {
+    private static func jacobi(_ values: inout [SIMD3<Double>], plan: SmoothingPlan, factors: [Double], steps: Int = smoothingSteps) {
         guard plan.smoothed > 0 else { return }
         var current = values
         var next = current
@@ -451,7 +474,7 @@ struct ShellOpenDisplay: Sendable {
             plan.ring.withUnsafeBufferPointer { ring in
                 plan.counts.withUnsafeBufferPointer { counts in
                     factors.withUnsafeBufferPointer { factors in
-                        for _ in 0..<Self.smoothingSteps {
+                        for _ in 0..<steps {
                             current.withUnsafeBufferPointer { x in
                                 next.withUnsafeMutableBufferPointer { y in
                                     for i in 0..<plan.smoothed {
@@ -549,22 +572,28 @@ struct ShellOpenDisplay: Sendable {
         mesh(taut(nodes: nodes, volume: volume, upper: upper), dent: dent, outside: obstacles)
     }
 
-    func mesh(_ taut: Taut, dent: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle]) -> PhotoMesh {
+    func mesh(_ taut: Taut, dent: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle],
+              floor: ShellDent.Floor? = nil) -> PhotoMesh {
         var surface = taut.surface
         let moved = stencil.apply(dent)
         for v in surface.indices where moved[v] != .zero {
             surface[v] += moved[v]
             for obstacle in obstacles { surface[v] = obstacle.keepingOutside(surface[v]) }
+            // Use the floor-corrected outer wall when computing its normals and the inner wall's offset.
+            if let floor, !stencil.boundary[v], floor.distance(taut.surface[v]) > ShellDent.reach {
+                surface[v] += floor.drawingLift(at: surface[v]) * floor.normal
+            }
         }
         // The wall keeps the thickness of the undented surface: the dent's own stretch is a few per cent at most.
-        return mesh(surface, thickness: taut.thickness)
+        return mesh(surface, thickness: taut.thickness, floor: floor.map { ($0, taut.surface) })
     }
 
     func mesh(collapse: Double) -> PhotoMesh {
         mesh(slackSurface(collapse: collapse), thickness: [Double](repeating: restThickness, count: stencil.vertexCount))
     }
 
-    private func mesh(_ surface: [SIMD3<Double>], thickness: [Double]) -> PhotoMesh {
+    private func mesh(_ surface: [SIMD3<Double>], thickness: [Double],
+                      floor: (plane: ShellDent.Floor, undented: [SIMD3<Double>])? = nil) -> PhotoMesh {
         let normals = ShellOpenFit.vertexNormals(surface, stencil.triangles)
         let count = surface.count
         var positions = [SIMD3<Float>](repeating: .zero, count: vertexCount)
@@ -572,9 +601,16 @@ struct ShellOpenDisplay: Sendable {
         // The rolled lip keeps at least P's wall.
         var walls = [Float](repeating: Float(restThickness), count: vertexCount)
         for v in 0..<count {
-            positions[v] = Self.app(surface[v])
+            let outer = surface[v]
+            var inner = outer - thickness[v] * normals[v]
+            // Like the solver, the floor supports wall that stood clear of it. The fixed mouth and bead stay put.
+            if let (plane, undented) = floor, outer != undented[v], !stencil.boundary[v],
+               plane.distance(undented[v]) > ShellDent.reach {
+                inner += plane.drawingLift(at: inner) * plane.normal
+            }
+            positions[v] = Self.app(outer)
             vertexNormals[v] = Self.app(normals[v])
-            positions[count + v] = Self.app(surface[v] - thickness[v] * normals[v])
+            positions[count + v] = Self.app(inner)
             vertexNormals[count + v] = -vertexNormals[v]
             walls[v] = Float(thickness[v])
             walls[count + v] = walls[v]
@@ -598,7 +634,9 @@ struct ShellOpenDisplay: Sendable {
         }
         indices += bead.indices
         indices += joins
-        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals, wallThickness: walls)
+        let sideFaces = stencil.triangles.count
+        let faces = PhotoMesh.LatexFaces(innerWall: sideFaces..<(2 * sideFaces), rolledLip: [(2 * sideFaces)..<(indices.count / 3)])
+        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals, wallThickness: walls, latexFaces: faces)
     }
 
     // MARK: Helpers
@@ -631,6 +669,7 @@ struct ShellOpenDisplay: Sendable {
         let surfaceNormals = ShellOpenFit.vertexNormals(surface.vertices, surface.triangles)
         let pleats = Pleats(triangles)
         for stiffness in rounds {
+            if Task.isCancelled { return x }
             let current = zip(x, d).map { $0 + $1 }
             let normals = ShellOpenFit.vertexNormals(current, triangles)
             // Reverse matches, gathered per chunk and then summed: per vertex the agreeing pulls and their weight.
@@ -639,7 +678,7 @@ struct ShellOpenDisplay: Sendable {
             var partial = [[(SIMD3<Double>, Double)]](repeating: [], count: chunks)
             partial.withUnsafeMutableBufferPointer { buffer in
                 let out = Rows(base: buffer.baseAddress!)
-                DispatchQueue.concurrentPerform(iterations: chunks) { chunk in
+                DiagnosticParallel.perform(iterations: chunks) { chunk in
                     var sums = [(SIMD3<Double>, Double)](repeating: (.zero, 0), count: n)
                     for k in stride(from: chunk, to: samples.count, by: chunks) {
                         let point = surface.vertices[samples[k]]
@@ -662,7 +701,7 @@ struct ShellOpenDisplay: Sendable {
             weight.withUnsafeMutableBufferPointer { w in
                 goal.withUnsafeMutableBufferPointer { g in
                     let (wOut, gOut) = (Rows(base: w.baseAddress!), Rows(base: g.baseAddress!))
-                    DispatchQueue.concurrentPerform(iterations: 16) { chunk in
+                    DiagnosticParallel.perform(iterations: 16) { chunk in
                         for i in stride(from: chunk, to: free.count, by: 16) {
                             let v = free[i]
                             let hit = surface.closest(to: current[v])
@@ -839,7 +878,7 @@ struct ShellOpenDisplay: Sendable {
             }
             offset.withUnsafeMutableBufferPointer { buffer in
                 let out = Rows(base: buffer.baseAddress!)
-                DispatchQueue.concurrentPerform(iterations: 16) { chunk in
+                DiagnosticParallel.perform(iterations: 16) { chunk in
                     for i in stride(from: chunk, to: free.count, by: 16) {
                         let v = free[i]
                         var travel = out.base[v] - initial[v]
@@ -1164,7 +1203,7 @@ struct ShellOpenDisplay: Sendable {
             let smoothed = y
             y.withUnsafeMutableBufferPointer { buffer in
                 let out = Rows(base: buffer.baseAddress!)
-                DispatchQueue.concurrentPerform(iterations: 16) { chunk in
+                DiagnosticParallel.perform(iterations: 16) { chunk in
                     for i in stride(from: chunk, to: patch.count, by: 16) {
                         let v = patch[i]
                         let hit = surface.closest(to: smoothed[v])
@@ -1184,15 +1223,18 @@ struct ShellOpenDisplay: Sendable {
     /// larger poses scaled down are others, as the physics may round off a feature the approved shape keeps
     /// (Treble's eye is a slit at Normal and open beyond it), and every pose holds the same material points.
     static func registered(onto surface: TriangleTree, rest: [SIMD3<Double>], starts: [[SIMD3<Double>]],
-                           triangles: [SIMD3<Int32>], fixed: [Bool]) -> [SIMD3<Double>] {
+                           triangles: [SIMD3<Int32>], fixed: [Bool],
+                           cancellation: OpenBalloonFitCancellation?) -> [SIMD3<Double>] {
         let probes = Array(stride(from: 0, to: surface.vertices.count, by: Swift.max(1, surface.vertices.count / 20000)))
         let pleats = Pleats(triangles)
         var results = [(score: Double, positions: [SIMD3<Double>])](repeating: (.infinity, []), count: starts.count)
         results.withUnsafeMutableBufferPointer { buffer in
             let out = Rows(base: buffer.baseAddress!)
-            DispatchQueue.concurrentPerform(iterations: starts.count) { k in
+            DiagnosticParallel.perform(iterations: starts.count) { k in
+                if cancellation?.isCancelled == true { return }
                 let x = registerFromRest(rest: rest, start: starts[k], triangles: triangles, fixed: fixed, onto: surface,
-                                         stiffnesses: [1, 0.5, 0.25])
+                                         stiffnesses: [1, 0.5, 0.25], cancellation: cancellation)
+                if cancellation?.isCancelled == true { return }
                 var near = x.indices.filter { !fixed[$0] }.map { surface.closest(to: x[$0]).distanceSquared.squareRoot() }
                 let tree = TriangleTree(vertices: x, triangles: triangles)
                 var cover = probes.map { tree.closest(to: surface.vertices[$0]).distanceSquared.squareRoot() }
@@ -1204,6 +1246,7 @@ struct ShellOpenDisplay: Sendable {
                 out.base[k] = (score.isFinite ? score : .infinity, x)
             }
         }
+        if cancellation?.isCancelled == true { return starts[0] }
         return results.min { $0.score < $1.score }!.positions
     }
 
@@ -1215,7 +1258,8 @@ struct ShellOpenDisplay: Sendable {
     /// Matches as in `register`: nearest points trusted as far as the surfaces face alike, and surface samples
     /// pulling their nearest node. Held nodes stay where `start` has them.
     static func registerFromRest(rest: [SIMD3<Double>], start: [SIMD3<Double>], triangles: [SIMD3<Int32>], fixed: [Bool],
-                                 onto surface: TriangleTree, stiffnesses: [Double], iterations: Int = 4) -> [SIMD3<Double>] {
+                                 onto surface: TriangleTree, stiffnesses: [Double], iterations: Int = 4,
+                                 cancellation: OpenBalloonFitCancellation? = nil) -> [SIMD3<Double>] {
         let n = rest.count
         // Each side in its own units, centred and scaled to unit spread, so the stiffness means the same for any size.
         func normalisation(_ x: [SIMD3<Double>]) -> (centre: SIMD3<Double>, scale: Double) {
@@ -1268,10 +1312,17 @@ struct ShellOpenDisplay: Sendable {
         let surfaceNormals = ShellOpenFit.vertexNormals(surface.vertices, surface.triangles)
         let free = (0..<n).filter { !fixed[$0] }
         func positions() -> [SIMD3<Double>] {
-            (0..<n).map { i in centre + scale * (maps[i][0] * v[i].x + maps[i][1] * v[i].y + maps[i][2] * v[i].z + maps[i][3]) }
+            (0..<n).map { i in
+                let x: SIMD3<Double> = maps[i][0] * v[i].x
+                let y: SIMD3<Double> = maps[i][1] * v[i].y
+                let z: SIMD3<Double> = maps[i][2] * v[i].z
+                let mapped = x + y + z + maps[i][3]
+                return centre + scale * mapped
+            }
         }
         for stiffness in stiffnesses {
             for _ in 0..<iterations {
+                if Task.isCancelled || cancellation?.isCancelled == true { return start }
                 let current = positions()
                 let normals = ShellOpenFit.vertexNormals(current, triangles)
                 var weight = [Double](repeating: 0, count: n)

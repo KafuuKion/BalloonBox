@@ -1,5 +1,6 @@
 import Compression
 import Foundation
+import zlib
 
 /// Reads stored and deflated entries of an ordinary (non-ZIP64) zip archive, such as an asset
 /// handoff or a NumPy `.npz`.
@@ -19,6 +20,7 @@ struct ZipArchiveReader {
     struct Entry {
         let name: String
         let method: UInt16
+        let checksum: UInt32
         let compressedSize: Int
         let size: Int
         let localHeaderOffset: Int
@@ -57,6 +59,7 @@ struct ZipArchiveReader {
             let nameBytes = data.subdata(in: (data.startIndex + offset + 46)..<(data.startIndex + offset + 46 + nameLength))
             entries.append(Entry(name: String(decoding: nameBytes, as: UTF8.self),
                                  method: Self.uint16(data, offset + 10),
+                                 checksum: Self.uint32(data, offset + 16),
                                  compressedSize: Int(Self.uint32(data, offset + 20)),
                                  size: Int(Self.uint32(data, offset + 24)),
                                  localHeaderOffset: Int(Self.uint32(data, offset + 42))))
@@ -79,13 +82,19 @@ struct ZipArchiveReader {
         let start = header + 30 + Int(Self.uint16(data, header + 26)) + Int(Self.uint16(data, header + 28))
         guard start + entry.compressedSize <= data.count else { throw ReadError.corrupt(entry.name) }
         let range = (data.startIndex + start)..<(data.startIndex + start + entry.compressedSize)
+        let output: Data
         switch entry.method {
         case 0:
-            return data.subdata(in: range)
+            guard entry.size == entry.compressedSize else { throw ReadError.corrupt(entry.name) }
+            output = data.subdata(in: range)
         case 8:
-            guard entry.size > 0 else { return Data() }
-            var output = Data(count: entry.size)
-            let written = output.withUnsafeMutableBytes { destination in
+            guard entry.size > 0 else {
+                guard entry.checksum == 0 else { throw ReadError.corrupt(entry.name) }
+                return Data()
+            }
+            guard entry.compressedSize > 0 else { throw ReadError.corrupt(entry.name) }
+            var decoded = Data(count: entry.size)
+            let written = decoded.withUnsafeMutableBytes { destination in
                 data[range].withUnsafeBytes { source in
                     compression_decode_buffer(destination.bindMemory(to: UInt8.self).baseAddress!, entry.size,
                                               source.bindMemory(to: UInt8.self).baseAddress!, entry.compressedSize,
@@ -93,10 +102,15 @@ struct ZipArchiveReader {
                 }
             }
             guard written == entry.size else { throw ReadError.corrupt(entry.name) }
-            return output
+            output = decoded
         default:
             throw ReadError.unsupported(entry.name)
         }
+        let checksum = output.withUnsafeBytes { bytes in
+            crc32(0, bytes.bindMemory(to: UInt8.self).baseAddress, UInt32(bytes.count))
+        }
+        guard checksum == entry.checksum else { throw ReadError.corrupt(entry.name) }
+        return output
     }
 
     private static func uint16(_ data: Data, _ offset: Int) -> UInt16 {
@@ -114,7 +128,7 @@ struct NumPyArray {
     let doubles: [Double]?
     let integers: [Int]?
 
-    init(npy data: Data, name: String) throws {
+    init(npy data: Data, name: String, cancellation: OpenBalloonFitCancellation? = nil) throws {
         let bytes = [UInt8](data.prefix(12))
         guard bytes.count >= 10, bytes[0] == 0x93, Data(bytes[1..<6]) == Data("NUMPY".utf8) else {
             throw ZipArchiveReader.ReadError.corrupt(name)
@@ -137,20 +151,35 @@ struct NumPyArray {
               let shapeEnd = header[shapeStart.upperBound...].firstIndex(of: ")") else {
             throw ZipArchiveReader.ReadError.corrupt(name)
         }
-        shape = header[shapeStart.upperBound..<shapeEnd].split(separator: ",").compactMap {
-            Int($0.trimmingCharacters(in: .whitespaces))
+        let dimensions = header[shapeStart.upperBound..<shapeEnd].split(separator: ",")
+        shape = try dimensions.map { part in
+            guard let value = Int(part.trimmingCharacters(in: .whitespaces)), value >= 0 else {
+                throw ZipArchiveReader.ReadError.corrupt(name)
+            }
+            return value
         }
-        let count = shape.reduce(1, *)
         let body = data.subdata(in: (data.startIndex + headerStart + headerLength)..<data.endIndex)
-        guard body.count >= count * 8 else { throw ZipArchiveReader.ReadError.corrupt(name) }
+        var count = 1
+        for dimension in shape {
+            let product = count.multipliedReportingOverflow(by: dimension)
+            guard !product.overflow else { throw ZipArchiveReader.ReadError.corrupt(name) }
+            count = product.partialValue
+        }
+        guard count <= body.count / 8 else { throw ZipArchiveReader.ReadError.corrupt(name) }
         if header.contains("'descr': '<f8'") {
-            doubles = body.withUnsafeBytes { raw in
-                (0..<count).map { Double(bitPattern: UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self))) }
+            doubles = try body.withUnsafeBytes { raw in
+                try (0..<count).map { index in
+                    if index.isMultiple(of: 4096), cancellation?.isCancelled == true { throw CancellationError() }
+                    return Double(bitPattern: UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: index * 8, as: UInt64.self)))
+                }
             }
             integers = nil
         } else if header.contains("'descr': '<i8'") {
-            integers = body.withUnsafeBytes { raw in
-                (0..<count).map { Int(Int64(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 8, as: Int64.self))) }
+            integers = try body.withUnsafeBytes { raw in
+                try (0..<count).map { index in
+                    if index.isMultiple(of: 4096), cancellation?.isCancelled == true { throw CancellationError() }
+                    return Int(Int64(littleEndian: raw.loadUnaligned(fromByteOffset: index * 8, as: Int64.self)))
+                }
             }
             doubles = nil
         } else {

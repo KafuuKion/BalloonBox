@@ -77,7 +77,7 @@ struct ImportedLocalMembrane {
 
         var isValid: Bool {
             chargeVolume.isFinite && chargeVolume > 0 && velocity.isFinite &&
-                amplitude.isFinite && abs(amplitude) <= DonutAirChamber.expansionAmplitudeLimit
+                amplitude.isFinite && abs(amplitude) <= DonutAirChamber.expansionAmplitudeLimit * Double(SceneObject.scaleRange.upperBound)
         }
     }
 
@@ -502,14 +502,14 @@ struct ImportedLocalMembrane {
     }
 
     func amplitudeLimit(in chamber: DonutAirChamber) -> Double {
-        let limit = DonutAirChamber.expansionAmplitudeLimit
+        let limit = chamber.amplitudeLimit
         guard let anchor = checkpoint.anchor, checkpoint.displacement > 0,
-              simd_distance(anchor, chamber.expansionCenter) < checkpoint.supportRadius + DonutAirChamber.expansionRadius
+              simd_distance(anchor, chamber.expansionCenter) < checkpoint.supportRadius + chamber.patchRadius
         else { return limit }
         // Each compact gradient peaks at 8/(3√3 × radius). Bound their sum when they overlap.
         let compactReciprocalMaximumGradient = 3 * sqrt(3.0) / 8
         let pressFraction = checkpoint.displacement / checkpoint.supportRadius
-        return min(limit, (0.99 * compactReciprocalMaximumGradient - pressFraction) * DonutAirChamber.expansionRadius)
+        return min(limit, (0.99 * compactReciprocalMaximumGradient - pressFraction) * chamber.patchRadius)
     }
 
     private func makePatch(at anchor: SIMD3<Double>, radius: Double) -> [PatchVertex] {

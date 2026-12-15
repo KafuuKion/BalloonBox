@@ -286,10 +286,11 @@ struct PhotoLighting: Equatable, Sendable {
         /// Specular images of the key and the added lights seen along a reflected view direction.
         /// `combine` merges each light's own lobe with the material's roughness.
         func lightReflection(towards reflected: SIMD3<Double>, from viewPoint: SIMD3<Double>,
-                             combine: (Double) -> Double) -> SIMD3<Double> {
+                             crystal: Bool = false, combine: (Double) -> Double) -> SIMD3<Double> {
             // The estimated key behaves as a softbox of exponent 22.
             let keyLobe = combine(22)
-            var radiance = keyLobe == 22 ? studioReflection(towards: reflected)
+            var radiance = crystal ? key * PhotoCrystalLatex.keyReflection(towards: reflected, light: direction)
+                : keyLobe == 22 ? studioReflection(towards: reflected)
                 : key * Self.lobeProfile(simd_dot(reflected, direction), exponent: keyLobe)
             for emitter in emitters {
                 let incidence = emitter.incidence(atView: viewPoint)

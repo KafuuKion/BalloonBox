@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import simd
 
@@ -16,6 +15,8 @@ struct RoundOpenSource: Sendable {
         /// Rings of `RoundOpenSource.ringPoints` points ordered by azimuth, rim first.
         let rings: [[SIMD3<Double>]]
         let pole: SIMD3<Double>
+        /// The midsurface volume closed across the mouth, in cubic metres.
+        let volume: Double
     }
 
     enum LoadError: LocalizedError {
@@ -41,33 +42,15 @@ struct RoundOpenSource: Sendable {
 
     /// Reads a handoff zip, or a folder holding the midsurface files directly or under `authored/round-structure`.
     static func load(from url: URL) throws -> RoundOpenSource {
-        var files: [Endpoint: Data] = [:]
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            for endpoint in Endpoint.allCases {
-                let name = fileName(endpoint)
-                let candidates = [url.appending(path: name), url.appending(path: "authored/round-structure/\(name)")]
-                guard let found = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
-                    throw LoadError.missing(name)
-                }
-                files[endpoint] = try Data(contentsOf: found)
-            }
-        } else {
-            let archive = try ZipArchiveReader(contentsOf: url)
-            for endpoint in Endpoint.allCases {
-                let name = fileName(endpoint)
-                guard let entry = archive.entries.first(where: { $0.name == name || $0.name.hasSuffix("/" + name) }) else {
-                    throw LoadError.missing(name)
-                }
-                files[endpoint] = try archive.contents(of: entry)
-            }
-        }
-        var hasher = SHA256()
+        try decode(OpenBalloonPackage.load(from: url))
+    }
+
+    static func decode(_ package: OpenBalloonPackage) throws -> RoundOpenSource {
+        guard package.family == .round else { throw LoadError.missing(fileName(.deflated)) }
         var shapes: [Endpoint: Shape] = [:]
         for endpoint in Endpoint.allCases {
-            let data = files[endpoint]!
-            hasher.update(data: data)
-            shapes[endpoint] = try shape(npz: data, name: fileName(endpoint))
+            try Task.checkCancellation()
+            shapes[endpoint] = try shape(npz: package.files[endpoint]!, name: fileName(endpoint))
         }
         let roll = shapes[.puffed]!.rings.prefix(attachmentRing + 1).map(meanRadiusAndHeight)
         for endpoint in Endpoint.allCases {
@@ -77,8 +60,12 @@ struct RoundOpenSource: Sendable {
                 throw LoadError.unexpected("\(endpoint.rawValue) 的卷边与 puffed 不同")
             }
         }
-        return RoundOpenSource(shapes: shapes,
-                               fingerprint: hasher.finalize().map { String(format: "%02x", $0) }.joined())
+        let volumes = Endpoint.allCases.map { shapes[$0]!.volume }
+        guard volumes.allSatisfy({ $0.isFinite && $0 > 0 }),
+              zip(volumes, volumes.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw LoadError.unexpected("排空、松弛、正常和最大四态的容积须依次增加")
+        }
+        return RoundOpenSource(shapes: shapes, fingerprint: package.fingerprint)
     }
 
     /// A ring's mean distance from the axis and mean height: its meridian point when the ring is round.
@@ -100,17 +87,24 @@ struct RoundOpenSource: Sendable {
         let rimArray = try array("rim_ids")
         guard let flat = positionArray.doubles, positionArray.shape.count == 2, positionArray.shape[1] == 3,
               let faces = faceArray.integers, let offsets = offsetArray.integers, let rim = rimArray.integers,
-              rim.count == ringPoints else {
+              rim.count == ringPoints, Set(rim).count == ringPoints else {
             throw LoadError.unexpected("\(name) 的数组格式")
         }
         let count = positionArray.shape[0]
         var points = (0..<count).map { SIMD3(flat[3 * $0], flat[3 * $0 + 1], flat[3 * $0 + 2]) }
+        guard flat.allSatisfy(\.isFinite) else { throw LoadError.unexpected("\(name) 的坐标不是有限数") }
         guard rim.allSatisfy({ $0 >= 0 && $0 < count }) else { throw LoadError.unexpected("\(name) 的口沿索引") }
+        guard offsets.count > 1, offsets.first == 0, offsets.last == faces.count,
+              zip(offsets, offsets.dropFirst()).allSatisfy({ start, end in end >= start && end - start >= 3 }) else {
+            throw LoadError.unexpected("\(name) 的面偏移")
+        }
         let mouth = rim.reduce(SIMD3<Double>.zero) { $0 + points[$1] } / Double(rim.count)
         for i in points.indices { points[i] -= mouth }
 
         var neighbours = [[Int]](repeating: [], count: count)
+        var volume = 0.0
         for f in 0..<(offsets.count - 1) {
+            if f.isMultiple(of: 1024) { try Task.checkCancellation() }
             let corners = Array(faces[offsets[f]..<offsets[f + 1]])
             for (k, a) in corners.enumerated() {
                 let b = corners[(k + 1) % corners.count]
@@ -118,12 +112,17 @@ struct RoundOpenSource: Sendable {
                 neighbours[a].append(b)
                 neighbours[b].append(a)
             }
+            let origin = points[corners[0]]
+            for k in 1..<(corners.count - 1) {
+                volume += simd_dot(origin, simd_cross(points[corners[k]], points[corners[k + 1]])) / 6
+            }
         }
         var level = [Int](repeating: -1, count: count)
         var frontier = rim
         for i in rim { level[i] = 0 }
         var levels: [[Int]] = [rim]
         while !frontier.isEmpty {
+            try Task.checkCancellation()
             var next: [Int] = []
             for i in frontier {
                 for j in neighbours[i] where level[j] < 0 {
@@ -141,6 +140,6 @@ struct RoundOpenSource: Sendable {
         let rings = levels.dropLast().map { ring in
             ring.map { points[$0] }.sorted { atan2($0.y, $0.x) < atan2($1.y, $1.x) }
         }
-        return Shape(rings: Array(rings), pole: points[levels.last![0]])
+        return Shape(rings: Array(rings), pole: points[levels.last![0]], volume: abs(volume))
     }
 }

@@ -118,6 +118,17 @@ extension CGImagePropertyOrientation {
 }
 
 struct PhotoMesh: Equatable, Sendable {
+    struct LatexFaces: Equatable, Sendable {
+        let innerWall: Range<Int>
+        let rolledLip: [Range<Int>]
+        var estimatedWallThickness: Double? = nil
+
+        func role(at face: Int) -> RoundNormalH.Role {
+            if rolledLip.contains(where: { $0.contains(face) }) { return .roll }
+            return innerWall.contains(face) ? .innerControl : .body
+        }
+    }
+
     let positions: [SIMD3<Float>]
     let indices: [UInt32]
     var normals: [SIMD3<Float>]? = nil
@@ -128,6 +139,27 @@ struct PhotoMesh: Equatable, Sendable {
     var wallThickness: [Float]? = nil
     /// Per vertex, the glTF TANGENT attribute in the space of `normals`, handedness in w.
     var tangents: [SIMD4<Float>]? = nil
+    /// Display meshes with paired physical walls identify the duplicate optical boundary and the rolled mouth.
+    var latexFaces: LatexFaces? = nil
+
+    var representativeWallThickness: Double? {
+        guard let walls = wallThickness, !walls.isEmpty else { return latexFaces?.estimatedWallThickness }
+        let samples = stride(from: 0, to: walls.count, by: max(1, walls.count / 31)).map { Double(walls[$0]) }
+            .filter { $0.isFinite && $0 > 0 }.sorted()
+        return samples.isEmpty ? nil : samples[samples.count / 2]
+    }
+
+    /// Scale positions and physical wall thickness, keeping source topology and shading attributes.
+    func scaled(by factor: Float, offset: SIMD3<Float> = .zero) -> PhotoMesh {
+        guard factor != 1 || offset != .zero else { return self }
+        let points = offset == .zero ? positions.map { $0 * factor } : positions.map { $0 * factor + offset }
+        let walls = factor == 1 ? wallThickness : wallThickness?.map { $0 * factor }
+        var roles = latexFaces
+        roles?.estimatedWallThickness = latexFaces?.estimatedWallThickness.map { $0 * Double(factor) }
+        return PhotoMesh(positions: points, indices: indices, normals: normals, texcoords: texcoords,
+                         vertexColors: vertexColors, reversesWinding: reversesWinding, wallThickness: walls,
+                         tangents: tangents, latexFaces: roles)
+    }
 
     /// Tangents for a normal map read with texture coordinates `set`: the authored ones, otherwise per-triangle
     /// accumulation of the UV derivatives, made orthogonal to the normal. The handedness in w follows glTF, whose
@@ -230,6 +262,17 @@ struct PhotoObject: Equatable, Sendable {
 
     func isOpaqueFace(_ faceIndex: Int) -> Bool {
         opaqueFaceRanges.contains { $0.contains(faceIndex) }
+    }
+
+    func opticalMaterial(in materials: [UUID: PhotoObjectMaterial]) -> PhotoObjectMaterial? {
+        guard let id = objectID, let material = materials[id], material != .preset(.original) else { return nil }
+        return material == .preset(.roundNormalH) && roundNormalHRoles == nil ? nil : material
+    }
+
+    func crystalRole(for face: Int) -> RoundNormalH.Role {
+        if isOpaqueFace(face) { return .roll }
+        if let roles = roundNormalHRoles, let role = RoundNormalH.role(in: roles, at: face) { return role }
+        return mesh.latexFaces?.role(at: face) ?? .body
     }
 
     /// Unit world tangents for a normal-mapped material, handedness in w; nil without a map or vertex normals.

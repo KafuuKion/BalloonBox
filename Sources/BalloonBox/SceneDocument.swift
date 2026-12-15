@@ -79,15 +79,18 @@ struct SceneDocument: Codable, Equatable, Sendable {
         var physicsOff: Bool? = nil
         /// The gas of an inflatable balloon (BX-42); absent for every other kind.
         var inflation: SceneObject.Inflation? = nil
-        /// BX-46: an imported prop's uniform scale of its source, written only when it is not 1. Older files have no key
-        /// and open at the imported size; older apps ignore the key. Preset boxes and spheres keep their size in `size`.
+        /// BX-46: uniform scale of the source, written only away from 1. Older files open at their source size.
+        /// Preset boxes and spheres keep their size in `size`. Inflatable gas stays in original-model units.
         var scale: Float? = nil
+        /// New balloons start with crystal latex. A missing key keeps the authored or opaque appearance of older scenes.
+        var crystalBalloonDefault: Bool? = nil
 
         fileprivate var isValid: Bool {
             guard position.allFinite && rotationDegrees.allFinite && size.allFinite &&
                 size.x >= 0 && size.y >= 0 && size.z >= 0 && (size.x > 0 || size.y > 0 || size.z > 0) &&
                 (!isPhotographySet || kind == .usdProp) &&
-                scale.map({ kind == .usdProp && SceneObject.scaleRange.contains($0) }) != false else { return false }
+                scale.map({ kind != .box && kind != .sphere && SceneObject.scaleRange.contains($0) }) != false &&
+                (crystalBalloonDefault != true || kind.isBalloon) else { return false }
             if kind == .roundOpenBalloon { return resource?.isValid == true && inflation?.isValid == true }
             return inflation == nil &&
                 (kind.isImported ? resource?.isStaticModelReference == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0)
@@ -383,13 +386,16 @@ struct SceneDocument: Codable, Equatable, Sendable {
         var savedStudioFocalLengthMM: Double? = nil
         var showsObjectEditor: Bool? = nil
         var customMaterials: [CustomMaterial]? = nil
+        /// Older apps ignore this field and keep the original model appearance.
+        var balloonMaterials: [Material]? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
-            let ids = materials.map(\.objectID) + (customMaterials ?? []).map(\.objectID)
+            let ids = materials.map(\.objectID) + (customMaterials ?? []).map(\.objectID) + (balloonMaterials ?? []).map(\.objectID)
             return camera.isValid && studioLighting?.isValid != false && lens?.isValid != false &&
                 savedStudioFocalLengthMM.map(WorkspaceCamera.isValidEquivalentFocalLength) != false &&
                 importedCameraAdjustment?.isValid != false && Set(ids).count == ids.count &&
-                materials.allSatisfy { kinds[$0.objectID]?.hasWalls == true } &&
+                materials.allSatisfy { !$0.value.isBalloonAppearance && kinds[$0.objectID]?.hasWalls == true } &&
+                (balloonMaterials ?? []).allSatisfy { $0.value.isBalloonAppearance && kinds[$0.objectID]?.isBalloon == true } &&
                 (customMaterials ?? []).allSatisfy { kinds[$0.objectID] != nil && $0.parameters.isValid }
         }
     }
@@ -450,10 +456,19 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let objectID: UUID
             let air: Double
             let nodes: Data
+            // A photography-only balloon can be moved after leaving physics. Its saved floor
+            // correction is in membrane coordinates, independent of its new scene placement.
+            let frozenFloor: SIMD4<Double>?
 
-            init(objectID: UUID, air: Double, nodes: [SIMD3<Float>]) {
+            var drawingFloor: ShellDent.Floor? {
+                guard let plane = frozenFloor else { return nil }
+                return .init(normal: SIMD3(plane.x, plane.y, plane.z), height: plane.w)
+            }
+
+            init(objectID: UUID, air: Double, nodes: [SIMD3<Float>], frozenFloor: ShellDent.Floor? = nil) {
                 self.objectID = objectID
                 self.air = air
+                self.frozenFloor = frozenFloor.map { SIMD4($0.normal, $0.height) }
                 var data = Data(capacity: nodes.count * 12)
                 for node in nodes {
                     for value in [node.x, node.y, node.z] {
@@ -471,12 +486,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
             }
 
             fileprivate var isValid: Bool {
-                air.isFinite && air > 0 && !nodes.isEmpty && nodes.count % 12 == 0
+                if let floor = drawingFloor {
+                    let n = floor.normal
+                    let lengthSquared = n.x * n.x + n.y * n.y + n.z * n.z
+                    guard floor.height.isFinite, abs(lengthSquared - 1) < 1e-5 else { return false }
+                }
+                return air.isFinite && air > 0 && !nodes.isEmpty && nodes.count % 12 == 0
                     && points.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }
             }
         }
 
-        let remainder: Float
+        fileprivate(set) var remainder: Float
         let bodies: [Body]
         let membranes: [Membrane]
         let platforms: [Platform]
@@ -769,10 +789,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let photography: Photography?
     let avatars: [Avatar]
     let activeAvatarID: UUID?
-    let checkpoint: Checkpoint?
+    private(set) var checkpoint: Checkpoint?
     let cameraViews: [CameraView]?
     let selectedCameraViewID: String?
     var avatar: Avatar? { avatars.count == 1 ? avatars.first : nil }
+
+    /// A partial physics time step can elapse while the saved scene itself stays still.
+    func hasSameSavedContents(as saved: Self) -> Bool {
+        var normalized = self
+        normalized.checkpoint?.remainder = saved.checkpoint?.remainder ?? 0
+        return normalized == saved
+    }
 
     private enum CodingKeys: String, CodingKey {
         case format, version, objects, selectedID, isPaused, camera, photography, avatar, avatars, activeAvatarID

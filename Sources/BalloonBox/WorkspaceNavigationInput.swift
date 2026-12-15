@@ -119,21 +119,44 @@ final class WorkspaceKeyboardNavigation {
             return prefixes.filter { modifiers.contains($0.0) }.map(\.1).joined() + name
         }
 
-        fileprivate var reservedAction: String? {
-            switch self {
-            case Chord("z", modifiers: .command): "撤回"
-            case Chord("z", modifiers: [.command, .shift]): "重做"
-            case Chord("a", modifiers: .command): "全选"
-            case Chord("s", modifiers: .command): "保存项目"
-            case Chord("s", modifiers: [.command, .shift]): "项目另存为"
-            case Chord("\u{F709}"), Chord("\u{F709}", modifiers: .shift): "切换工作区焦点"
+        // Canvas shortcuts ignore keypad/Fn flags, while navigation bindings retain them.
+        var viewportAliasChord: Chord {
+            guard modifiers.contains(.command), ["0", "=", "+", "-"].contains(key) else { return self }
+            return Chord(key, modifiers: modifiers.subtracting([.numericPad, .function]))
+        }
+
+        // The same table supplies the recorder's conflict name and the priority of old bindings.
+        fileprivate var reservation: (action: String, allowsExistingBinding: Bool)? {
+            switch viewportAliasChord {
+            case Chord("z", modifiers: .command): ("撤回", false)
+            case Chord("z", modifiers: [.command, .shift]): ("重做", false)
+            case Chord("a", modifiers: .command): ("全选", false)
+            case Chord("s", modifiers: .command): ("保存项目", false)
+            case Chord("s", modifiers: [.command, .shift]): ("项目另存为", false)
+            case Chord("n", modifiers: .command): ("新建项目", false)
+            case Chord("w", modifiers: .command), Chord("h", modifiers: .command): ("隐藏工作区", false)
+            case Chord("o", modifiers: .command): ("打开项目", true)
+            case Chord("o", modifiers: [.command, .shift]): ("导入充放气气球", true)
+            case Chord("o", modifiers: [.command, .option]): ("导入照片背景", true)
+            case Chord("m", modifiers: [.command, .shift]): ("导入3D物体", true)
+            case Chord("b", modifiers: [.command, .shift]): ("添加气球", true)
+            case Chord("p", modifiers: [.command, .option]): ("显示或隐藏摄影预览", true)
+            case Chord("s", modifiers: [.command, .option]): ("显示或隐藏场景层级", false)
+            case Chord("i", modifiers: [.command, .option]): ("显示或隐藏检查器", false)
+            case Chord("d", modifiers: .command): ("取消选择", true)
+            case Chord("0", modifiers: .command): ("聚焦选中物体", true)
+            case Chord("=", modifiers: .command), Chord("+", modifiers: .command),
+                 Chord("=", modifiers: [.command, .shift]), Chord("+", modifiers: [.command, .shift]): ("放大视口", true)
+            case Chord("-", modifiers: .command): ("缩小视口", true)
+            case Chord("\u{F709}"), Chord("\u{F709}", modifiers: .shift): ("切换工作区焦点", false)
             case Chord("\t"), Chord("\t", modifiers: .shift),
-                 Chord("\u{19}"), Chord("\u{19}", modifiers: .shift): "切换键盘焦点"
-            case Chord("\u{7F}"), Chord("\u{8}"), Chord("\u{F728}"): "移除选中物体"
-            case Chord("\u{1B}"): "取消当前动作"
+                 Chord("\u{19}"), Chord("\u{19}", modifiers: .shift): ("切换键盘焦点", false)
+            case Chord("\u{7F}"), Chord("\u{8}"), Chord("\u{F728}"): ("移除选中物体", false)
+            case Chord("\u{1B}"): ("取消当前动作", false)
             default: nil
             }
         }
+
     }
 
     private struct Conflict: LocalizedError {
@@ -193,13 +216,16 @@ final class WorkspaceKeyboardNavigation {
     }
 
     func command(for event: NSEvent) -> WorkspaceNavigationCommand? {
-        guard let chord = Chord(event: event), chord.reservedAction == nil else { return nil }
+        guard let chord = Chord(event: event), chord.reservation?.allowsExistingBinding != false else { return nil }
         return owner(of: chord)
     }
 
+    /// Only existing navigation bindings count; reserved commands are checked separately when recording.
+    func hasAssignedShortcut(_ chord: Chord) -> Bool { owner(of: chord) != nil }
+
     func setShortcut(_ chord: Chord?, for command: WorkspaceNavigationCommand) throws {
         if let chord {
-            if let reserved = chord.reservedAction ?? Self.menuOwner(of: chord, in: NSApp?.mainMenu) {
+            if let reserved = chord.reservation?.action ?? Self.menuOwner(of: chord, in: NSApp?.mainMenu) {
                 throw Conflict(key: chord, action: reserved)
             }
             if let existing = owner(of: chord), existing != command {

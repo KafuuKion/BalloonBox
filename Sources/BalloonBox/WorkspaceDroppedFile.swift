@@ -6,14 +6,15 @@ import UniformTypeIdentifiers
 
 struct WorkspaceDroppedFile {
     enum Kind: Sendable {
-        // Establish the project before adding assets, and resolve poses and motions after importing characters.
+        // Import scene resources together before the photo's separate EXIF edit, then apply poses and motions.
         case project, model, glb, vrm, photo, pose, motion
 
         var batchOrder: Int {
             switch self {
             case .project: 0
-            case .model, .glb, .vrm, .photo: 1
-            case .pose, .motion: 2
+            case .model, .glb, .vrm: 1
+            case .photo: 2
+            case .pose, .motion: 3
             }
         }
     }
@@ -24,6 +25,11 @@ struct WorkspaceDroppedFile {
     init(_ url: URL) throws {
         guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         let name = url.lastPathComponent.lowercased()
+        // Check directories before extensions: a folder can itself be named like a project or model.
+        // Resolve symlinks for this check so links to regular files keep working.
+        let isFolder = url.hasDirectoryPath ||
+            (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+        if isFolder { throw Unsupported(name: url.lastPathComponent, isPackage: true) }
         if let documentKind = Self.documentKind(for: name) {
             kind = documentKind
         } else if name.hasSuffix(".usdz") || name.hasSuffix(".gltf") {
@@ -38,8 +44,7 @@ struct WorkspaceDroppedFile {
             // The same types the photo background panel offers.
             kind = .photo
         } else {
-            let isFolder = url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-            throw Unsupported(name: url.lastPathComponent, isPackage: isFolder || name.hasSuffix(".zip"))
+            throw Unsupported(name: url.lastPathComponent, isPackage: name.hasSuffix(".zip"))
         }
         self.url = url
     }
@@ -141,7 +146,9 @@ struct WorkspaceFileBatch {
     }
 
     var hasDependentFiles: Bool { remaining.contains { $0.kind != .project } }
-    var hasPendingCharacterEdit: Bool { remaining.contains { $0.kind == .pose || $0.kind == .motion } }
+    var needsModelRoleBeforeContinuing: Bool {
+        remaining.contains { $0.kind == .photo || $0.kind == .pose || $0.kind == .motion }
+    }
 
     mutating func next() -> WorkspaceDroppedFile? { remaining.popFirst() }
 
@@ -277,18 +284,50 @@ final class WorkspaceFileDrop {
     private(set) var hasWindow = false
     var task: Task<Void, Never>?
     @ObservationIgnored var prepareDeparture: (@MainActor () async -> Bool)?
-    @ObservationIgnored private var reviewingDeparture = false
+    @ObservationIgnored var onWorkspaceHide: (@MainActor () -> Void)?
+    private(set) var isRenderingSuspended = false
+    private(set) var isReviewingDeparture = false
     @ObservationIgnored private var closeDelegate: WorkspaceCloseDelegate?
+    @ObservationIgnored private var keyMonitor: Any?
+    @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private weak var windowReader: NSView?
+
+    private func setSuspended(_ suspended: Bool) {
+        guard isRenderingSuspended != suspended else { return }
+        isRenderingSuspended = suspended
+        if suspended { onWorkspaceHide?() }
+    }
+
+    func hideWorkspace() {
+        guard let window else { return }
+        let hasSheet = window.attachedSheet != nil
+        if !hasSheet { window.makeFirstResponder(nil) }
+        setSuspended(true)
+        // AppKit hides an attached sheet with its parent while keeping the modal session attached.
+        window.orderOut(nil)
+    }
+
+    func showWorkspace() {
+        guard let window else { return }
+        NSApp.unhide(nil)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        setSuspended(false)
+    }
 
     func reviewDeparture() async -> Bool {
-        guard !reviewingDeparture, let prepareDeparture else { return false }
-        reviewingDeparture = true
-        defer { reviewingDeparture = false }
+        guard !isReviewingDeparture, let prepareDeparture else { return false }
+        isReviewingDeparture = true
+        defer { isReviewingDeparture = false }
         return await prepareDeparture()
     }
 
     func updateWindow(_ window: NSWindow?) {
-        guard self.window !== window else { return }
+        guard self.window !== window || (window == nil && (keyMonitor != nil || !windowObservers.isEmpty)) else { return }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
+        for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
+        windowObservers.removeAll()
         // Keep SwiftUI's own window delegate handling in place.
         if let previousWindow = self.window, let closeDelegate, previousWindow.delegate === closeDelegate {
             previousWindow.delegate = closeDelegate.downstream
@@ -299,6 +338,60 @@ final class WorkspaceFileDrop {
             let delegate = WorkspaceCloseDelegate(workspace: self, downstream: window.delegate)
             window.delegate = delegate
             return delegate
+        }
+        guard let window else { return }
+        let center = NotificationCenter.default
+        for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+                     NSWindow.didBecomeKeyNotification, NSWindow.willCloseNotification, NSApplication.willHideNotification,
+                     NSApplication.didUnhideNotification] {
+            let object: Any? = name == NSApplication.willHideNotification || name == NSApplication.didUnhideNotification ? nil : window
+            windowObservers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] note in
+                let name = note.name
+                MainActor.assumeIsolated { self?.visibilityChanged(name) }
+            })
+        }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handlesWorkspaceShortcut(event) == true ? nil : event
+        }
+    }
+
+    func updateWindow(_ window: NSWindow?, from reader: NSView) {
+        if let window {
+            windowReader = reader
+            updateWindow(window)
+        } else if windowReader === reader {
+            windowReader = nil
+            updateWindow(nil)
+        }
+    }
+
+    private func handlesWorkspaceShortcut(_ event: NSEvent) -> Bool {
+        guard shouldHideWorkspace(forKey: event.charactersIgnoringModifiers, modifiers: event.modifierFlags,
+                                  targetWindow: event.window ?? NSApp.keyWindow) else { return false }
+        hideWorkspace()
+        return true
+    }
+
+    /// Shared by the native key monitor and a window-level routing check.
+    func shouldHideWorkspace(forKey characters: String?, modifiers: NSEvent.ModifierFlags,
+                             targetWindow: NSWindow?) -> Bool {
+        guard modifiers.intersection([.command, .shift, .control, .option]) == .command,
+              let key = characters?.lowercased(), key == "w" || key == "h" else { return false }
+        var target = targetWindow
+        // Save and open panels retain their own close shortcut, even when attached to the workspace.
+        if key == "w", target is NSSavePanel { return false }
+        while let sheetParent = target?.sheetParent { target = sheetParent }
+        return target != nil && target === window
+    }
+
+    private func visibilityChanged(_ name: Notification.Name) {
+        if name == NSWindow.willCloseNotification {
+            windowReader = nil
+            updateWindow(nil)
+        } else if name == NSWindow.didMiniaturizeNotification || name == NSApplication.willHideNotification {
+            if window?.isVisible == true || name == NSWindow.didMiniaturizeNotification { setSuspended(true) }
+        } else if !NSApp.isHidden, window?.isVisible == true, window?.isMiniaturized == false {
+            setSuspended(false)
         }
     }
 
@@ -393,6 +486,11 @@ struct WorkspaceDropWindow: NSViewRepresentable {
 
     func updateNSView(_ view: Reader, context: Context) {}
 
+    static func dismantleNSView(_ view: Reader, coordinator: ()) {
+        view.drop?.updateWindow(nil, from: view)
+        view.drop = nil
+    }
+
     final class Reader: NSView {
         weak var drop: WorkspaceFileDrop?
 
@@ -401,7 +499,7 @@ struct WorkspaceDropWindow: NSViewRepresentable {
             // SwiftUI observes readiness after the native view finishes updating.
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                drop?.updateWindow(window)
+                drop?.updateWindow(window, from: self)
             }
         }
 

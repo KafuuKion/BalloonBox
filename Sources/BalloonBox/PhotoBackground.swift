@@ -91,6 +91,7 @@ final class PhotoBackground {
         // BX-39: occlusion blur strength and painted masks, and the original depth the blur is measured against.
         fileprivate var occlusion = PhotoOcclusionSettings()
         fileprivate var originalDepth: ScreenDepth? = nil
+        fileprivate var previewCrystalMaterials: [UUID: PhotoCrystalLatex] = [:]
 
         /// The fluid tier keeps hard depth edges, like its sharp lens. Painted masks apply on every tier.
         private func occlusionRefinement(editingQuality: PhotoPreviewQuality, depthScale: Float?) -> PhotoOcclusionRefinement {
@@ -123,7 +124,15 @@ final class PhotoBackground {
         }
 
         func posedPhotoObjects() throws -> [PhotoObject] {
-            photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
+            let objects = if previewCrystalMaterials.isEmpty {
+                photoObjects
+            } else {
+                try photoObjects.flatMap { object in
+                    try Task.checkCancellation()
+                    return object.objectID.flatMap { previewCrystalMaterials[$0] }?.previewParts(of: object) ?? [object]
+                }
+            }
+            return objects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
         }
 
         func projectionIntrinsics(for size: PhotoPreviewSize) -> PhotoIntrinsics? {
@@ -223,7 +232,7 @@ final class PhotoBackground {
                     nil
                 }
                 var image: LinearPhotoImage
-                let depth: PhotoFrameDepth?
+                var depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
                 // A lens over unaligned relative depth focuses on the nearest virtual surface of each pixel.
                 let lensNeedsVirtualDepth = developsLens && !hasCommonLensDepth
@@ -307,10 +316,18 @@ final class PhotoBackground {
                             var layers = layerCapture?.result.withLock { $0?.pixels }
                             let indices = layerCapture?.indices
                             let projected = surface
-                            matte.apply(to: &image, plate: plate, layers: &layers) { pixel in
+                            var visibleDepth = depth?.metres ?? []
+                            matte.apply(to: &image, plate: plate, layers: &layers, depth: &visibleDepth,
+                                        photograph: photograph) { pixel in
                                 projected.unoccludedPreview(pixel, plate: plate, indices: indices)
                             }
-                            if let layers { layerCapture?.result.withLock { $0?.pixels = layers } }
+                            depth?.metres = visibleDepth
+                            if let layers {
+                                layerCapture?.result.withLock {
+                                    $0?.pixels = layers
+                                    if let depth { $0?.depth = depth }
+                                }
+                            }
                         }
                     }
                     if lensNeedsVirtualDepth { lensVirtualDepth = surface.nearestVirtualDepth }
@@ -997,14 +1014,18 @@ final class PhotoBackground {
 
     func makeDocumentConfiguration() -> SceneDocument.PhotoConfiguration {
         var materials: [SceneDocument.PhotoConfiguration.Material] = []
+        var balloonMaterials: [SceneDocument.PhotoConfiguration.Material] = []
         var customMaterials: [SceneDocument.PhotoConfiguration.CustomMaterial] = []
         for (id, material) in photoMaterials {
             switch material {
-            case .preset(let preset): materials.append(.init(objectID: id, value: preset))
+            case .preset(let preset):
+                if preset.isBalloonAppearance { balloonMaterials.append(.init(objectID: id, value: preset)) }
+                else { materials.append(.init(objectID: id, value: preset)) }
             case .custom(let parameters): customMaterials.append(.init(objectID: id, parameters: parameters))
             }
         }
         materials.sort { $0.objectID.uuidString < $1.objectID.uuidString }
+        balloonMaterials.sort { $0.objectID.uuidString < $1.objectID.uuidString }
         customMaterials.sort { $0.objectID.uuidString < $1.objectID.uuidString }
         return SceneDocument.PhotoConfiguration(camera: SceneDocument.Camera(camera), showsPreview: showsPreview,
                                                 isPhotorealistic: isPhotorealistic, materials: materials, hdrEnabled: isHDREnabled,
@@ -1019,7 +1040,8 @@ final class PhotoBackground {
                                                 studioFramingIsIndependent: studioFramingIsIndependent ? true : nil,
                                                 savedStudioFocalLengthMM: savedStudioFocalLengthMM,
                                                 showsObjectEditor: showsObjectEditor ? true : nil,
-                                                customMaterials: customMaterials.isEmpty ? nil : customMaterials)
+                                                customMaterials: customMaterials.isEmpty ? nil : customMaterials,
+                                                balloonMaterials: balloonMaterials.isEmpty ? nil : balloonMaterials)
     }
 
     func setEditingPreviewSize(_ size: PhotoPreviewSize?) {
@@ -1177,6 +1199,7 @@ final class PhotoBackground {
         var restoredMaterials = Dictionary(uniqueKeysWithValues: (configuration?.materials ?? []).map {
             ($0.objectID, PhotoObjectMaterial.preset($0.value))
         })
+        for entry in configuration?.balloonMaterials ?? [] { restoredMaterials[entry.objectID] = .preset(entry.value) }
         for custom in configuration?.customMaterials ?? [] { restoredMaterials[custom.objectID] = .custom(custom.parameters) }
         photoMaterials = restoredMaterials
         studioFramingIsIndependent = configuration?.studioFramingIsIndependent == true
@@ -1355,6 +1378,10 @@ final class PhotoBackground {
         guard photoMaterials[object] != material else { return }
         photoMaterials[object] = material
         refresh()
+    }
+
+    func resolvedMaterial(for id: UUID, usesCrystalDefault: Bool) -> PhotoObjectMaterial? {
+        photoMaterials[id] ?? (usesCrystalDefault ? .preset(.defaultCrystal) : nil)
     }
 
     // MARK: Light list
@@ -1565,9 +1592,23 @@ final class PhotoBackground {
         for vrm in avatars where !objects.contains(where: { $0.id == vrm.id }) {
             subjects.append(PhotoLayerSubject(id: vrm.id, name: vrm.name))
         }
+        var appliedMode = mode
+        var previews: [UUID: PhotoCrystalLatex] = [:]
+        switch mode {
+        case .preview:
+            for object in objects where object.isBalloon {
+                let material = resolvedMaterial(for: object.id, usesCrystalDefault: object.usesCrystalBalloonDefault)
+                if case .preset(let preset) = material { previews[object.id] = preset.crystal }
+            }
+        case .photorealistic(var materials):
+            for object in objects where object.usesCrystalBalloonDefault && materials[object.id] == nil {
+                materials[object.id] = .preset(.defaultCrystal)
+            }
+            appliedMode = .photorealistic(membranes: materials)
+        }
         var request = RenderRequest(photo: photo, photoDepth: photoDepth,
                              photoObjects: photoObjects, incompleteModels: incompleteModels, layerSubjects: subjects,
-                             camera: camera, avatars: avatars, mode: mode,
+                             camera: camera, avatars: avatars, mode: appliedMode,
                              captureEvidence: captureEvidence, lighting: usesPhotoLighting ? photoLighting : nil,
                              keyLightArea: keyLightArea, membraneShadows: usesMembraneShadows,
                              receiver: fixedPhoto ? shadowReceiver : nil, sourceURL: sourceURL,
@@ -1575,6 +1616,7 @@ final class PhotoBackground {
                              fixedPhoto: fixedPhoto, recordedIntrinsics: recordedIntrinsics,
                              useProjectionScale: useProjectionScale)
         request.studioOutputSize = studioOutputSize
+        request.previewCrystalMaterials = previews
         if fixedPhoto {
             request.occlusion = occlusionSettings
             request.originalDepth = source.depth

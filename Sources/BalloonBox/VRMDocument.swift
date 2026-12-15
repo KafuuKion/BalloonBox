@@ -656,6 +656,10 @@ private struct VRMSource: Decodable {
                 let giEqualizationFactor: Float?
                 let transparentWithZWrite: Bool?
                 let renderQueueOffsetNumber: Int?
+                let uvAnimationMaskTexture: TextureReference?
+                let uvAnimationScrollXSpeedFactor: Float?
+                let uvAnimationScrollYSpeedFactor: Float?
+                let uvAnimationRotationSpeedFactor: Float?
 
                 private enum CodingKeys: String, CodingKey {
                     case shadeColorFactor, shadeMultiplyTexture, shadingShiftFactor, shadingShiftTexture, shadingToonyFactor
@@ -664,6 +668,8 @@ private struct VRMSource: Decodable {
                     case matcapFactor, matcapTexture, parametricRimColorFactor, parametricRimFresnelPowerFactor
                     case parametricRimLiftFactor, rimMultiplyTexture, rimLightingMixFactor, giEqualizationFactor
                     case transparentWithZWrite, renderQueueOffsetNumber
+                    case uvAnimationMaskTexture, uvAnimationScrollXSpeedFactor, uvAnimationScrollYSpeedFactor
+                    case uvAnimationRotationSpeedFactor
                 }
 
                 init(from decoder: Decoder) throws {
@@ -691,6 +697,10 @@ private struct VRMSource: Decodable {
                     giEqualizationFactor = try? c.decode(Float.self, forKey: .giEqualizationFactor)
                     transparentWithZWrite = try? c.decode(Bool.self, forKey: .transparentWithZWrite)
                     renderQueueOffsetNumber = try? c.decode(Int.self, forKey: .renderQueueOffsetNumber)
+                    uvAnimationMaskTexture = try? c.decode(TextureReference.self, forKey: .uvAnimationMaskTexture)
+                    uvAnimationScrollXSpeedFactor = try? c.decode(Float.self, forKey: .uvAnimationScrollXSpeedFactor)
+                    uvAnimationScrollYSpeedFactor = try? c.decode(Float.self, forKey: .uvAnimationScrollYSpeedFactor)
+                    uvAnimationRotationSpeedFactor = try? c.decode(Float.self, forKey: .uvAnimationRotationSpeedFactor)
                 }
             }
             struct EmissiveStrength: Decodable { let emissiveStrength: Float? }
@@ -1341,11 +1351,16 @@ private struct VRMGeometryReader {
                                               giEqualization: giEqualization)
             if let reference = properties.shadingShiftTexture, (reference.scale ?? 1).isFinite,
                let map = try? texture(.init(index: reference.index, texCoord: reference.texCoord, extensions: reference.extensions)) {
-                toon.shiftTexture = map
-                toon.shiftScale = reference.scale ?? 1
+                toon.shadingMap = .init(texture: map, mode: .shift, strength: reference.scale ?? 1)
             }
             toon.matcap = modernMatCap(properties)
             toon.rim = modernRim(properties, hasMatcap: toon.matcap != nil)
+            let speed = SIMD3(properties.uvAnimationScrollXSpeedFactor ?? 0,
+                              properties.uvAnimationScrollYSpeedFactor ?? 0,
+                              properties.uvAnimationRotationSpeedFactor ?? 0)
+            if speed != .zero, speed.indices.allSatisfy({ speed[$0].isFinite }) {
+                toon.uvAnimation = .init(speed: speed, mask: try? texture(properties.uvAnimationMaskTexture), legacy: false)
+            }
             if mode == .blend, properties.transparentWithZWrite == true {
                 // MToon 1.0 draws these after MASK, from Unity queue 2501 plus an offset of 0 to 9.
                 toon.writesTransparentDepth = true
@@ -1355,6 +1370,9 @@ private struct VRMGeometryReader {
         }
         let legacy = modernToon == nil ? legacyMToon(at: index) : nil
         let legacyTransform = legacy.flatMap(legacyTextureTransform)
+        if baseColorTexture == nil, let index = legacy?.textureProperties?["_MainTex"] {
+            baseColorTexture = try? texture(.init(index: index, texCoord: 0))
+        }
         baseColorTexture = applyingLegacyTransform(baseColorTexture, legacyTransform)
         let toon = modernToon ?? legacy.flatMap { legacyToon($0, baseTexture: baseColorTexture, alphaMode: mode, uvTransform: legacyTransform) }
         var emission: PhotoMaterial.Emission?
@@ -1408,15 +1426,22 @@ private struct VRMGeometryReader {
         return properties
     }
 
-    /// Unity MToon 0.x `_MainTex_ST` = `[scaleX, scaleY, offsetX, offsetY]` in bottom-left UV space,
-    /// converted to glTF top-left UV space: `u' = scaleX * u + offsetX`, `v' = scaleY * v + (1 - offsetY - scaleY)`.
+    /// UniVRM stores `[offsetX, offsetY, scaleX, scaleY]` in `vectorProperties._MainTex`.
+    /// `_MainTex_ST` describes the same Unity transform in scale-first order.
     private func legacyTextureTransform(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoTextureTransform? {
-        guard let st = properties.vectorProperties?["_MainTex_ST"], st.count == 4, st.allSatisfy(\.isFinite) else {
+        let offset: SIMD2<Float>, scale: SIMD2<Float>
+        if let st = properties.vectorProperties?["_MainTex_ST"], st.count == 4, st.allSatisfy(\.isFinite) {
+            offset = SIMD2(st[2], st[3])
+            scale = SIMD2(st[0], st[1])
+        } else if let values = properties.vectorProperties?["_MainTex"], values.count == 4, values.allSatisfy(\.isFinite) {
+            offset = SIMD2(values[0], values[1])
+            scale = SIMD2(values[2], values[3])
+        } else {
             return nil
         }
-        let transform = PhotoTextureTransform(offset: SIMD2(st[2], 1 - st[3] - st[1]),
-                                              rotation: 0,
-                                              scale: SIMD2(st[0], st[1]))
+        let flippedY = 1 - offset.y - scale.y
+        guard flippedY.isFinite else { return nil }
+        let transform = PhotoTextureTransform(offset: SIMD2(offset.x, flippedY), rotation: 0, scale: scale)
         return transform == .identity ? nil : transform
     }
 
@@ -1546,19 +1571,37 @@ private struct VRMGeometryReader {
         let sphereIndex = properties.textureProperties?["_SphereAdd"]
         let sphereTexture = try? texture(sphereIndex.map { .init(index: $0, texCoord: 0) })
         let floats = properties.floatProperties ?? [:]
+        let gradeRate = floats["_ShadingGradeRate"].flatMap { $0.isFinite ? min(1, max(0, $0)) : nil } ?? 1
+        let gradeMap: PhotoMaterial.Toon.ShadingMap?
+        if gradeRate > 0, let index = properties.textureProperties?["_ShadingGradeTexture"],
+           let map = applyingLegacyTransform(try? texture(.init(index: index, texCoord: 0)), uvTransform) {
+            gradeMap = .init(texture: map, mode: .legacyGrade, strength: gradeRate)
+        } else {
+            gradeMap = nil
+        }
         let indirectIntensity = floats["_IndirectLightIntensity"] ?? 0.1
         let giEqualization = indirectIntensity.isFinite ? min(1, max(0, 1 - indirectIntensity)) : 0.9
         let rawAttenuation = floats["_LightColorAttenuation"] ?? 0
         let lightColorAttenuation = rawAttenuation.isFinite ? min(1, max(0, rawAttenuation)) : 0
         let writesDepth = alphaMode == .blend && floats["_BlendMode"] == 3
             && floats["_ZWrite"] == 1
+        let uvSpeed = SIMD3(floats["_UvAnimScrollX"] ?? 0, -(floats["_UvAnimScrollY"] ?? 0),
+                            (floats["_UvAnimRotation"] ?? 0) * (2 * Float.pi))
+        var uvAnimation: PhotoMaterial.Toon.UVAnimation?
+        if uvSpeed != .zero, uvSpeed.indices.allSatisfy({ uvSpeed[$0].isFinite }) {
+            let maskReference = properties.textureProperties?["_UvAnimMaskTexture"].map { VRMSource.TextureReference(index: $0, texCoord: 0) }
+            let mask = applyingLegacyTransform(try? texture(maskReference), uvTransform)
+            uvAnimation = .init(speed: uvSpeed, mask: mask, legacy: true)
+        }
         return PhotoMaterial.Toon(shadeColorFactor: tint, shadeTexture: shadeTexture ?? baseTexture,
-                                  shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2,
+                                  shift: -(shadeLimit + litLimit) / 2, shadingMap: gradeMap,
+                                  toony: 1 - (litLimit - shadeLimit) / 2,
                                   giEqualization: giEqualization, lightColorAttenuation: lightColorAttenuation,
                                   matcap: sphereTexture.map { .init(texture: $0) },
                                   rim: legacyRim(properties, uvTransform: uvTransform),
                                   writesTransparentDepth: writesDepth,
-                                  transparentRenderQueue: properties.renderQueue.flatMap { $0 >= 0 ? $0 : nil })
+                                  transparentRenderQueue: properties.renderQueue.flatMap { $0 >= 0 ? $0 : nil },
+                                  uvAnimation: uvAnimation)
     }
 
     private mutating func texture(_ reference: VRMSource.TextureReference?) throws -> PhotoTexture? {

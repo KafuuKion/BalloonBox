@@ -80,7 +80,8 @@ struct ShellOpenInflation: Sendable {
     }
 
     /// `progress` hears each stage of the derivation, in words for the person waiting.
-    init(source: ShellOpenSource, log: ((String) -> Void)? = nil, progress: ((String) -> Void)? = nil) throws {
+    init(source: ShellOpenSource, log: ((String) -> Void)? = nil, cancellation: OpenBalloonFitCancellation? = nil,
+         progress: ((String) -> Void)? = nil) throws {
         family = source.family
         let start = Date()
         func note(_ text: String) { log?(String(format: "%6.1f s  ", Date().timeIntervalSince(start)) + text) }
@@ -90,21 +91,32 @@ struct ShellOpenInflation: Sendable {
         var outer: [Endpoint: ShellWalls.Wall] = [:]
         var puffedWalls: [ShellWalls.Wall] = []
         for endpoint in Endpoint.allCases {
+            try Task.checkCancellation()
             let walls = ShellWalls.walls(of: source.shapes[endpoint]!, above: Self.cut)
+            try Task.checkCancellation()
             guard walls.count >= 2 else { throw BuildError.walls("\(ShellOpenSource.stateName(endpoint)) 在气嘴以上只有 \(walls.count) 层壁") }
             outer[endpoint] = walls[0]
             if endpoint == .puffed { puffedWalls = walls }
         }
+        try Self.validateVolumes(outer)
         note("walls: " + Endpoint.allCases.map { "\(ShellOpenSource.stateName($0)) \(String(format: "%.4f", outer[$0]!.volume * 1000)) L" }.joined(separator: ", "))
-        let surfaces = outer.mapValues { TriangleTree(vertices: $0.vertices, triangles: $0.triangles) }
+        let surfaces = try outer.mapValues {
+            try Task.checkCancellation()
+            return TriangleTree(vertices: $0.vertices, triangles: $0.triangles)
+        }
         note("trees")
 
         // The proxy membrane: P's outer wall, even triangles of about `proxyNodes` nodes, its cut loop held.
         let puffed = puffedWalls[0]
         let edge = (2 * puffed.area / (3.0.squareRoot() * Double(Self.proxyNodes))).squareRoot()
-        let proxy = SurfaceCoarsener.coarsen(vertices: puffed.vertices, triangles: puffed.triangles, edge: edge,
-                                             onto: surfaces[.puffed]!)
+        guard edge.isFinite, edge > 0 else { throw BuildError.walls("松弛态的膜面积无效") }
+        progress?("准备求解网格")
+        let proxy = try SurfaceCoarsener.coarsen(vertices: puffed.vertices, triangles: puffed.triangles, edge: edge,
+                                                 onto: surfaces[.puffed]!)
         let boundary = proxy.vertices.indices.filter { proxy.boundary[$0] }
+        guard boundary.count >= 3, boundary.count < proxy.vertices.count, !proxy.triangles.isEmpty else {
+            throw BuildError.walls("松弛态缺少可用的气嘴边界或外壁")
+        }
         let mouthCentre = boundary.reduce(SIMD3<Double>.zero) { $0 + proxy.vertices[$1] } / Double(Swift.max(boundary.count, 1))
         // The fit starts from Gent's limit at MAX's even stretch over P: both handoffs' MAX is close to P scaled
         // evenly, so the material locks about there, and from this start the fit stays where it does.
@@ -120,7 +132,7 @@ struct ShellOpenInflation: Sendable {
         // Treble's upper loop) needs far more than the body. The fit's derivatives see nothing of a region that has not
         // yet inflated, so it starts from stiffness in proportion to each region's inscribed radius on P, every region
         // yielding at about the same pressure, and stiffens or softens from there.
-        base.stiffness = Self.laplaceStiffness(base, surface: surfaces[.puffed]!)
+        base.stiffness = try Self.laplaceStiffness(base, surface: surfaces[.puffed]!, cancellation: cancellation)
         note("proxy: \(proxy.vertices.count) nodes, \(proxy.triangles.count) triangles, \(boundary.count) held")
 
         func scale(_ wall: ShellWalls.Wall) -> Double {
@@ -134,7 +146,7 @@ struct ShellOpenInflation: Sendable {
         progress?("求初始充气形")
         let fitted = try ShellOpenFit.fit(base, targets: targets, centres: Self.stiffnessCentres,
                                           iterations: Self.fitIterations, log: { note($0) },
-                                          progress: { progress?("拟合材料，第 \($0) 轮") })
+                                          progress: { progress?($0 == 0 ? "拟合材料，求初始平衡" : "拟合材料，已完成 \($0) 轮") })
         var shell = base
         shell.stiffness = fitted.stiffness
         shell.limit = fitted.limit
@@ -171,6 +183,7 @@ struct ShellOpenInflation: Sendable {
                 try Task.checkCancellation()
                 let next = Swift.min(stop, gas * Foundation.exp(step))
                 guard let found = shell.equilibrium(freeAir: next, from: current) else {
+                    try Task.checkCancellation()
                     step /= 2
                     if step < 1e-4 { throw BuildError.noEquilibrium(String(format: "%.3f L 处", next * 1000)) }
                     continue
@@ -188,7 +201,7 @@ struct ShellOpenInflation: Sendable {
         endpointAir = [.puffed: restVolume, .normal: stops[0], .max: stops[1]]
         progress?("生成显示网格")
         let drawn = try Self.drawnForm(shell: shell, samples: table, normalIndex: normalIndex, source: source, outer: outer,
-                                       surfaces: surfaces, innerPuffed: puffedWalls[1])
+                                       surfaces: surfaces, innerPuffed: puffedWalls[1], cancellation: cancellation)
         display = drawn.display
         note("display: \(drawn.display.vertexCount) vertices")
         mouthArea = drawn.mouthArea
@@ -199,7 +212,7 @@ struct ShellOpenInflation: Sendable {
 
     /// A stored model with its drawn form derived again from the handoff over the stored fit and table: the last,
     /// short stage of the derivation (seconds), for a display derivation that changed while the fit did not.
-    init(redrawing s: Snapshot, source: ShellOpenSource) throws {
+    init(redrawing s: Snapshot, source: ShellOpenSource, cancellation: OpenBalloonFitCancellation? = nil) throws {
         guard let stored = ShellOpenInflation(snapshot: s), stored.family == source.family else {
             throw BuildError.unsupported("缓存的拟合与交接包不符")
         }
@@ -211,14 +224,20 @@ struct ShellOpenInflation: Sendable {
         var outer: [Endpoint: ShellWalls.Wall] = [:]
         var innerPuffed: ShellWalls.Wall?
         for endpoint in Endpoint.allCases {
+            try Task.checkCancellation()
             let walls = ShellWalls.walls(of: source.shapes[endpoint]!, above: Self.cut)
+            try Task.checkCancellation()
             guard walls.count >= 2 else { throw BuildError.walls("\(ShellOpenSource.stateName(endpoint)) 在气嘴以上只有 \(walls.count) 层壁") }
             outer[endpoint] = walls[0]
             if endpoint == .puffed { innerPuffed = walls[1] }
         }
+        try Self.validateVolumes(outer)
+        let surfaces = try outer.mapValues {
+            try Task.checkCancellation()
+            return TriangleTree(vertices: $0.vertices, triangles: $0.triangles)
+        }
         let drawn = try Self.drawnForm(shell: shell, samples: samples, normalIndex: normalIndex, source: source, outer: outer,
-                                       surfaces: outer.mapValues { TriangleTree(vertices: $0.vertices, triangles: $0.triangles) },
-                                       innerPuffed: innerPuffed!)
+                                       surfaces: surfaces, innerPuffed: innerPuffed!, cancellation: cancellation)
         display = drawn.display
         mouthArea = drawn.mouthArea
         collapseVolumes = drawn.collapseVolumes
@@ -226,10 +245,18 @@ struct ShellOpenInflation: Sendable {
         endpointAir[.deflated] = collapseVolumes.last!
     }
 
+    private static func validateVolumes(_ outer: [Endpoint: ShellWalls.Wall]) throws {
+        let volumes = Endpoint.allCases.map { outer[$0]!.volume }
+        guard volumes.allSatisfy({ $0.isFinite && $0 > 0 }),
+              zip(volumes, volumes.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw BuildError.unsupported("排空、松弛、正常和最大四态的容积须依次增加，请核对交接包内的网格")
+        }
+    }
+
     /// The drawn form over the fitted membrane and its table, the slack table and the mouth.
     private static func drawnForm(shell: InflationShell, samples table: [Sample], normalIndex: Int, source: ShellOpenSource,
                                   outer: [Endpoint: ShellWalls.Wall], surfaces: [Endpoint: TriangleTree],
-                                  innerPuffed: ShellWalls.Wall) throws
+                                  innerPuffed: ShellWalls.Wall, cancellation: OpenBalloonFitCancellation?) throws
         -> (display: ShellOpenDisplay, collapseVolumes: [Double], mouthArea: Double) {
         let restVolume = table[0].volume
         let lower = table[normalIndex], upper = table[normalIndex + 1 < table.count && table[normalIndex + 1].air == lower.air ? normalIndex + 1 : normalIndex]
@@ -249,15 +276,20 @@ struct ShellOpenInflation: Sendable {
                                                  .init(volume: table.last!.volume, positions: table.last!.positions)),
                                          between: table[firstAbove..<Swift.max(firstAbove, table.count - 1)].map { .init(volume: $0.volume, positions: $0.positions) },
                                          starts: [.puffed: [shell.rest], .normal: normalStarts, .max: [table.last!.positions]],
-                                         levels: Self.subdivisionLevels)
+                                         levels: Self.subdivisionLevels, cancellation: cancellation)
         // The slack table, scaled so P holds the proxy's rest volume.
-        let volumes = (0...32).map { drawn.slackVolume(collapse: Double($0) / 32) }
+        let volumes = try (0...32).map {
+            try Task.checkCancellation()
+            return drawn.slackVolume(collapse: Double($0) / 32)
+        }
         return (drawn, volumes.map { $0 * restVolume / volumes[0] }, Double.pi * drawn.mouthRadius * drawn.mouthRadius)
     }
 
     /// Reference stiffness per triangle in proportion to the radius of the largest ball inside P that touches it,
     /// relative to the median, smoothed over the membrane and kept within a factor of five.
-    private static func laplaceStiffness(_ shell: InflationShell, surface: TriangleTree) -> [Double] {
+    private static func laplaceStiffness(_ shell: InflationShell, surface: TriangleTree,
+                                         cancellation: OpenBalloonFitCancellation?) throws -> [Double] {
+        try Task.checkCancellation()
         let x = shell.rest
         let normals = ShellOpenFit.vertexNormals(x, shell.triangles)
         let low = x.reduce(SIMD3(repeating: Double.infinity)) { simd_min($0, $1) }
@@ -266,8 +298,9 @@ struct ShellOpenInflation: Sendable {
         var radius = [Double](repeating: 0, count: x.count)
         radius.withUnsafeMutableBufferPointer { buffer in
             let out = ShellOpenDisplay.Rows(base: buffer.baseAddress!)
-            DispatchQueue.concurrentPerform(iterations: 16) { chunk in
+            DiagnosticParallel.perform(iterations: 16) { chunk in
                 for i in stride(from: chunk, to: x.count, by: 16) {
+                    if cancellation?.isCancelled == true { return }
                     // The ball of radius d tangent at the node stays inside while the surface is no nearer its centre.
                     var inside = 0.0, outside = reach
                     for _ in 0..<30 {
@@ -279,6 +312,7 @@ struct ShellOpenInflation: Sendable {
                 }
             }
         }
+        try Task.checkCancellation()
         // Smoothed in log over the membrane's edges, so single nodes do not stand out.
         var neighbours = [[Int]](repeating: [], count: x.count)
         for t in shell.triangles {
@@ -348,7 +382,7 @@ struct ShellOpenInflation: Sendable {
         let normalAir = s.endpointAir[Endpoint.allCases.firstIndex(of: .normal)!]
         guard let normalIndex = s.sampleAir.firstIndex(where: { $0 >= normalAir * (1 - 1e-12) }) else { return nil }
         self.normalIndex = normalIndex
-        guard let display = ShellOpenDisplay(snapshot: s.display, shell: shell, maxPhysics: s.samplePositions.last!) else { return nil }
+        guard let display = ShellOpenDisplay(snapshot: s.display, shell: shell, maxPhysics: s.samplePositions.last!, fairEye: s.family == .treble) else { return nil }
         self.display = display
         collapseVolumes = s.collapseVolumes
         mouthArea = s.mouthArea
@@ -404,17 +438,20 @@ struct ShellOpenInflation: Sendable {
 
     /// As Round's: in at `rate`; out through the open mouth, driven by the gauge pressure, while taut; squeezed
     /// out at `rate` once slack.
-    func advance(_ pose: Pose, toward target: Double, rate: Double, by interval: Double) -> Pose? {
+    func advance(_ pose: Pose, toward target: Double, rate: Double, by interval: Double, ventScale: Double = 1) -> Pose? {
         var air = pose.freeAir
         let goal = Swift.max(target, endpointAir[.deflated]!)
         if goal > air {
             air = Swift.min(goal, air + rate * interval)
         } else if goal < air {
             if pose.pressure > 0 {
-                let speed = (2 * pose.pressure / RoundOpenInflation.airDensity).squareRoot()
-                let outflow = RoundOpenInflation.dischargeCoefficient * mouthArea * speed * (1 + pose.pressure / InflationShell.atmosphere)
-                air = Swift.max(Swift.max(goal, endpointAir[.puffed]!), air - outflow * interval)
-                if air <= endpointAir[.puffed]! && goal < air { air = Swift.max(goal, air - rate * interval) }
+                return RoundOpenInflation.vent(pose, air: \.freeAir, pressure: \.pressure, goal: goal,
+                                               puffedAir: endpointAir[.puffed]!, squeezeRate: rate, interval: interval,
+                                               outflow: { pressure in
+                    let speed = (2 * pressure / RoundOpenInflation.airDensity).squareRoot()
+                    return RoundOpenInflation.dischargeCoefficient * mouthArea * speed
+                        * (1 + pressure / InflationShell.atmosphere) * ventScale
+                }, solve: { next, _ in self.pose(freeAir: next) })
             } else {
                 air = Swift.max(goal, air - rate * interval)
             }
@@ -443,8 +480,9 @@ struct ShellOpenInflation: Sendable {
         return display.taut(nodes: nodes, volume: pose.volume, upper: upper(span))
     }
 
-    func mesh(_ taut: ShellOpenDisplay.Taut, dent: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle]) -> PhotoMesh {
-        display.mesh(taut, dent: dent, outside: obstacles)
+    func mesh(_ taut: ShellOpenDisplay.Taut, dent: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle],
+              floor: ShellDent.Floor? = nil) -> PhotoMesh {
+        display.mesh(taut, dent: dent, outside: obstacles, floor: floor)
     }
 
     /// A slack pose's drawn surface and rest thickness, which a wall wrapped on props starts from (BX-50); nil while taut.
@@ -484,7 +522,7 @@ enum ShellWalls {
     static func walls(of shape: ShellOpenSource.Shape, above cut: Double) -> [Wall] {
         let v = shape.vertices
         let kept = shape.triangles.filter { v[Int($0.x)].z >= cut && v[Int($0.y)].z >= cut && v[Int($0.z)].z >= cut }
-        return pieces(vertices: v, triangles: kept).filter { $0.count >= 100 }.map { wall(vertices: v, triangles: $0) }
+        return pieces(vertices: v, triangles: kept).filter { $0.count >= 100 }.compactMap { wall(vertices: v, triangles: $0) }
             .sorted { $0.volume > $1.volume }
     }
 
@@ -503,13 +541,17 @@ enum ShellWalls {
             while parent[Int(a)] != a { parent[Int(a)] = parent[Int(parent[Int(a)])]; a = parent[Int(a)] }
             return a
         }
-        for t in triangles {
+        for (index, t) in triangles.enumerated() {
+            if index.isMultiple(of: 4096), Task.isCancelled { return [] }
             let a = find(t.x)
             parent[Int(find(t.y))] = a
             parent[Int(find(t.z))] = a
         }
         var groups: [Int32: [SIMD3<Int32>]] = [:]
-        for t in triangles { groups[find(t.x), default: []].append(t) }
+        for (index, t) in triangles.enumerated() {
+            if index.isMultiple(of: 4096), Task.isCancelled { return [] }
+            groups[find(t.x), default: []].append(t)
+        }
         return groups.keys.sorted().map { groups[$0]! }
     }
 
@@ -529,11 +571,15 @@ enum ShellWalls {
         return (kept, faces)
     }
 
-    private static func wall(vertices: [SIMD3<Double>], triangles: [SIMD3<Int32>]) -> Wall {
+    private static func wall(vertices: [SIMD3<Double>], triangles: [SIMD3<Int32>]) -> Wall? {
+        guard !Task.isCancelled else { return nil }
         let (v, f) = compact(vertices: vertices, triangles: triangles)
         // Close the piece with a fan from its open loops' centroid.
         var directed = Set<SIMD2<Int32>>()
-        for t in f { directed.insert([t.x, t.y]); directed.insert([t.y, t.z]); directed.insert([t.z, t.x]) }
+        for (index, t) in f.enumerated() {
+            if index.isMultiple(of: 4096), Task.isCancelled { return nil }
+            directed.insert([t.x, t.y]); directed.insert([t.y, t.z]); directed.insert([t.z, t.x])
+        }
         var centre = SIMD3<Double>.zero, count = 0.0
         for t in f {
             for e in [SIMD2(t.x, t.y), SIMD2(t.y, t.z), SIMD2(t.z, t.x)] where !directed.contains([e.y, e.x]) {

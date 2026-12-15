@@ -53,6 +53,7 @@ struct RoundOpenInflation: Sendable {
     let lipBottom: Double
 
     init(source: RoundOpenSource) throws {
+        try Task.checkCancellation()
         let lipBottom = source.shapes[.puffed]!.rings[..<RoundOpenSource.attachmentRing].joined().map(\.z).min()! -
             Self.wallThickness / 2
         self.lipBottom = lipBottom
@@ -72,6 +73,7 @@ struct RoundOpenInflation: Sendable {
                                          stiffness: Array(repeating: Self.referenceStiffness, count: Self.meridianElements),
                                          material: .init(limit: 150))
         let fit = try Self.fitStiffness(&membrane, normal: normal, max: max)
+        try Task.checkCancellation()
         self.membrane = membrane
         self.fit = fit
 
@@ -212,19 +214,63 @@ struct RoundOpenInflation: Sendable {
     static let dischargeCoefficient = 0.6
     static let airDensity = 1.2
 
+    /// Open-mouth flow uses the part of the step spent above P. Only the time left after reaching P
+    /// squeezes out slack air.
+    private static func ventedAir(_ air: Double, goal: Double, puffedAir: Double, outflow: Double,
+                                  squeezeRate: Double, interval: Double) -> Double {
+        guard outflow > 0 else { return air }
+        let stop = Swift.max(goal, puffedAir)
+        let vented = air - outflow * interval
+        if vented >= stop { return vented }
+        if goal >= puffedAir { return stop }
+        let slackTime = Swift.max(0, interval - (air - puffedAir) / outflow)
+        return Swift.max(goal, puffedAir - squeezeRate * slackTime)
+    }
+
+    /// The pressure changes rapidly just before the membrane goes slack. Re-evaluate the outflow
+    /// over four equal intervals on the step predicted to reach P.
+    static func vent<State>(_ pose: State, air: KeyPath<State, Double>, pressure: KeyPath<State, Double>,
+                            goal: Double, puffedAir: Double, squeezeRate: Double, interval: Double,
+                            outflow: (Double) -> Double, solve: (Double, State) -> State?) -> State? {
+        let initialAir = pose[keyPath: air]
+        let initialFlow = outflow(pose[keyPath: pressure])
+        let oneStep = ventedAir(initialAir, goal: goal, puffedAir: puffedAir, outflow: initialFlow,
+                                squeezeRate: squeezeRate, interval: interval)
+        guard goal <= puffedAir, initialAir - initialFlow * interval < puffedAir else {
+            return oneStep == initialAir ? pose : solve(oneStep, pose)
+        }
+
+        let step = interval / 4
+        var current = pose
+        for _ in 0..<4 {
+            let held = current[keyPath: air], gauge = current[keyPath: pressure]
+            let next = gauge > 0
+                ? ventedAir(held, goal: goal, puffedAir: puffedAir, outflow: outflow(gauge),
+                            squeezeRate: squeezeRate, interval: step)
+                : Swift.max(goal, held - squeezeRate * step)
+            guard next != held else { break }
+            guard let updated = solve(next, current) else { return solve(oneStep, pose) }
+            current = updated
+        }
+        return current
+    }
+
     /// Moves the gas toward `target`: in at `rate` (free air per second); out through the open
     /// mouth, driven by the gauge pressure, while taut; squeezed out at `rate` once slack.
-    func advance(_ pose: Pose, toward target: Double, rate: Double, by interval: Double) -> Pose? {
+    func advance(_ pose: Pose, toward target: Double, rate: Double, by interval: Double, ventScale: Double = 1) -> Pose? {
         var air = pose.freeAir
         let goal = Swift.max(target, endpointAir[.deflated]!)
         if goal > air {
             air = Swift.min(goal, air + rate * interval)
         } else if goal < air {
             if pose.pressure > 0 {
-                let speed = (2 * pose.pressure / Self.airDensity).squareRoot()
-                let outflow = Self.dischargeCoefficient * Self.mouthArea * speed * (1 + pose.pressure / InflationMembrane.atmosphere)
-                air = Swift.max(Swift.max(goal, endpointAir[.puffed]!), air - outflow * interval)
-                if air <= endpointAir[.puffed]! && goal < air { air = Swift.max(goal, air - rate * interval) }
+                return Self.vent(pose, air: \.freeAir, pressure: \.pressure, goal: goal, puffedAir: endpointAir[.puffed]!,
+                                 squeezeRate: rate, interval: interval,
+                                 outflow: { pressure in
+                    let speed = (2 * pressure / Self.airDensity).squareRoot()
+                    return Self.dischargeCoefficient * Self.mouthArea * speed
+                        * (1 + pressure / InflationMembrane.atmosphere) * ventScale
+                }, solve: { self.pose(freeAir: $0, from: $1) })
             } else {
                 air = Swift.max(goal, air - rate * interval)
             }
@@ -527,7 +573,12 @@ struct RoundOpenInflation: Sendable {
             precondition(at == count)
             written = at
         }
-        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals, wallThickness: walls)
+        let sideFaces = (count / 3 - 2 * n) / 2
+        let lipFaces = 2 * Swift.max(0, lipCount - 1) * n
+        let faces = PhotoMesh.LatexFaces(innerWall: sideFaces..<(2 * sideFaces), rolledLip: [
+            0..<lipFaces, sideFaces..<(sideFaces + lipFaces), (2 * sideFaces)..<(count / 3)
+        ])
+        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals, wallThickness: walls, latexFaces: faces)
     }
 
     // MARK: Fitting
@@ -552,6 +603,11 @@ struct RoundOpenInflation: Sendable {
     private static func fitStiffness(_ membrane: inout InflationMembrane, normal: [SIMD2<Double>],
                                      max: [SIMD2<Double>]) throws -> Fit {
         let normalVolume = volume(normal), maxVolume = volume(max)
+        let restVolume = membrane.volume(membrane.rest)
+        guard restVolume.isFinite, normalVolume.isFinite, maxVolume.isFinite,
+              restVolume > 0, restVolume < normalVolume, normalVolume < maxVolume else {
+            throw RoundOpenSource.LoadError.unexpected("松弛、正常和最大三态的容积须依次增加")
+        }
         let normalScale = normal.map(\.x).max()!, maxScale = max.map(\.x).max()!
         var parameters = [Double](repeating: 0, count: controlPoints) + [log(150.0)]
 
@@ -590,20 +646,28 @@ struct RoundOpenInflation: Sendable {
             return values
         }
 
-        guard var solved = solve(configured(parameters), from: nil) else { throw FitError.noEquilibrium }
+        guard var solved = solve(configured(parameters), from: nil) else {
+            try Task.checkCancellation()
+            throw FitError.noEquilibrium
+        }
         var current = residuals(parameters, solved)
         var damping = 1e-2
         for _ in 0..<40 {
+            try Task.checkCancellation()
             let cost = current.reduce(0) { $0 + $1 * $1 }
             var jacobian = [[Double]](repeating: [], count: parameters.count)
             for p in parameters.indices {
                 var shifted = parameters
                 shifted[p] += 1e-4
-                guard let probe = solve(configured(shifted), from: solved) else { throw FitError.noEquilibrium }
+                guard let probe = solve(configured(shifted), from: solved) else {
+                    try Task.checkCancellation()
+                    throw FitError.noEquilibrium
+                }
                 jacobian[p] = zip(residuals(shifted, probe), current).map { ($0 - $1) / 1e-4 }
             }
             var improved = false
             while damping < 1e8 {
+                try Task.checkCancellation()
                 let count = parameters.count
                 var normalMatrix = [[Double]](repeating: [Double](repeating: 0, count: count), count: count)
                 var rhs = [Double](repeating: 0, count: count)
@@ -630,6 +694,7 @@ struct RoundOpenInflation: Sendable {
             }
             if !improved || cost - current.reduce(0, { $0 + $1 * $1 }) < 1e-10 { break }
         }
+        try Task.checkCancellation()
         membrane = configured(parameters)
         func worst(_ equilibrium: InflationMembrane.Equilibrium, _ target: [SIMD2<Double>]) -> Double {
             zip(equilibrium.state.r, equilibrium.state.z).map { abs(signedDistance(SIMD2($0, $1), to: target)) }.max() ?? 0

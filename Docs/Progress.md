@@ -1,5 +1,49 @@
 # 开发进展
 
+## 2026-12-15本轮工作
+
+- 用户要求持续完成全部工作：本机发版后继续物理；不因人工验收中断，所有人工与设备验收留到最后集中进行。
+- **当前本机发行版：**[BalloonBox.app](</tmp/bbx15-lifecheck/output/20261215-135754-44752/BalloonBox.app>)与[发行ZIP](</tmp/bbx15-lifecheck/output/20261215-135754-44752/BalloonBox-0.1.0-macOS-arm64-20261215-135754-44752.zip>)。12月15日13:57回执`/tmp/bbx15-lifecheck/logs/release-receipt-9aba287a037b.json`记录版本0.1.0、arm64、最低macOS 26、严格签名校验与ZIP回读通过，ZIP SHA-256：`daa27c4799aa60f237d5572b5800dbcc395cfd9197d932084be82a12bd6f732c`。回执未启动产品App。
+- **已核实范围：**水晶三族同场、D84颜色与旧项目回读及CPU/Metal同帧输出沿用12:19水晶基线；窗口、快捷键与恢复证据见[12月15日接续状态](Continuation-2026-12-15.md)。窗口拖动目标命中、⌘W/⌘H本进程监听、隐藏时渲染停用及视口时钟卸载重挂、sheet关系保持均有本机证据。具名／未命名恢复、单份最新附件和旧项目原件不变通过新进程恢复流程检查。快捷键保留、焦点和旧自定义绑定优先经独立模拟键窗口核对，未验证真实前台键盘分发。
+- **待集中验收：**从当前发行App实际打开后检查上屏窗口拖动、⌘W／⌘H、原生新建确认弹窗「保存／不保存／取消」、实际菜单和焦点，以及HDR显示、iPhone锁屏、Photoshop、Finder／Quick Look、外接文件系统、VoiceOver与触控板。唯一入口为[人工验收](Manual-Acceptance.md)。HEIC和PSD设备样例是红色乳胶旧样例。
+- **物理交接：**本机仍停在12:53安全交接点，等待云端分工结果，不在本机并跑。v3诊断候选、200mm平行棱局部收敛与零穿入检查见接续文档；0.02N局部力补丁仍未验证、未合入主树。整体物理尚未完成。
+
+## 2026-12-12 12:35（GMT+8）剩余工作评估
+
+- 三族缩放和项目重开、VRMA动作验证已通过。12:19源码的产品版构建已中止，仍需完成构建和定向回归。
+- Round贴地用0.7米宽板深压，连续续算4次后停在192.43毫米，距目标7.57毫米。实际板位无粗膜穿入，尚未收敛。见`/tmp/bbx12-motion/ccd-700mm/continuation/logs/solve.log`。
+- Donut和Treble在最大气量下与宽板的接触仍未稳定。充放气气球局部施力、无外压颈部还在试验。按现有范围粗估，接触与深压2-5人日，施力与颈部3-7人日，构建、复验和清理1-2人日。
+- 本轮只评估，不开新线。后续优先用低成本子任务，仅在原有上下文有明显价值时唤醒久置任务。完工后清理项目，先核对`Docs/build`的恢复备份和审计材料。
+
+## 2026-12-12 12:26（GMT+8）安全停工
+
+12:21剩余额度23%，12:26升至100%。按用户本轮要求停止全部工作，不自动恢复。[本轮接续证据](Continuation-2026-12-12.md)记录版本、验证与待续范围。
+
+- 12:19:50源码快照`/tmp/bbx12-main/limited-product-source`包含连续碰撞修复和Round最近成功拟合复用；产品优化构建12:26:30中止，未产生新版包，日志`/tmp/bbx12-main/limited-product-logs/stop.log`。11:04签名版保留。
+- 12:02诊断版`/tmp/bbx12-main/low-debug/BalloonBox-Offscreen.app`及同版对象、`low-source`已通过签名自检，不含上述两项后续修改。三族限算力缩放与普通、gzip联合重开通过；公开VRMA相关验证通过，详见接续证据。
+- 0.7米板连续碰撞到位仍待核对，旧Donut双压具未再次开启。12:00备份`/tmp/bbx12-preserve/2026-12-12T12-00-19+0800/`不含后续两项修复，以主树及12:19快照为准。
+
+## 2026-12-12 11:57（GMT+8）本轮接续
+
+- 当前基点`main`的`f6f9ad8`，保留工作树。三份原包位于`/tmp/bbx12-verify/originals/`，Donut、Treble拟合缓存位于`/tmp/bbx12-common-fit/`。原件、11:04后源码变化、运行条件及验证见[本轮接续证据](Continuation-2026-12-12.md)。
+- 11:02诊断debug、11:04诊断release及产品版均已构建并签名。最终复核产品与Quick Look签名均通过，诊断版自检通过；此前核验发生在打包中。最新源码正以低优先级单作业构建；11:16增量中止后的对象不可直接混链，限制算力的三族尺寸重开测试待本版对象就绪。备份及各版范围见接续证据。
+- 工作区、摄影、VRM及锚点和冻结重开已有局部离屏结果。三族物理仍在核对，0.7米板极深压投影后仍穿入约5毫米，Donut、Treble充气脱板后再贴回未完成。局部施力候选在`/tmp/bbx12-local/`隔离试验，尚未合入主树。11:37备份位于`/tmp/bbx12-preserve/2026-12-12T11-37-03+0800/`，不含后续文档。
+
+## 2026-12-12 10:14（GMT+8）切换会话交接
+
+用户要求暂停本轮并转到Codex新会话。6个子任务已停止。接续位置为本机BalloonBox的`main`，基点`f6f9ad8`。开工时干净，现有16个已修改源码文件及2个未跟踪文件，另有本条记录。保留工作树，用`git status --short`和`git diff`核对。上轮合并版本的低负载记录见本文「合并树 d490f51 低负载全量核对」，开头的12月6日数据是历史快照。
+
+### 可以直接发给新会话的提示
+
+> 接续BalloonBox。先读AGENTS、README、现行需求A区、Docs/Progress.md顶部交接和12月8日Milestone 2，核对实际工作树。主agent只做调度、用户体验判断与最终把关，实际开发和验证按难度并行交给Sol、Terra、Luna，用户本轮不设并行上限。旧注释、测试和前任判断只作参考，以原始用户需求为准。先恢复可构建性和验证现有差异，再按实际使用流程补完未完成的事项。无需中途等用户审阅或测试，有阻塞先报告并推进其他工作。2026年12月12日北京时间11:30后，工作仍在进行时，频繁读取同一额度窗口的实际剩余值，发现上涨即通知全部子任务安全停工、保留进度。若接手已过11:30，先读额度。上轮未取得有效基线，读取错误不能当作重置。
+
+### 当前工作树和先后顺序
+
+1. **先构建。** Swift 6.3.3，离屏构建记录在`/tmp/bbx12-verify/logs/`。debug初次在PhotoDepthEditorView生成中间代码时触发SmallVector溢出，调整闭包后的快照在PhotoLightListControls出现同类signal 6，见`snapshot-debug.log`。release尝试期间源码有变化，见`build-release.log`，应在稳定源码上复核RoundOpenDent、RoundOpenInflationCheck、ShellOpenDisplay、ShellOpenInflationCheck、ShellOpenNeck和VRMLegPoseCheck六处类型推断耗时过长。保留计算顺序和检查语义。临时目录中的src是旧快照，最终以本机主工作树为准。
+2. **待核对的修改。** 拖入批次取消后结束等待、允许下一张照片导入，人物拖动时减少摄影窗格重复刷新。VRM 0.x明暗分级贴图接入CPU和Metal摄影，新增`Experiments/VRMProbe/make_shading_grade_fixtures.py`，依据[原版MToon着色器](https://github.com/Santarh/MToon/blob/master/MToon/Resources/Shaders/MToonCore.cginc)。Donut和Treble沿用Round的绘制地面修正，新增`Sources/BalloonBox/OpenBalloonDrawingFloor.swift`。ShellDent正在优化自接触候选和矩阵组装，局部对照在`/tmp/bbx12-physics/`。上述修改尚未通过整体验收，当前没有新版本性能结论。
+3. **继续实现。** 优先核实拖动凹陷与自由道具响应、错误原件在昂贵拟合前识别、首次拟合取消、长时间操作和撤回。继续三族侧视全程及深压检查、颈部自由形态、Treble眼缝，以及按VRMA播放时刻处理UV动画。工作区、摄影存档与导出的交叉操作按现行需求查漏。Linux按用户原决定暂缓。
+4. **原件（10:15更新）。** 用户已交付`/tmp/bbx12-verify/originals/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip`，并确认与原包SHA-256一致。本机核对为32,453,278字节，SHA-256为`d4964d3c507c7f9a9ed36f3e9b36def2d088348cff69bc34f5fbab9fc04642a1`。压缩包目录中含deflated、puffed、normal、max四态v11中面NPZ，恢复构建后可先跑Round。Donut D20 v5和Treble OPEN仍待交付，文件名见现行需求BX-43。接续先看`/tmp/bbx12-verify/originals/`和用户新给的路径或附件。已有合成VRM及ContactPads在`/tmp/bbx12-verify/fixtures/`，深度HEIC生成遇AVFoundation -11801、底层 -6662。临时目录可能被清理。
+
 ## 2026-12-06 里程碑版本（BX-58）
 
 - 版本：`claude/audit-and-dev` 的 `ea2f7e7`（2026-12-06 18:24 构建），发行版构建在系统临时目录 `${TMPDIR}/BalloonBox-build/BalloonBox.app`（`bash Scripts/build_app.sh`）；诊断版用 `BBOX_OFFSCREEN=1`，命令见 README 与 [测试指南](Testing-Guide.md)。此后的工作在这一版之上继续，不冻结。

@@ -63,7 +63,7 @@ final class VRMWorkspaceEntity {
         let uvBakes: [[UVBake]]
     }
 
-    /// A KHR_texture_transform baked into a free native UV slot of one primitive.
+    /// A texture coordinate mapping baked into a native UV slot of one primitive.
     struct UVBake: Equatable, Sendable {
         let texCoord: Int
         let transform: PhotoTextureTransform
@@ -260,9 +260,24 @@ final class VRMWorkspaceEntity {
             var channels: [[SIMD2<Float>]?] = (0...7).map { source.texcoords[$0] }
             channels[0] = channels[0] ?? remappedSet.flatMap { source.texcoords[$0] }
             let bakes = transformBakes(part.material, texcoords: source.texcoords, remap: uvRemap)
+            let animation = part.material?.toon?.uvAnimation
+            let displacement = part.material?.uvDisplacement ?? .zero
+            var bakeWeights: [Float]?
+            if displacement != .zero, let animation, let mask = animation.mask,
+               let maskUVs = source.texcoords[mask.texCoord] {
+                bakeWeights = maskUVs.map { animation.weight(at: $0) }
+            }
             for bake in bakes {
                 // The affine transform is applied in glTF space, before the V flip in nativeUV.
-                channels[bake.slot] = source.texcoords[bake.texCoord]?.map { bake.transform.apply($0) }
+                if displacement != .zero, let animation, let uvs = source.texcoords[bake.texCoord] {
+                    channels[bake.slot] = uvs.enumerated().map { index, uv in
+                        let moved = animation.coordinates(uv, transform: bake.transform, displacement: displacement,
+                                                          weight: bakeWeights?[index] ?? 1)
+                        return moved.1 ? moved.0 : bake.transform.apply(moved.0)
+                    }
+                } else {
+                    channels[bake.slot] = source.texcoords[bake.texCoord]?.map { bake.transform.apply($0) }
+                }
             }
             let tangentBasis = tangentFrame(for: part, positions: positions, normals: normals,
                                             rotation: thisRotation, negativeScale: negativeScale, reversed: reversed)
@@ -280,7 +295,9 @@ final class VRMWorkspaceEntity {
             draws.append(Draw(vertexRange: range, indices: source.indices, indexOffset: indexOffset, reverseWinding: reversed))
             bounds.append(Bounds(lower: low, upper: high))
             colors.append(part.color)
-            materials.append(part.material)
+            var nativeMaterial = part.material
+            nativeMaterial?.uvDisplacement = .zero // The native mesh already contains this frame's UVs.
+            materials.append(nativeMaterial)
             materialUVSets.append(source.texcoords.keys.sorted())
             nativeUVRemaps.append(uvRemap)
             uvBakes.append(bakes)
@@ -290,13 +307,22 @@ final class VRMWorkspaceEntity {
                              materialUVSets: materialUVSets, nativeUVRemaps: nativeUVRemaps, uvBakes: uvBakes)
     }
 
-    /// One free native slot per distinct (texCoord, transform) of the base colour, emission and normal textures.
-    /// A texture stays untransformed when all eight slots are taken.
+    /// One native slot per distinct (texCoord, transform) of the base colour, emission and normal textures.
     fileprivate nonisolated static func transformBakes(_ material: PhotoMaterial?, texcoords: [Int: [SIMD2<Float>]],
                                                        remap: [Int: Int]) -> [UVBake] {
         var used = Set(texcoords.keys.filter { (0...7).contains($0) }).union(remap.values)
         var bakes: [UVBake] = []
         let normalTexture = material?.isOutlineHull == true ? nil : material?.normalMap?.texture
+        if material?.toon?.uvAnimation != nil {
+            // Every sampled texture gets its own mapping. The three PBR maps fit even when the file
+            // supplies eight or more source sets. Unused native channels need not keep their source set.
+            for texture in [material?.baseColorTexture, material?.emission?.texture, normalTexture] {
+                guard let texture, texcoords[texture.texCoord] != nil,
+                      !bakes.contains(where: { $0.texCoord == texture.texCoord && $0.transform == texture.transform }) else { continue }
+                bakes.append(UVBake(texCoord: texture.texCoord, transform: texture.transform, slot: bakes.count))
+            }
+            return bakes
+        }
         for texture in [material?.baseColorTexture, material?.emission?.texture, normalTexture] {
             guard let texture, texture.transform != .identity, texcoords[texture.texCoord] != nil,
                   !bakes.contains(where: { $0.texCoord == texture.texCoord && $0.transform == texture.transform }),
@@ -678,7 +704,7 @@ final class VRMWorkspaceEntity {
 
     private nonisolated static func nativeUV(_ coordinate: SIMD2<Float>?) -> SIMD2<Float> {
         // RealityKit samples a CGImage upload from the lower-left; glTF's image origin is upper-left.
-        guard let coordinate else { return .zero }
+        guard let coordinate, finite(coordinate) else { return .zero }
         return [coordinate.x, 1 - coordinate.y]
     }
 

@@ -32,37 +32,67 @@ enum ShellOpenCache {
 
     // MARK: Loading
 
-    /// The derived model for a handoff: rebuilt from the cache when a valid file exists, else derived and stored.
-    /// `progress` hears the derivation's stages when there is no valid file.
-    static func model(for source: ShellOpenSource, progress: ((String) -> Void)? = nil) throws -> ShellOpenInflation {
-        guard ProcessInfo.processInfo.environment["BBOX_SHELL_CACHE"] != "off", let file = fileURL(for: source.fingerprint) else {
-            return try ShellOpenInflation(source: source, progress: progress)
+    /// A completed file written by the worker but kept out of the cache until the caller accepts the result.
+    final class PendingWrite: Sendable {
+        private let file: URL
+        private let temporary: URL
+        private let fingerprint: String
+
+        fileprivate init(file: URL, temporary: URL, fingerprint: String) {
+            self.file = file
+            self.temporary = temporary
+            self.fingerprint = fingerprint
+        }
+
+        deinit { try? FileManager.default.removeItem(at: temporary) }
+
+        func publish() {
+            guard !Task.isCancelled else { return }
+            if rename(temporary.path, file.path) == 0 {
+                ShellOpenCache.removeEarlierDerivations(beside: file, fingerprint: fingerprint)
+            }
+        }
+    }
+
+    /// Rebuilds from the cache when valid. Otherwise stages the derived model's cache file for publication.
+    static func prepareModel(for package: OpenBalloonPackage, cancellation: OpenBalloonFitCancellation,
+                             progress: ((String) -> Void)? = nil) throws
+        -> (model: ShellOpenInflation, cache: PendingWrite?) {
+        try Task.checkCancellation()
+        let family: ShellOpenSource.Family = package.family == .treble ? .treble : .donut
+        let fingerprint = package.fingerprint
+        guard ProcessInfo.processInfo.environment["BBOX_SHELL_CACHE"] != "off", let file = fileURL(for: fingerprint) else {
+            let source = try ShellOpenSource.decode(package, cancellation: cancellation)
+            return (try ShellOpenInflation(source: source, cancellation: cancellation, progress: progress), nil)
         }
         if let data = try? Data(contentsOf: file, options: .mappedIfSafe) {
-            if let snapshot = try? decode(data, fingerprint: source.fingerprint), snapshot.family == source.family,
+            if let snapshot = try? decode(data, fingerprint: fingerprint), snapshot.family == family,
                safeToRebuild(snapshot), let model = ShellOpenInflation(snapshot: snapshot) {
-                removeEarlierDerivations(beside: file, fingerprint: source.fingerprint)
-                return model
+                try Task.checkCancellation()
+                return (model, nil)
             }
-            try? FileManager.default.removeItem(at: file)
         }
+        progress?("读取四态网格")
+        let source = try ShellOpenSource.decode(package, cancellation: cancellation)
         for earlier in redrawable.reversed() {
-            let older = fileURL(for: source.fingerprint, derivation: earlier)!
+            try Task.checkCancellation()
+            let older = fileURL(for: fingerprint, derivation: earlier)!
             guard let data = try? Data(contentsOf: older, options: .mappedIfSafe),
-                  let snapshot = try? decode(data, fingerprint: source.fingerprint, derivation: earlier),
+                  let snapshot = try? decode(data, fingerprint: fingerprint, derivation: earlier),
                   snapshot.family == source.family, safeToRebuild(snapshot) else { continue }
-            progress?("生成显示网格")
-            guard let model = try? ShellOpenInflation(redrawing: snapshot, source: source) else { continue }
-            if store(encode(model.snapshot, fingerprint: source.fingerprint), at: file) {
-                removeEarlierDerivations(beside: file, fingerprint: source.fingerprint)
+            progress?("更新显示网格")
+            let model: ShellOpenInflation
+            do {
+                model = try ShellOpenInflation(redrawing: snapshot, source: source, cancellation: cancellation)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                continue
             }
-            return model
+            return (model, try stage(model, fingerprint: fingerprint, at: file))
         }
-        let model = try ShellOpenInflation(source: source, progress: progress)
-        if store(encode(model.snapshot, fingerprint: source.fingerprint), at: file) {
-            removeEarlierDerivations(beside: file, fingerprint: source.fingerprint)
-        }
-        return model
+        let model = try ShellOpenInflation(source: source, cancellation: cancellation, progress: progress)
+        return (model, try stage(model, fingerprint: fingerprint, at: file))
     }
 
     /// What the rebuild asserts rather than checks (the subdivision stencil's preconditions), so a corrupt file
@@ -90,21 +120,21 @@ enum ShellOpenCache {
             .appendingPathComponent(name)
     }
 
-    /// Writes beside the target, then renames over it, so readers never see a partial file. Returns whether it was
-    /// stored; failures are otherwise ignored.
-    @discardableResult
-    private static func store(_ data: Data, at file: URL) -> Bool {
+    private static func stage(_ model: ShellOpenInflation, fingerprint: String, at file: URL) throws -> PendingWrite? {
+        try Task.checkCancellation()
+        let data = encode(model.snapshot, fingerprint: fingerprint)
+        try Task.checkCancellation()
         let folder = file.deletingLastPathComponent()
         let temporary = folder.appendingPathComponent(".\(UUID().uuidString).tmp")
+        let pending = PendingWrite(file: file, temporary: temporary, fingerprint: fingerprint)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: temporary)
-            guard rename(temporary.path, file.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
-            return true
         } catch {
-            try? FileManager.default.removeItem(at: temporary)
-            return false
+            return nil
         }
+        try Task.checkCancellation()
+        return pending
     }
 
     /// Once this derivation's file for a handoff is in place, the files earlier derivations wrote for it (about 20 MB

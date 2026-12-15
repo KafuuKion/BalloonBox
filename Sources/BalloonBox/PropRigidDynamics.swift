@@ -61,9 +61,8 @@ enum PropRigidDynamics {
                 } else {
                     self = .mesh(surface)
                 }
-            // An inflatable balloon (BX-42, BX-43) meets props with its drawn outer wall at its gas, a sheet open at the
-            // mouth (BB-D33). It is held at the mouth, so it pushes and is not pushed. With a free prop in the scene its
-            // gas only moves on to a wall already built (`SceneState.advanceInflations`), so this rarely builds.
+            // A fixed or released inflatable meets props with the wall at its current gas, from either side.
+            // Its editor bounds describe MAX and would leave a deflated balloon floating above the ground.
             case .roundOpen(let balloon):
                 guard let air = object.inflation?.air,
                       let surface = balloon.builtContactSurface(air: air) ?? balloon.contactSurface(air: air),
@@ -136,8 +135,13 @@ enum PropRigidDynamics {
             isBalloon = object.isBalloon
             self.isCompliant = isCompliant
             inverseMass = canMove ? 1 / (mass * (isBalloon ? 0.025 : 1)) : 0
-            if isBalloon {
-                // The preview balloon retains its existing translation solver.
+            if sheetMouth != nil {
+                // Keep a constant material mass as gas changes. Estimate the inertia and centre of
+                // mass from the current wall, since the editor pivot stays at the centre of MAX.
+                let extent = simd_max(2 * bounds.half, Point(repeating: 0.001))
+                let square = extent * extent
+                inverseInertia = 12 * inverseMass / Point(square.y + square.z, square.x + square.z, square.x + square.y)
+            } else if isBalloon {
                 inverseInertia = .zero
             } else if case .sphere = shape {
                 inverseInertia = Point(repeating: 2.5 * inverseMass / max(1e-6, radius * radius))
@@ -164,6 +168,17 @@ enum PropRigidDynamics {
         }
 
         var isMovableProp: Bool { !isBalloon && inverseMass > 0 }
+        var isReleasedWall: Bool { sheetMouth != nil && inverseMass > 0 }
+        var massCenter: Point { isReleasedWall ? position + rotation.act(bounds.center) : position }
+
+        mutating func turn(by vector: Point) {
+            let angle = simd_length(vector)
+            guard angle > 1e-12 else { return }
+            let center = massCenter
+            rotation = simd_normalize(simd_quatd(angle: angle, axis: vector / angle) * rotation)
+            if isReleasedWall { position = center - rotation.act(bounds.center) }
+            rotated = true
+        }
         var floorClearance: Double {
             let bounds = boundsInScene()
             return max(0, bounds.center.y - bounds.half.y)
@@ -183,16 +198,20 @@ enum PropRigidDynamics {
             position += velocity * dt
             let speed = simd_length(angularVelocity)
             guard speed > 1e-8 else { return }
-            rotation = simd_normalize(simd_quatd(angle: speed * dt, axis: angularVelocity / speed) * rotation)
+            if isReleasedWall {
+                turn(by: angularVelocity * dt)
+            } else {
+                rotation = simd_normalize(simd_quatd(angle: speed * dt, axis: angularVelocity / speed) * rotation)
+                rotated = true
+            }
             angularVelocity *= exp(-0.45 * dt)
-            rotated = true
         }
 
         @MainActor
         func store(in object: inout SceneObject) {
             object.position = SIMD3<Float>(position)
             object.velocity = SIMD3<Float>(velocity)
-            if isMovableProp {
+            if isMovableProp || isReleasedWall {
                 object.angularVelocity = SIMD3<Float>(angularVelocity)
                 if rotated { object.rotationDegrees = SceneState.rotationDegrees(for: rotation) }
             }
@@ -352,21 +371,27 @@ enum PropRigidDynamics {
         return affected
     }
 
-    /// One step of the free props. `heldIDs` are free props a denting wall carries (BB-D39): its solve moves them, and
+    /// One step of the free props and released inflatable balloons. `heldIDs` are free props a denting wall carries (BB-D39): its solve moves them, and
     /// here they stand still and push others like a dragged prop.
     /// Returns the props that met an inflatable balloon's wall (BB-D39).
     @discardableResult
     static func advance(_ objects: inout [SceneObject], step: Float, manipulatedID: UUID?,
                         compliantBalloonIDs: Set<UUID> = [], heldIDs: Set<UUID> = []) -> Set<UUID> {
         guard objects.contains(where: {
-            !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.id != manipulatedID && !heldIDs.contains($0.id)
+            !$0.fixed && (!$0.isBalloon || $0.kind.roundOpenBalloon != nil) && $0.participatesInPhysics &&
+                $0.id != manipulatedID && !heldIDs.contains($0.id)
         }) else { return [] }
         var bodies = objects.map {
             Body($0, isManipulated: $0.id == manipulatedID || heldIDs.contains($0.id),
                  isCompliant: compliantBalloonIDs.contains($0.id))
         }
-        let movable = bodies.indices.filter { bodies[$0]?.isMovableProp == true }
+        let released = bodies.indices.filter { bodies[$0]?.isReleasedWall == true }
+        let props = bodies.indices.filter { bodies[$0]?.isMovableProp == true }
+        let movable = props + released
         guard !movable.isEmpty else { return [] }
+        // Always query a wall from the prop side, including fixed props when a balloon falls
+        // onto them. A free prop and a released wall must exchange just one impulse per pass.
+        let participants = released.isEmpty ? props : bodies.indices.filter { bodies[$0]?.isBalloon == false }
         var metWalls: Set<UUID> = []
 
         let travelRatio = movable.reduce(0.0) { largest, index in
@@ -379,6 +404,7 @@ enum PropRigidDynamics {
         let dt = Double(step) / Double(subdivisions)
         var touchedBalloons: Set<Int> = []
         let movableProp = bodies.map { $0?.isMovableProp == true }
+        let allBodies = Array(bodies.indices)
         // Each body's current scene bounds, kept with the body. `contact(_:_:)` begins with the same
         // overlap test, so testing it here first skips copying the bodies of pairs that cannot touch.
         var sceneBounds = bodies.map { $0?.boundsInScene() }
@@ -387,8 +413,9 @@ enum PropRigidDynamics {
         var inside: Set<SIMD2<Int>> = []
         for wall in bodies.indices {
             guard let sheet = bodies[wall], sheet.sheetMouth != nil, let wallBounds = sceneBounds[wall] else { continue }
-            for index in movable {
-                guard let body = bodies[index], let bounds = sceneBounds[index], overlaps(bounds, wallBounds),
+            for index in participants {
+                guard let body = bodies[index], body.isMovableProp || sheet.isReleasedWall,
+                      let bounds = sceneBounds[index], overlaps(bounds, wallBounds),
                       isInside(body, sheet) else { continue }
                 inside.insert([index, wall])
             }
@@ -405,14 +432,22 @@ enum PropRigidDynamics {
             // An active pair is solved once per pass in scene order.
             for _ in 0..<4 {
                 var foundContact = false
-                for index in movable {
+                for index in released {
+                    guard var wall = bodies[index], let contact = floorContact(wall, inflatable: objects[index]) else { continue }
+                    resolveFloor(contact, on: &wall)
+                    bodies[index] = wall
+                    sceneBounds[index] = wall.boundsInScene()
+                    foundContact = true
+                }
+                for index in participants {
                     guard var body = bodies[index] else { continue }
-                    if let contact = floorContact(body) {
+                    if body.isMovableProp, let contact = floorContact(body) {
                         resolveFloor(contact, on: &body)
                         foundContact = true
                     }
                     var bodyBounds = body.boundsInScene()
-                    for other in bodies.indices where other != index {
+                    let candidates = body.isMovableProp ? allBodies : released
+                    for other in candidates where other != index {
                         guard !movableProp[other] || other > index, let otherBounds = sceneBounds[other],
                               overlaps(bodyBounds, otherBounds), var obstacle = bodies[other] else { continue }
                         if inside.contains([index, other]), case .mesh(let sheet) = obstacle.shape {
@@ -422,21 +457,18 @@ enum PropRigidDynamics {
                             if let cache {
                                 insideMeshCacheStore[key] = (cache, currentAdvanceStep)
                             }
-                            guard resolveInside(contacts, on: &body, step: dt) else { continue }
-                            bodyBounds = body.boundsInScene()
-                            foundContact = true
-                            metWalls.insert(objects[index].id)
-                            continue
+                            guard resolveInside(contacts, on: &body, wall: &obstacle, step: dt) else { continue }
+                        } else {
+                            guard let contact = contact(body, obstacle) else { continue }
+                            resolve(contact, between: &body, and: &obstacle)
                         }
-                        guard let contact = contact(body, obstacle) else { continue }
-                        resolve(contact, between: &body, and: &obstacle)
                         bodyBounds = body.boundsInScene()
                         foundContact = true
-                        if objects[other].kind.roundOpenBalloon != nil { metWalls.insert(objects[index].id) }
+                        if obstacle.sheetMouth != nil && body.isMovableProp { metWalls.insert(objects[index].id) }
                         if obstacle.inverseMass > 0 {
                             bodies[other] = obstacle
                             sceneBounds[other] = obstacle.boundsInScene()
-                            if obstacle.isBalloon { touchedBalloons.insert(other) }
+                            if obstacle.isBalloon && obstacle.sheetMouth == nil { touchedBalloons.insert(other) }
                         }
                     }
                     bodies[index] = body
@@ -463,10 +495,10 @@ enum PropRigidDynamics {
         return metWalls
     }
 
-    private static func floorContact(_ body: Body) -> Contact? {
+    private static func floorContact(_ body: Body, inflatable object: SceneObject? = nil) -> Contact? {
         let broad = body.boundsInScene()
         let tolerance = 1e-7
-        guard broad.center.y - broad.half.y <= tolerance else { return nil }
+        guard object != nil || broad.center.y - broad.half.y <= tolerance else { return nil }
         let up = Point(0, 1, 0)
         let support: Point
         switch body.shape {
@@ -476,25 +508,30 @@ enum PropRigidDynamics {
             support = OrientedBox(box, on: body).support(in: -up).point
         case .mesh(let mesh):
             let localUp = body.rotation.inverse.act(up)
-            let point = mesh.propSupport(along: localUp, maximum: tolerance - body.position.y, tolerance: body.contactTolerance)
+            let point: Point?
+            if let object, let balloon = object.kind.roundOpenBalloon, let air = object.inflation?.air {
+                point = balloon.floorSupport(air: air, contactToken: mesh.cacheToken, localUp: localUp)
+            } else {
+                point = mesh.propSupport(along: localUp, maximum: tolerance - body.position.y, tolerance: body.contactTolerance)
+            }
             guard let point else { return nil }
             support = body.position + body.rotation.act(point)
         }
-        let supportSpeed = body.velocity + simd_cross(body.angularVelocity, support - body.position)
+        let supportSpeed = body.velocity + simd_cross(body.angularVelocity, support - body.massCenter)
         guard support.y < 0 || (support.y <= tolerance && supportSpeed.y < 0) else { return nil }
         return Contact(normal: up, depth: max(0, -support.y), point: support)
     }
 
     private static func resolveFloor(_ contact: Contact, on body: inout Body) {
-        let offset = contact.point - body.position
+        let offset = contact.point - body.massCenter
         body.position += contact.normal * contact.depth
         applyImpulse(contact.normal, offset: offset, otherOffset: .zero, to: &body,
                      otherVelocity: .zero, other: nil, restitution: 0.2)
     }
 
     private static func resolve(_ contact: Contact, between a: inout Body, and b: inout Body) {
-        let offsetA = contact.point - a.position
-        let offsetB = contact.point - b.position
+        let offsetA = contact.point - a.massCenter
+        let offsetB = contact.point - b.massCenter
         let sum = a.inverseMass + b.inverseMass
         let compliant = a.isCompliant || b.isCompliant
         let tolerance = min(a.contactTolerance, b.contactTolerance)
@@ -716,7 +753,8 @@ enum PropRigidDynamics {
                 simd_reduce_max(Point(root.lower) - inProp) < 0 && simd_reduce_max(inProp - Point(root.upper)) < 0
                     && mesh.crossesOddly(from: inProp, along: skew, scratch: &listed.rayScratch)
             }
-            let travel = (simd_length(prop.velocity) + simd_length(prop.angularVelocity) * reach) * step
+            let wallSpeed = simd_length(wall.angularVelocity) * simd_length(wall.bounds.half)
+            let travel = (simd_length(prop.velocity - wall.velocity) + simd_length(prop.angularVelocity) * reach + wallSpeed) * step
             let band = 2 * travel + 4 * skin + 1e-4
             var moved = !listed.hasList || listed.wallPosition != wall.position || listed.wallRotation != wall.rotation
                 || 2 * skin > listed.band || skin > listed.skin
@@ -1047,24 +1085,43 @@ enum PropRigidDynamics {
     /// creep it down. Last, what still lies past the wall goes back to it, each point to its own wall plane in turn until
     /// all hold, over at most 32 rounds (Gauss-Seidel projection; for a prop squeezed from both sides it stays bounded).
     /// Returns whether there was any contact.
-    private static func resolveInside(_ contacts: [Contact], on body: inout Body, step: Double) -> Bool {
+    private static func resolveInside(_ contacts: [Contact], on body: inout Body, wall: inout Body, step: Double) -> Bool {
         guard !contacts.isEmpty else { return false }
         let ordered = contacts.sorted { $0.depth > $1.depth }
         let offsets = ordered.map { $0.point - body.position }
+        let wallCenter = wall.massCenter
+        let wallOffsets = ordered.map { $0.point - wallCenter }
+        let movableWall = wall.isReleasedWall
         let (startVelocity, startSpin) = (body.velocity, body.angularVelocity)
+        let (startWallVelocity, startWallSpin) = (wall.velocity, wall.angularVelocity)
 
-        func velocity(at offset: Point) -> Point { body.velocity + simd_cross(body.angularVelocity, offset) }
-        func inverseMass(along direction: Point, at offset: Point) -> Double {
-            body.inverseMass + simd_dot(direction, simd_cross(body.angularResponse(to: simd_cross(offset, direction)), offset))
+        func velocity(at index: Int) -> Point {
+            let v = body.velocity + simd_cross(body.angularVelocity, offsets[index])
+            guard movableWall else { return v }
+            return v - wall.velocity - simd_cross(wall.angularVelocity, wallOffsets[index])
         }
-        func apply(_ impulse: Point, at offset: Point) {
+        func inverseMass(along direction: Point, at index: Int) -> Double {
+            let offset = offsets[index]
+            let angular = body.angularResponse(to: simd_cross(offset, direction))
+            let value = body.inverseMass + simd_dot(direction, simd_cross(angular, offset))
+            guard movableWall else { return value }
+            let arm = wallOffsets[index]
+            let response = wall.angularResponse(to: simd_cross(arm, direction))
+            return value + wall.inverseMass + simd_dot(direction, simd_cross(response, arm))
+        }
+        func apply(_ impulse: Point, at index: Int) {
             body.velocity += body.inverseMass * impulse
-            body.angularVelocity += body.angularResponse(to: simd_cross(offset, impulse))
+            body.angularVelocity += body.angularResponse(to: simd_cross(offsets[index], impulse))
+            if movableWall {
+                wall.velocity -= wall.inverseMass * impulse
+                wall.angularVelocity -= wall.angularResponse(to: simd_cross(wallOffsets[index], impulse))
+            }
         }
         // A fast approach bounces as the other contacts do. A slower one may go on closing the gap the point had before
         // this substep's move, so it ends on the skin rather than stopped short of it.
-        let targets = zip(ordered, offsets).map { contact, offset -> Double in
-            let approach = simd_dot(velocity(at: offset), contact.normal)
+        let targets = ordered.indices.map { index -> Double in
+            let contact = ordered[index]
+            let approach = simd_dot(velocity(at: index), contact.normal)
             return approach < -0.45 ? -0.22 * approach : min(0, contact.depth / step + approach)
         }
         var pushed = [Double](repeating: 0, count: ordered.count)
@@ -1073,44 +1130,51 @@ enum PropRigidDynamics {
         // a ring of nearly parallel contacts (in a neck) takes many rounds to settle: with 8, a sphere there kept rocking.
         for round in 0...32 {
             for index in ordered.indices {
-                let normal = ordered[index].normal, offset = offsets[index]
-                let speed = simd_dot(velocity(at: offset), normal)
-                let push = max(0, pushed[index] - (speed - targets[index]) / inverseMass(along: normal, at: offset))
-                apply((push - pushed[index]) * normal, at: offset)
+                let normal = ordered[index].normal
+                let speed = simd_dot(velocity(at: index), normal)
+                let push = max(0, pushed[index] - (speed - targets[index]) / inverseMass(along: normal, at: index))
+                apply((push - pushed[index]) * normal, at: index)
                 pushed[index] = push
                 guard round > 0 else { continue }
-                let slip = velocity(at: offset)
+                let slip = velocity(at: index)
                 let tangent = slip - simd_dot(slip, normal) * normal
                 let sliding = simd_length(tangent)
                 guard sliding > 1e-12 else { continue }
                 let direction = tangent / sliding
-                var friction = held[index] - sliding / inverseMass(along: direction, at: offset) * direction
+                var friction = held[index] - sliding / inverseMass(along: direction, at: index) * direction
                 let limit = 0.55 * push, size = simd_length(friction)
                 if size > limit { friction *= limit / size }
-                apply(friction - held[index], at: offset)
+                apply(friction - held[index], at: index)
                 held[index] = friction
             }
         }
 
         let shift = (body.velocity - startVelocity) * step, turn = (body.angularVelocity - startSpin) * step
         body.position += shift
-        let angle = simd_length(turn)
-        if angle > 1e-12 {
-            body.rotation = simd_normalize(simd_quatd(angle: angle, axis: turn / angle) * body.rotation)
-            body.rotated = true
+        body.turn(by: turn)
+        let wallShift = (wall.velocity - startWallVelocity) * step
+        let wallTurn = (wall.angularVelocity - startWallSpin) * step
+        if movableWall {
+            wall.position += wallShift
+            wall.turn(by: wallTurn)
         }
         var moved = Point.zero
         for _ in 0..<32 {
             var settled = true
-            for (contact, offset) in zip(ordered, offsets) {
-                let remaining = contact.depth - simd_dot(shift + simd_cross(turn, offset) + moved, contact.normal)
+            for index in ordered.indices {
+                let contact = ordered[index]
+                var delta = shift + simd_cross(turn, offsets[index]) + moved
+                if movableWall { delta -= wallShift + simd_cross(wallTurn, wallOffsets[index]) }
+                let remaining = contact.depth - simd_dot(delta, contact.normal)
                 guard remaining > 1e-9 else { continue }
                 moved += remaining * contact.normal
                 settled = false
             }
             if settled { break }
         }
-        body.position += moved
+        let share = body.inverseMass / (body.inverseMass + wall.inverseMass)
+        body.position += share * moved
+        if movableWall { wall.position -= (1 - share) * moved }
         return true
     }
 

@@ -219,9 +219,9 @@ struct PhotoTexture: Equatable, Sendable {
     /// Applied to every UV before wrapping, so each UV-sampled texture gets it in the two sampling functions below.
     var transform = PhotoTextureTransform.identity
 
-    func sample(_ uv: SIMD2<Float>) -> SIMD4<Float> {
+    func sample(_ coordinates: SIMD2<Float>, transformed: Bool = false) -> SIMD4<Float> {
+        let uv = transformed || transform == .identity ? coordinates : transform.apply(coordinates)
         guard uv.x.isFinite, uv.y.isFinite else { return .one }
-        let uv = transform == .identity ? uv : transform.apply(uv)
         let dimensions = SIMD2(Float(image.width), Float(image.height))
         let point = SIMD2(Self.wrap(uv.x, mode: wrapS), Self.wrap(uv.y, mode: wrapT)) * dimensions
         if filter == .nearest {
@@ -241,9 +241,9 @@ struct PhotoTexture: Equatable, Sendable {
     }
 
     /// Samples a non-color texture, such as an outline width mask, at its stored values.
-    func sampleData(_ uv: SIMD2<Float>) -> SIMD4<Float> {
+    func sampleData(_ coordinates: SIMD2<Float>, transformed: Bool = false) -> SIMD4<Float> {
+        let uv = transformed || transform == .identity ? coordinates : transform.apply(coordinates)
         guard uv.x.isFinite, uv.y.isFinite else { return .one }
-        let uv = transform == .identity ? uv : transform.apply(uv)
         let dimensions = SIMD2(Float(image.width), Float(image.height))
         let point = SIMD2(Self.wrap(uv.x, mode: wrapS), Self.wrap(uv.y, mode: wrapT)) * dimensions
         if filter == .nearest {
@@ -286,13 +286,55 @@ struct PhotoMaterial: Equatable, Sendable {
     enum AlphaMode: Equatable, Sendable { case opaque, mask, blend }
 
     struct Toon: Equatable, Sendable {
+        struct UVAnimation: Equatable, Sendable {
+            /// Scroll (U-right, V-down) and rotation (radians per second).
+            let speed: SIMD3<Float>
+            let mask: PhotoTexture?
+            let legacy: Bool
+
+            func displacement(at seconds: Double) -> SIMD3<Float> {
+                let offset = SIMD3<Double>(speed) * seconds
+                guard offset.indices.allSatisfy({ abs(offset[$0]) <= Double(Float.greatestFiniteMagnitude) }) else { return .zero }
+                return SIMD3<Float>(offset)
+            }
+
+            func weight(at maskUV: SIMD2<Float>?) -> Float {
+                guard let mask, let maskUV else { return 1 }
+                let pixel = mask.sampleData(maskUV)
+                return legacy ? pixel.x : pixel.z
+            }
+
+            /// Legacy applies the main texture transform first, then scroll and rotation. VRM 1.0 rotates,
+            /// scrolls, and finally applies the individual texture's static transform.
+            func coordinates(_ uv: SIMD2<Float>, transform: PhotoTextureTransform, displacement: SIMD3<Float>,
+                             weight: Float) -> (SIMD2<Float>, Bool) {
+                guard weight != 0 else { return (uv, false) }
+                let scroll = SIMD2(displacement.x, displacement.y) * weight
+                var moved = legacy ? transform.apply(uv) : uv
+                if legacy { moved += scroll }
+                let angle = displacement.z * weight
+                if angle != 0 {
+                    let c = cos(angle), s = sin(angle)
+                    let p = moved - 0.5
+                    moved = SIMD2(c * p.x + s * p.y, -s * p.x + c * p.y) + 0.5
+                }
+                if !legacy { moved += scroll }
+                return (moved, legacy)
+            }
+        }
+
+        struct ShadingMap: Equatable, Sendable {
+            enum Mode: Equatable, Sendable { case shift, legacyGrade }
+
+            let texture: PhotoTexture
+            let mode: Mode
+            let strength: Float
+        }
+
         var shadeColorFactor: SIMD3<Float> = .zero
         var shadeTexture: PhotoTexture? = nil
         var shift: Float = 0
-        /// VRM 1.0 `shadingShiftTexture`: its red channel, read as data and multiplied by `shiftScale`, is added to
-        /// `shift` per pixel. MToon 0.x `_ShadingGradeTexture` has no confirmed conversion and is not read.
-        var shiftTexture: PhotoTexture? = nil
-        var shiftScale: Float = 1
+        var shadingMap: ShadingMap? = nil
         var toony: Float = 0.9
         /// VRM 1.0 `giEqualizationFactor` (default 0.9), or `clamp(1 - _IndirectLightIntensity, 0, 1)` for 0.x.
         var giEqualization: Float = 0.9
@@ -302,6 +344,7 @@ struct PhotoMaterial: Equatable, Sendable {
         var rim: Rim? = nil
         var writesTransparentDepth = false
         var transparentRenderQueue: Int? = nil
+        var uvAnimation: UVAnimation? = nil
     }
 
     struct MatCap: Equatable, Sendable {
@@ -400,6 +443,8 @@ struct PhotoMaterial: Equatable, Sendable {
     var normalMap: NormalMap? = nil
     /// Set only on the hull generated for `outline`. The renderers color it with the outline and do not let it cast shadows.
     var isOutlineHull = false
+    /// A sampled character frame. The model material starts at zero.
+    var uvDisplacement: SIMD3<Float> = .zero
 
     var authorTransparentDepthQueue: Int? {
         toon?.writesTransparentDepth == true ? toon?.transparentRenderQueue : nil
@@ -445,8 +490,18 @@ struct PhotoMaterial: Equatable, Sendable {
         let shade = SIMD3(shadeSample.x, shadeSample.y, shadeSample.z) * toon.shadeColorFactor
         let feather = 1 - toon.toony
         var shifted = illumination + toon.shift
-        if let map = toon.shiftTexture, let uv = attributes.uv(map.texCoord) {
-            shifted += map.sampleData(uv).x * toon.shiftScale
+        if let map = toon.shadingMap, let uv = attributes.uv(map.texture.texCoord) {
+            let (point, transformed) = textureCoordinates(uv, for: map.texture, attributes: attributes)
+            let red = map.texture.sampleData(point, transformed: transformed).x
+            switch map.mode {
+            case .shift:
+                shifted += red * map.strength
+            case .legacyGrade:
+                // MToon 0.x grades half-Lambert illumination before applying the shade bounds.
+                // https://github.com/Santarh/MToon/blob/master/MToon/Resources/Shaders/MToonCore.cginc
+                let grade = 1 - map.strength * (1 - red)
+                shifted = (illumination + 1) * grade - 1 + toon.shift
+            }
         }
         let amount = feather > 0 ? min(1, max(0, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1 : 0)
         return (SIMD4(simd_mix(shade, litColor, .init(repeating: amount)), opacity), litColor)
@@ -456,7 +511,8 @@ struct PhotoMaterial: Equatable, Sendable {
         guard let emission else { return .zero }
         guard let texture = emission.texture else { return emission.factor }
         guard let uv = attributes.uv(texture.texCoord) else { return .zero }
-        let pixel = texture.sample(uv)
+        let (point, transformed) = textureCoordinates(uv, for: texture, attributes: attributes)
+        let pixel = texture.sample(point, transformed: transformed)
         return emission.factor * SIMD3(pixel.x, pixel.y, pixel.z)
     }
 
@@ -474,7 +530,8 @@ struct PhotoMaterial: Equatable, Sendable {
         }
         if let texture = rim.texture {
             guard let uv = attributes.uv(texture.texCoord) else { return rim.includesMatcap ? .zero : matcap }
-            let mask = texture.sample(uv)
+            let (point, transformed) = textureCoordinates(uv, for: texture, attributes: attributes)
+            let mask = texture.sample(point, transformed: transformed)
             term *= SIMD3(mask.x, mask.y, mask.z)
         }
         term *= simd_mix(SIMD3<Float>(repeating: 1), light, SIMD3<Float>(repeating: rim.lightingMix))
@@ -492,7 +549,8 @@ struct PhotoMaterial: Equatable, Sendable {
         guard length > 0, length.isFinite else { return nil }
         let unitTangent = orthogonal / length
         let bitangent = simd_cross(normal, unitTangent) * (tangent.w < 0 ? -1 : 1)
-        let stored = normalMap.texture.sampleData(uv)
+        let (point, transformed) = textureCoordinates(uv, for: normalMap.texture, attributes: attributes)
+        let stored = normalMap.texture.sampleData(point, transformed: transformed)
         let scale = Double(normalMap.scale)
         let mapped = unitTangent * ((Double(stored.x) * 2 - 1) * scale) + bitangent * ((Double(stored.y) * 2 - 1) * scale) +
             normal * (Double(stored.z) * 2 - 1)
@@ -503,7 +561,15 @@ struct PhotoMaterial: Equatable, Sendable {
 
     private func texel(_ texture: PhotoTexture?, _ attributes: Attributes) -> SIMD4<Float> {
         guard let texture, let uv = attributes.uv(texture.texCoord) else { return .one }
-        return texture.sample(uv)
+        let (point, transformed) = textureCoordinates(uv, for: texture, attributes: attributes)
+        return texture.sample(point, transformed: transformed)
+    }
+
+    private func textureCoordinates(_ uv: SIMD2<Float>, for texture: PhotoTexture, attributes: Attributes)
+        -> (SIMD2<Float>, Bool) {
+        guard uvDisplacement != .zero, let animation = toon?.uvAnimation else { return (uv, false) }
+        let weight = animation.weight(at: animation.mask.flatMap { attributes.uv($0.texCoord) })
+        return animation.coordinates(uv, transform: texture.transform, displacement: uvDisplacement, weight: weight)
     }
 
     private func baseColor(_ texel: SIMD4<Float>, attributes: Attributes) -> SIMD4<Float> {

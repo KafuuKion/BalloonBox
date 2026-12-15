@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,12 +9,15 @@ struct WorkspaceViewport: View {
     let vrm: VRMPhotoStage
     let projectPreview: WorkspaceProjectPreview
     let navigationEnabled: Bool
+    var isRenderingSuspended = false
+    var renderingIsSuspended: @MainActor () -> Bool = { false }
     @Binding var exporting: Bool
 
     @State private var photoSelectionSource: UUID?
     @State private var delivery = PhotoPreviewDelivery()
     @State private var exportError: String?
     @State private var cancellableExportTask: Task<Void, Never>?
+    @State private var exportRenderTask: Task<PhotoExportSnapshot, Error>?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.workspaceChrome) private var chrome
 
@@ -29,7 +33,7 @@ struct WorkspaceViewport: View {
                                      bottom: 0, trailing: chrome?.trailing ?? 0)
         let viewportLeading = showsBoth ? chrome?.leading ?? 0 : chrome?.bottomLeading ?? 0
         VStack(spacing: 0) {
-            if showsBoth {
+            if showsBoth && !isRenderingSuspended {
                 SceneViewport(state: scene, navigationEnabled: navigationEnabled,
                               onObjectTransformEnded: { token in
                     let size = delivery.previewSize(forDrag: token)
@@ -38,21 +42,25 @@ struct WorkspaceViewport: View {
                     if let token {
                         let next = PhotoPreviewDelivery.Revision(scene: scene, photography: photography, vrm: vrm, previewSize: size)
                         delivery.retainCommittedDragFrame(token: token, currentObject: scene.workspaceObject,
-                                                         previous: previous, next: next)
+                                                         previous: previous, next: next, sample: .init(scene: scene, vrm: vrm))
                     }
-                }, projectPreview: projectPreview)
+                }, projectPreview: projectPreview, photoMaterials: photography.photoMaterials)
                 .environment(\.workspaceViewportLeadingInset, viewportLeading)
-            } else if !showsPhoto {
-                SceneViewport(state: scene, navigationEnabled: navigationEnabled, projectPreview: projectPreview)
+            } else if !showsPhoto && !isRenderingSuspended {
+                SceneViewport(state: scene, navigationEnabled: navigationEnabled, projectPreview: projectPreview,
+                              photoMaterials: photography.photoMaterials)
                     .environment(\.workspaceViewportLeadingInset, viewportLeading)
             }
             if showsBoth { Divider() }
             if showsPhoto {
                 PhotoPreviewView(scene: scene, photography: photography, vrm: vrm,
                                  delivery: delivery, projectPreview: projectPreview,
+                                 isRenderingSuspended: isRenderingSuspended,
+                                 renderingIsSuspended: renderingIsSuspended,
                                  showsObjectEditor: $photography.showsObjectEditor,
                                  photoSelectionSource: $photoSelectionSource, exportError: $exportError,
-                                 exporting: $exporting, cancellableExportTask: $cancellableExportTask)
+                                 exporting: $exporting, cancellableExportTask: $cancellableExportTask,
+                                 exportRenderTask: $exportRenderTask)
                     .padding(photoInsets)
             }
         }
@@ -65,6 +73,9 @@ struct WorkspaceViewport: View {
             if !visible { photoSelectionSource = nil }
         }
         .onChange(of: photography.photoSourceRevision) { photoSelectionSource = nil }
+        .onChange(of: isRenderingSuspended) { _, suspended in
+            if suspended { exportRenderTask?.cancel() }
+        }
     }
 }
 
@@ -103,11 +114,14 @@ private struct PhotoPreviewView: View {
     let vrm: VRMPhotoStage
     let delivery: PhotoPreviewDelivery
     let projectPreview: WorkspaceProjectPreview
+    let isRenderingSuspended: Bool
+    let renderingIsSuspended: @MainActor () -> Bool
     @Binding var showsObjectEditor: Bool
     @Binding var photoSelectionSource: UUID?
     @Binding var exportError: String?
     @Binding var exporting: Bool
     @Binding var cancellableExportTask: Task<Void, Never>?
+    @Binding var exportRenderTask: Task<PhotoExportSnapshot, Error>?
     @State private var previewOwner = UUID()
     @Environment(\.appearsActive) private var windowActive
     @Environment(\.displayScale) private var displayScale
@@ -175,7 +189,13 @@ private struct PhotoPreviewView: View {
         // The studio frame follows the settled preview area. Lighter tiers only draw a smaller preview of it.
         let studio = photography.isStudio
             ? photography.studioWindowSize?.limited(to: photography.editingPreviewQuality.editingLongestEdge) : nil
-        return .init(scene: scene, photography: photography, vrm: vrm, previewSize: photography.editingPreviewSize ?? studio)
+        // A held preview shows its last frame or the separate coalesced drag preview. Reobserve the avatar when
+        // the gesture ends, so pointer samples do not rebuild this pane and the final pose is still rendered.
+        let history = scene.sceneHistory
+        let movingObject = history?.photoObjectDrag?.initialObject
+        let suppressAvatar = history?.holdsPhotographyPreview == true && (movingObject == nil || movingObject?.kind == .vrm)
+        return .init(scene: scene, photography: photography, vrm: vrm,
+                     previewSize: photography.editingPreviewSize ?? studio, observeAvatar: !suppressAvatar)
     }
 
     var body: some View {
@@ -213,6 +233,8 @@ private struct PhotoPreviewView: View {
         if isEditingDepth, let photo = photography.photo {
             let sourceID = photography.photoSourceRevision
             depthEditor(for: photo, sourceID: sourceID).id(sourceID)
+        } else if isRenderingSuspended {
+            Color.clear
         } else {
             compositionPreview
         }
@@ -222,6 +244,7 @@ private struct PhotoPreviewView: View {
         let cancel: (() -> Void)? = cancellableExportTask == nil ? nil : { cancelPhotoExport() }
         return PhotoDepthEditorView(scene: scene, photo: photo, photoID: sourceID,
                                     photography: photography, projectPreview: projectPreview, renderOcclusion: renderDepthOcclusion,
+                                    isRenderingSuspended: isRenderingSuspended,
                                     saveBackground: { saveEditedBackground(sourceID: sourceID) }, cancelBackgroundSave: cancel,
                                     isSavingBackground: exporting, backgroundSaveError: exportError, showOcclusion: {
             photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
@@ -232,6 +255,7 @@ private struct PhotoPreviewView: View {
     }
 
     private func renderDepthOcclusion(useOriginalDepth: Bool) async throws -> CGImage {
+        let source = photography.photoSourceRevision
         let request = try photography.prepareRender(objects: scene.objects, avatars: vrm.subjects,
             workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces, useOriginalDepth: useOriginalDepth)
@@ -239,7 +263,16 @@ private struct PhotoPreviewView: View {
         let edge = photography.depthTools.tool == .occlusionMask ? 1280 : 576
         let frame = try await request.render(longestEdge: edge)
         // The depth canvas draws a CGImage. Make it off the main actor, where the renderer used to make it.
-        return await Task.detached(priority: .userInitiated) { frame.displayImage }.value
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return frame.displayImage
+        }
+        let image = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, photography.showsPreview, isEditingDepth, photography.photoSourceRevision == source else {
+            throw CancellationError()
+        }
+        return image
     }
 
     @ViewBuilder
@@ -250,8 +283,9 @@ private struct PhotoPreviewView: View {
             let editing = scene.sceneHistory?.holdsPhotographyPreview == true
             let drag = scene.sceneHistory?.photoObjectDrag
             let previewRevision = drag.map { revision.forMovingObject($0.initialObject) } ?? revision
+            let pausesSimulation = !photography.isPhotorealistic && (adjustingLensSlider || adjustingLightingSlider)
             let task: RenderTask = if let drag { .objectDrag(drag.token, previewRevision) }
-                else if editing { .held }
+                else if editing || pausesSimulation || isSelectingOnPhoto { .held }
                 else { .normal(revision) }
             let visible = delivery.visible(for: previewRevision, preferCompleted: editing, dragToken: drag?.token)
             let frame = delivery.finished(for: revision)
@@ -427,7 +461,10 @@ private struct PhotoPreviewView: View {
                     }
                     if photography.isPhotorealistic {
                         // Materials belong to object identities; reading poses here would redraw the toolbar every frame.
-                        let applied = scene.objectsIgnoringPose.compactMap { photography.photoMaterials[$0.id]?.title }
+                        let applied = scene.objectsIgnoringPose.compactMap { object -> String? in
+                            let material = photography.resolvedMaterial(for: object.id, usesCrystalDefault: object.usesCrystalBalloonDefault)
+                            return material == .preset(.original) ? nil : material?.title
+                        }
                         if !applied.isEmpty {
                             Text(Array(NSOrderedSet(array: applied)).compactMap { $0 as? String }.joined(separator: "、"))
                                 .foregroundStyle(.secondary)
@@ -498,57 +535,53 @@ private struct PhotoPreviewView: View {
                 }
             }
             // Input samples keep one task identity. The drag renderer takes the latest pose after each frame.
-            .task(id: task) {
-                guard !Task.isCancelled else { return }
-                if let drag {
-                    rendering = false
-                    do {
-                        try await delivery.renderObjectDrag(scene: scene, photography: photography, vrm: vrm,
-                                                            revision: previewRevision, drag: drag)
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        if !Task.isCancelled { renderingError = error.localizedDescription }
-                    }
-                    return
-                }
-                if photography.isStudio && revision.previewSize == nil {
-                    return // Establish the studio frame from the laid-out preview area.
-                }
-                if editing || scene.sceneHistory?.holdsPhotographyPreview == true {
-                    rendering = false
-                    return
-                }
+            .task(id: task) { await renderPreview(task, drag: drag) }
+        }
+    }
+
+    private func renderPreview(_ task: RenderTask, drag: ProjectActionHistory.PhotoObjectDrag?) async {
+        guard !Task.isCancelled else { return }
+        rendering = false
+        defer { if !Task.isCancelled { rendering = false } }
+        do {
+            switch task {
+            case .held:
+                return
+            case .objectDrag(_, let revision):
+                guard let drag else { return }
                 renderingError = nil
-                defer { if !Task.isCancelled { rendering = false } }
-                do {
-                    let still = photography.isPhotorealistic
-                    let fullSize = outputSizeRevision == revision
-                    repeat {
-                        let sample = PhotoPreviewDelivery.SimulationSample(scene: scene, vrm: vrm)
-                        // A held edit restarts this task even if it ends at the same pose.
-                        if delivery.canReuseCompleted(for: revision, sample: sample, useOutputSize: fullSize) {
-                            rendering = false
-                        } else {
-                            rendering = true
-                            try await delivery.render(scene: scene, photography: photography, vrm: vrm,
-                                                      revision: revision, useOutputSize: fullSize)
-                        }
-                        if fullSize || still ||
-                            (!sample.hasSpringPlayback && !sample.playsMotion && !scene.hasActiveMembranes) { break }
-                        // Finish one preview before sampling the latest pose. Simulation ticks don't
-                        // cancel renders or resample a requested still.
-                        // Draft controls update locally. Resume with the newest simulation sample on release.
-                        while adjustingLensSlider || adjustingLightingSlider ||
-                                !sample.hasChanged(scene: scene, vrm: vrm) {
-                            try await Task.sleep(for: .milliseconds(16))
-                        }
-                    } while !Task.isCancelled
-                } catch is CancellationError {
-                    return
-                } catch {
-                    if !Task.isCancelled { renderingError = error.localizedDescription }
+                try await delivery.renderObjectDrag(scene: scene, photography: photography, vrm: vrm,
+                                                    revision: revision, drag: drag)
+            case .normal(let revision):
+                // Establish the studio frame from the laid-out preview area.
+                if photography.isStudio && revision.previewSize == nil { return }
+                renderingError = nil
+                let fullSize = outputSizeRevision == revision
+                let still = fullSize || photography.isPhotorealistic
+                let samples = Observations { PhotoPreviewDelivery.SimulationSample(scene: scene, vrm: vrm) }
+                // Finish one frame before taking the next sample. A settled scene needs no timer.
+                for await sample in samples {
+                    try Task.checkCancellation()
+                    if !delivery.canReuseCompleted(for: revision, sample: sample, useOutputSize: fullSize) {
+                        if !rendering { rendering = true }
+                        try await delivery.render(scene: scene, photography: photography, vrm: vrm,
+                                                  revision: revision, useOutputSize: fullSize, sample: sample)
+                    }
+                    if still { break }
                 }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, photography.showsPreview, !isEditingDepth else { return }
+            let current = renderRevision
+            switch task {
+            case .normal(let revision) where revision == current:
+                renderingError = error.localizedDescription
+            case .objectDrag(let token, let revision) where token == scene.sceneHistory?.photoObjectDrag?.token && revision == current:
+                renderingError = error.localizedDescription
+            default:
+                break
             }
         }
     }
@@ -739,23 +772,41 @@ private struct PhotoPreviewView: View {
                     exporting = false
                 }
                 do {
-                    let snapshot = try await makeSnapshot()
+                    var snapshot: PhotoExportSnapshot
+                    while true {
+                        try await waitForWorkspaceRendering(renderingIsSuspended)
+                        let worker = Task { @MainActor in try await makeSnapshot() }
+                        exportRenderTask = worker
+                        do {
+                            snapshot = try await withTaskCancellationHandler {
+                                try await worker.value
+                            } onCancel: { worker.cancel() }
+                            exportRenderTask = nil
+                            break
+                        } catch {
+                            exportRenderTask = nil
+                            try Task.checkCancellation()
+                            if worker.isCancelled || renderingIsSuspended() { continue }
+                            throw error
+                        }
+                    }
                     try Task.checkCancellation()
+                    let completedSnapshot = snapshot
                     let encoder = Task.detached(priority: .userInitiated) {
                         switch encoding {
                         case .heic(let quality):
-                            try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
+                            try completedSnapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
                         case .adaptiveHEIC(let quality):
-                            try snapshot.writeAdaptiveHEIC(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
+                            try completedSnapshot.writeAdaptiveHEIC(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
                         case .jpeg(let quality):
-                            try snapshot.writeJPEG(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
+                            try completedSnapshot.writeJPEG(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
                         case .png(let compression):
-                            try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata, compression: compression)
+                            try completedSnapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata, compression: compression)
                         case .hdrPNG(let compression):
-                            try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata,
+                            try completedSnapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata,
                                                   compression: compression, hdr: true)
                         case .psd:
-                            try snapshot.writePSD(to: url, includeCaptureMetadata: includeMetadata)
+                            try completedSnapshot.writePSD(to: url, includeCaptureMetadata: includeMetadata)
                         }
                     }
                     try await withTaskCancellationHandler {

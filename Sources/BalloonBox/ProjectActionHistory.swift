@@ -123,10 +123,13 @@ final class ProjectActionHistory {
     private struct PendingImport {
         let id: UUID
         let task: Task<Void, Never>
+        let completion: AsyncStream<Void>
+        let signal: AsyncStream<Void>.Continuation
     }
 
     private(set) var rows: [Row] = []
     private(set) var cursor = 0
+    private(set) var recoveryRevision = 0
     private(set) var limit: Int
     private(set) var isRestoring = false
     private(set) var isAwaitingAction = false
@@ -142,6 +145,7 @@ final class ProjectActionHistory {
     @ObservationIgnored private var importProgressKey: UUID?
     var isHistoryNavigationBlocked: Bool { isRestoring || isAwaitingAction || inSynchronousAction }
     var isBusy: Bool { isHistoryNavigationBlocked || isLoadingImport }
+    var hasUncommittedGesture: Bool { editing }
     var holdsPhotographyPreview: Bool { editing && edit?.holdsPhotographyPreview == true }
     var photoObjectDrag: PhotoObjectDrag? { editing ? edit?.photoObjectDrag : nil }
     var canUndo: Bool { !isHistoryNavigationBlocked && (isLoadingImport || cursor > 0 || editing) }
@@ -293,6 +297,7 @@ final class ProjectActionHistory {
                 }
             }
             refreshPhoto(after: current)
+            recoveryRevision &+= 1
             return true
         } catch {
             lastErrorMessage = "无法记录此操作。\(error.localizedDescription)"
@@ -347,7 +352,9 @@ final class ProjectActionHistory {
         inSynchronousAction = true
         action()
         inSynchronousAction = false
-        guard limit > 0, let before, let after = panels.layout, before != after else { return }
+        guard let before, let after = panels.layout, before != after else { return }
+        recoveryRevision &+= 1
+        guard limit > 0 else { return }
         append(Row(id: UUID(), title: title),
                before: .layout(LayoutBoundary(window: before, startup: startupBefore)),
                after: .layout(LayoutBoundary(window: after, startup: panels.startupLayout)))
@@ -372,6 +379,7 @@ final class ProjectActionHistory {
         guard before.size != size else { return }
         lastErrorMessage = nil
         photography.setEditingPreviewSize(size)
+        recoveryRevision &+= 1
         guard limit > 0 else { return }
         append(Row(id: UUID(), title: "调整预览分辨率"),
                before: .previewSize(before), after: .previewSize(.init(size: size)))
@@ -496,17 +504,20 @@ final class ProjectActionHistory {
         }
     }
 
-    /// Derives an OPEN inflation (Round v11, Donut) from its handoff, a zip or folder, off the main thread (BX-42, BX-43).
+    /// Derives an OPEN inflation from its four-state handoff off the main thread (BX-42, BX-43).
     func startRoundOpenImport(from url: URL, onError: @escaping (Error) -> Void) {
         guard !isBusy else { return }
         let key = UUID()
         importProgressKey = key
+        importProgress = "核对充放气交接包"
         startImport(load: { [weak self] in
-            try await OpenBalloon.load(from: url) { [weak self] text in
+            try await OpenBalloon.prepare(from: url) { [weak self] text in
                 Task { @MainActor in self?.showImportProgress(text, key: key) }
             }
-        }, commit: { history, balloon in
-            history.perform("导入充放气气球") { history.scene.placeOpenBalloon(balloon) }
+        }, commit: { history, prepared in
+            if history.perform("导入充放气气球", { history.scene.placeOpenBalloon(prepared.balloon) }) != nil {
+                prepared.publishCache()
+            }
         }, onError: onError)
     }
 
@@ -527,10 +538,12 @@ final class ProjectActionHistory {
                           onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: { try await PhotoBackground.prepareImport(from: url) }, commit: { history, photo in
             // A dropped photo joins its batch; the EXIF camera match stays its own action.
-            let installed = history.perform("导入照片背景", dropBatch: dropBatch) {
+            guard let installed = history.perform("导入照片背景", dropBatch: dropBatch, {
                 history.photography.installImportedPhoto(photo, camera: history.scene.editorCamera)
+            }) else {
+                throw PhotoCheckError(history.takeErrorMessage() ?? "当前工作区无法导入照片背景。")
             }
-            if applyCameraExif, installed == true {
+            if applyCameraExif, installed {
                 history.perform("按照片EXIF调整相机") { history.photography.applyImportedCameraAdjustment() }
             }
         }, onError: onError)
@@ -544,10 +557,12 @@ final class ProjectActionHistory {
         guard !isBusy else { return nil }
         finishGesture()
         let id = UUID()
+        let (completion, signal) = AsyncStream<Void>.makeStream()
         scene.beginDocumentOperation()
         let task = Task { @MainActor [weak self] in
             let prepared: Result<Asset, Error>
             do {
+                try Task.checkCancellation()
                 prepared = .success(try await load())
             } catch {
                 prepared = .failure(error)
@@ -561,8 +576,14 @@ final class ProjectActionHistory {
                 onError(error)
             }
         }
-        pendingImport = PendingImport(id: id, task: task)
+        pendingImport = PendingImport(id: id, task: task, completion: completion, signal: signal)
         return task
+    }
+
+    /// A cancelled import releases the batch immediately even if its worker is still unwinding.
+    func waitForPendingImport() async {
+        guard let completion = pendingImport?.completion else { return }
+        for await _ in completion {}
     }
 
     private func showImportProgress(_ text: String, key: UUID) {
@@ -576,11 +597,12 @@ final class ProjectActionHistory {
     }
 
     private func finishImport(_ id: UUID) -> Bool {
-        guard pendingImport?.id == id else { return false }
-        pendingImport = nil
+        guard let pendingImport, pendingImport.id == id else { return false }
+        self.pendingImport = nil
         importProgress = nil
         importProgressKey = nil
         scene.endDocumentOperation()
+        pendingImport.signal.finish()
         return true
     }
 
@@ -653,27 +675,34 @@ final class ProjectActionHistory {
         boundaries.removeLast(excess - discardLeft)
     }
 
+    private func finishHistoryNavigation() {
+        finishGesture()
+        extendsNavigation = false
+        // A model whose role was decided later starts its own row after visiting history.
+        if let last = boundaries.indices.last { boundaries[last].dropBatch = nil }
+    }
+
     func undoNow() throws {
         if isLoadingImport {
             cancelPendingImport()
             return
         }
         guard !isBusy else { return }
-        finishGesture()
-        extendsNavigation = false
+        finishHistoryNavigation()
         guard cursor > 0 else { return }
         try restore(boundaries[cursor - 1].before)
         cursor -= 1
+        recoveryRevision &+= 1
     }
 
     func redoNow() throws {
         guard !isHistoryNavigationBlocked, !isLoadingImport || canRedo else { return }
         cancelPendingImport()
-        finishGesture()
-        extendsNavigation = false
+        finishHistoryNavigation()
         guard cursor < rows.count else { return }
         try restore(boundaries[cursor].after)
         cursor += 1
+        recoveryRevision &+= 1
     }
 
     func undo() async throws { try Task.checkCancellation(); try undoNow() }
@@ -686,12 +715,12 @@ final class ProjectActionHistory {
         if isLoadingImport, !boundaries.isEmpty, (0...rows.count).contains(position) {
             cancelPendingImport()
         }
-        finishGesture()
-        extendsNavigation = false
+        finishHistoryNavigation()
         guard !boundaries.isEmpty, (0...rows.count).contains(position) else { return }
         let target = position == 0 ? boundaries[0].before : boundaries[position - 1].after
         if position == cursor {
             try restore(target)
+            recoveryRevision &+= 1
             return
         }
 
@@ -733,6 +762,7 @@ final class ProjectActionHistory {
             if let previewSize { restore(previewSize: previewSize) }
         }
         cursor = position
+        recoveryRevision &+= 1
     }
 }
 

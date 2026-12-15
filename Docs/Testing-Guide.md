@@ -177,6 +177,7 @@ VRM
 | `BBOX_OFFSCREEN` | `Scripts/build_app.sh` | `1` 时构建诊断版 `BalloonBox-Offscreen.app`（带 `BALLOONBOX_OFFSCREEN` 编译开关），否则构建发布版；默认 `0` |
 | `BBOX_CONFIGURATION` | `Scripts/build_app.sh` | `release`（默认）或 `debug` |
 | `BBOX_BUILD_DIR` | `Scripts/build_app.sh` | 构建目录；默认 `${TMPDIR:-/tmp}/BalloonBox-build`。两个变体各用自己的 scratch 目录，重建保持增量 |
+| `BBOX_DIAGNOSTIC_WORKERS` | 新编译诊断版 | `1`或`2`限制应用内20处同步循环的并发工作数；不绑定CPU核心，也不保证Accelerate等外部库遵守该限制 |
 | `BBOX_SHELL_CACHE` | 运行时（`ShellOpenCache`），Donut、Treble 的拟合缓存 | `off` 关闭缓存，每次重新拟合（首次约 1.5–3 分钟）；以 `/` 开头的绝对路径把缓存文件写到并读自该文件夹，让另一版推导的诊断运行不动共享缓存；其他值或不设：用应用的缓存目录 |
 | `BBOX_PHOTO_RENDERER` | 诊断版 | `cpu`｜`gpu`，强制摄影所用设备 |
 | `BBOX_PHOTO_GPU_LOG` | 诊断版 | `1`：打印每帧各阶段耗时与改走 CPU 的原因 |
@@ -303,6 +304,17 @@ VRM
 
 - 编辑、环绕、真实气球按压、拖动照片里的物体，看是否顺滑。
 - 实测数据：编辑、环绕与接触 119–120 FPS，真实气球按压约 119 FPS；拖动照片里的物体时，三档预览每秒显示 110–117 帧新画面。只差你的观感确认。
+
+### 5.8 气球水晶乳胶材质（BX-61）
+
+此项为发版前的工程验收范围，包含程序检查和可见窗口中的观感检查；完成后记录具体项目文件、气球类型、所选材质和观看位置。
+
+1. 分别打开既有项目和新建场景，选择内置气球与可用的充放气气球。在「摄影」菜单切换当前选中气球的透粉、透黄、透蓝，并轮流选中其他气球确认各对象显示并保存自己的选择。
+2. 在3D场景和轻量摄影预览中查看各色水晶乳胶，再开启「写实静帧」检查同一气球在场景摄影及照片背景合成中的外观；确认颜色清晰鲜亮、透亮，不模糊。
+3. 对充放气气球在排空、松弛、正常和最大状态查看壁厚变化：D/P未拉伸时微透至近不透，正常与最大状态清透。与[原始气球参考图](https://drive.google.com/file/d/1ziPTpMY_Awd2phptWINiC1nlflCdP0jM/view)及[BalloonSpace原始需求](https://docs.google.com/document/d/124jpIEr8HVwsGJEhPnXe8Gp--n5KoLfI/edit)核对整体观感。
+4. 保存项目并重新打开，确认各气球材质选择仍对应原对象；再选透明膜测试材质或其他已有摄影预设，确认选择菜单和预览切换正常。
+
+`--offscreen-photo-gpu-check <输出目录> <模型.usdz> --open-balloon <交接包>`现有检查覆盖充放气气球的材质菜单、撤回重做、项目保存重开及正常／最大状态的写实摄影比较。它不代替上述跨对象切选、3D场景与轻量预览、照片背景合成和人眼观感检查。
 
 ## 6. 报告问题
 

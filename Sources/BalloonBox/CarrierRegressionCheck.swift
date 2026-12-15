@@ -265,8 +265,6 @@ enum CarrierRegressionCheck {
         for index in pads.indices { scene.setPosition(pose(index, gap: 0.001), for: pads[index]) }
         scene.setImportedMembrane(true, for: id)
         try require(scene.configureDoublePressTrial(for: id, tools: pads), "bind both pads to the two-pad trial")
-        try require(pads.allSatisfy { !scene.canSetPhysicsEnabled(false, for: try object(scene, $0)) },
-                    "BX-38: a pad bound to the trial cannot leave physics")
         scene.isPaused = false
         try require(!scene.isPaused, "start the trial from clear pads")
 
@@ -317,6 +315,14 @@ enum CarrierRegressionCheck {
         print("Donut sealed two pads: \(fmt(squeezed.volume * 1e6, 6)) mL at +\(fmt(squeezed.gaugePressure, 3)) Pa")
         try require(squeezed.gaugePressure > 0 && squeezed.volume < (squeezed.chargeVolume ?? 0),
                     "both pads raise the sealed pressure")
+        scene.setPhysicsEnabled(false, for: pads[0])
+        tick(132)
+        let singlyLoaded = sides()
+        try require(singlyLoaded[0] == 0 && singlyLoaded[1] > 0 && scene.importedAirChamberIsSealed(for: id),
+                    "leaving physics unloads only the disabled pad and keeps the chamber sealed")
+        scene.setPhysicsEnabled(true, for: pads[0])
+        tick(96)
+        try require(sides().allSatisfy { $0 > 0 }, "the pad rejoins its original sealed trial")
         move([0, 1], gap: 0.001); tick(1)
         scene.advance(by: step / 2)
         let file = output.appendingPathComponent("donut-sealed-two-pads.bbproj")
@@ -331,6 +337,48 @@ enum CarrierRegressionCheck {
                     reopened.importedMembraneSurfaces[id] == scene.importedMembraneSurfaces[id] &&
                     reopened.makeDocument(includingCheckpoint: true).checkpoint == scene.makeDocument(includingCheckpoint: true).checkpoint,
                     "the reopened sealed two-pad rebound continues exactly")
+        try await checkBoundPadEdits(in: reopened, balloon: id, pads: pads)
+    }
+
+    /// The last press state is still rebounding. Exiting physics pauses this pad only.
+    /// Releasing its fixed pose ends the assignment. Both edits must round-trip independently.
+    private static func checkBoundPadEdits(in scene: SceneState, balloon: UUID, pads: [UUID]) async throws {
+        scene.isPaused = true
+        let photo = PhotoBackground(), panels = WorkspacePanelActions()
+        scene.installActionHistory(photography: photo, panels: panels)
+        let history = try value(scene.sceneHistory, "the two-pad history")
+        let before = try scene.makeDocument(includingCheckpoint: true)
+        func check(_ state: SceneState, fixed: Bool, enabled: Bool, bound: Bool) throws {
+            let pad = try object(state, pads[0])
+            let other = try object(state, pads[1])
+            let owner = try object(state, balloon)
+            let assignments = state.doublePressTrialToolIDs(for: balloon)
+            try require(pad.fixed == fixed && pad.physicsEnabled == enabled && other.fixed && other.physicsEnabled &&
+                        owner.fixed && owner.physicsEnabled && assignments == (bound ? pads : []),
+                        "the untouched pad and balloon keep their switches through edit and restore")
+        }
+        func reopen() async throws -> SceneState {
+            let data = try scene.makeDocument(includingCheckpoint: true).encodedJSON()
+            let restored = emptyScene()
+            try await restored.open(try JSONDecoder().decode(SceneDocument.self, from: data))
+            return restored
+        }
+        scene.editPhysicsEnabled(false, for: pads[0])
+        try check(scene, fixed: true, enabled: false, bound: true)
+        let off = try await reopen()
+        try check(off, fixed: true, enabled: false, bound: true)
+        try await history.undo()
+        try check(scene, fixed: true, enabled: true, bound: true)
+        scene.editFixed(false, for: pads[0])
+        try check(scene, fixed: false, enabled: true, bound: false)
+        let released = try await reopen()
+        try check(released, fixed: false, enabled: true, bound: false)
+        try await history.undo()
+        try check(scene, fixed: true, enabled: true, bound: true)
+        try require(before.checkpoint == scene.makeDocument(includingCheckpoint: true).checkpoint,
+                    "undoing a pad release restores the original chamber and both presses")
+        try await history.redo()
+        try check(scene, fixed: false, enabled: true, bound: false)
     }
 
     // MARK: Round Normal H paired-wall force and anchor

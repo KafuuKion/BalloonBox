@@ -47,7 +47,7 @@ enum ShellOpenFit {
     /// `progress` hears the number of each finished iteration.
     static func fit(_ base: InflationShell, targets: [Target], centres centreCount: Int, iterations: Int,
                     log: ((String) -> Void)? = nil, progress: ((Int) -> Void)? = nil) throws -> Result {
-        let field = Field(base, centres: centreCount)
+        let field = try Field(base, centres: centreCount)
         let referenceStiffness = base.stiffness
         func shell(_ q: Parameters) -> InflationShell {
             var s = base
@@ -62,15 +62,17 @@ enum ShellOpenFit {
         let free = base.rest.indices.filter { !base.fixed[$0] }
         var pumps = 0, tries = 0
 
-        func pump(_ s: InflationShell) -> [InflationShell.Equilibrium]? {
+        func pump(_ s: InflationShell) throws -> [InflationShell.Equilibrium]? {
             var current = InflationShell.Equilibrium(positions: s.rest, pressure: 0, volume: s.volume(s.rest))
             var air = current.volume * (1 + 1e-6)
             var result: [InflationShell.Equilibrium] = []
             for target in targets {
                 var step = 0.1
                 while current.volume < target.volume {
+                    try Task.checkCancellation()
                     let next = air * Foundation.exp(step)
                     guard let found = s.equilibrium(freeAir: next, from: current) else {
+                        try Task.checkCancellation()
                         step /= 2
                         if step < 1e-3 { return nil }
                         continue
@@ -82,7 +84,10 @@ enum ShellOpenFit {
                     air = next
                     step = Swift.min(0.1, step * 2)
                 }
-                guard let held = s.equilibrium(volume: target.volume, from: current) else { return nil }
+                guard let held = s.equilibrium(volume: target.volume, from: current) else {
+                    try Task.checkCancellation()
+                    return nil
+                }
                 current = held
                 air = held.volume * (1 + held.pressure / InflationShell.atmosphere)
                 result.append(held)
@@ -95,14 +100,15 @@ enum ShellOpenFit {
             var hits: [[TriangleTree.Hit]]
             var distances: [[Double]]
         }
-        func evaluate(_ q: Parameters, _ solved: [InflationShell.Equilibrium]) -> Evaluation {
+        func evaluate(_ q: Parameters, _ solved: [InflationShell.Equilibrium]) throws -> Evaluation {
             var residuals: [Double] = [], hits: [[TriangleTree.Hit]] = [], distances: [[Double]] = []
             for (e, target) in targets.enumerated() {
                 let x = solved[e].positions
                 let normals = vertexNormals(x, base.triangles)
                 var h: [TriangleTree.Hit] = [], d: [Double] = []
                 h.reserveCapacity(free.count)
-                for i in free {
+                for (index, i) in free.enumerated() {
+                    if index.isMultiple(of: 256) { try Task.checkCancellation() }
                     let hit = target.surface.closest(to: x[i])
                     let r = simd_dot(surfaceNormal(target.surface, hit.triangle, facing: normals[i]), x[i] - hit.point)
                     h.append(hit)
@@ -122,7 +128,7 @@ enum ShellOpenFit {
 
         /// Columns of d(residual)/d(parameter), and per target the fixed-volume move of the nodes per parameter.
         func jacobian(_ s: InflationShell, _ solved: [InflationShell.Equilibrium], _ ev: Evaluation)
-            -> (columns: [[Double]], moves: [[[Double]]])? {
+            throws -> (columns: [[Double]], moves: [[[Double]]])? {
             let count = centreCount + 1
             var columns = [[Double]](repeating: [], count: count)
             var allMoves: [[[Double]]] = []
@@ -131,6 +137,7 @@ enum ShellOpenFit {
                 let x = solved[e].positions
                 var changes: [[Double]] = []
                 for k in 0..<centreCount {
+                    try Task.checkCancellation()
                     var scaled = s
                     scaled.stiffness = zip(s.stiffness, field.weights[k]).map { $0 * $1 }
                     guard let g = scaled.gradients(x) else { return nil }
@@ -163,7 +170,8 @@ enum ShellOpenFit {
         /// Trial parameters solved from the current ones: from the first-order fixed-volume prediction, then
         /// through halfway parameters, and last by pumping again from rest.
         func continued(from q: Parameters, _ solved: [InflationShell.Equilibrium], to trial: Parameters,
-                       moves: [[[Double]]]?, depth: Int = 0) -> [InflationShell.Equilibrium]? {
+                       moves: [[[Double]]]?, depth: Int = 0) throws -> [InflationShell.Equilibrium]? {
+            try Task.checkCancellation()
             let s = shell(trial)
             let delta = zip(trial.theta, q.theta).map { $0 - $1 } + [trial.logLimit - q.logLimit]
             var result: [InflationShell.Equilibrium] = []
@@ -185,16 +193,17 @@ enum ShellOpenFit {
                 var half = q
                 half.theta = zip(q.theta, trial.theta).map { ($0 + $1) / 2 }
                 half.logLimit = (q.logLimit + trial.logLimit) / 2
-                if let middle = continued(from: q, solved, to: half, moves: nil, depth: depth + 1),
-                   let end = continued(from: half, middle, to: trial, moves: nil, depth: depth + 1) { return end }
+                if let middle = try continued(from: q, solved, to: half, moves: nil, depth: depth + 1),
+                   let end = try continued(from: half, middle, to: trial, moves: nil, depth: depth + 1) { return end }
             }
-            if depth == 0 { pumps += 1; return pump(s) }
+            if depth == 0 { pumps += 1; return try pump(s) }
             return nil
         }
 
         var q = Parameters(theta: [Double](repeating: 0, count: centreCount), logLimit: Foundation.log(base.limit))
-        guard var solved = pump(shell(q)) else { throw FitError.noEquilibrium }
-        var ev = evaluate(q, solved)
+        progress?(0)
+        guard var solved = try pump(shell(q)) else { throw FitError.noEquilibrium }
+        var ev = try evaluate(q, solved)
         var cost = ev.residuals.reduce(0) { $0 + $1 * $1 }
         log?(String(format: "start: cost %.4e", cost))
         var damping = 1e-2
@@ -205,7 +214,7 @@ enum ShellOpenFit {
         for iteration in 0..<iterations {
             try Task.checkCancellation()
             let s = shell(q)
-            guard let (columns, moves) = jacobian(s, solved, ev) else { break }
+            guard let (columns, moves) = try jacobian(s, solved, ev) else { break }
             let count = columns.count
             var normal = [[Double]](repeating: [Double](repeating: 0, count: count), count: count)
             var rhs = [Double](repeating: 0, count: count)
@@ -218,6 +227,7 @@ enum ShellOpenFit {
             let started = Date()
             (pumps, tries) = (0, 0)
             while damping < 1e6 {
+                try Task.checkCancellation()
                 var m = normal
                 for a in 0..<count { m[a][a] = m[a][a] * (1 + damping) + 1e-12 }
                 guard let step = solveDense(m, rhs) else { damping *= 10; continue }
@@ -225,8 +235,8 @@ enum ShellOpenFit {
                 for k in 0..<centreCount { trial.theta[k] += Swift.max(-0.5, Swift.min(0.5, step[k])) }
                 trial.logLimit += Swift.max(-0.5, Swift.min(0.5, step[centreCount]))
                 tries += 1
-                if let trialSolved = continued(from: q, solved, to: trial, moves: moves) {
-                    let trialEv = evaluate(trial, trialSolved)
+                if let trialSolved = try continued(from: q, solved, to: trial, moves: moves) {
+                    let trialEv = try evaluate(trial, trialSolved)
                     let trialCost = trialEv.residuals.reduce(0) { $0 + $1 * $1 }
                     if trialCost < cost {
                         (q, solved, ev, cost) = (trial, trialSolved, trialEv, trialCost)
@@ -246,6 +256,7 @@ enum ShellOpenFit {
             slow = before - cost < 1e-3 * before ? slow + 1 : 0
             if slow == 2 { break }
         }
+        try Task.checkCancellation()
         let s = shell(q)
         return Result(stiffness: s.stiffness, limit: s.limit, equilibria: solved, distances: ev.distances, iterations: done)
     }
@@ -259,7 +270,7 @@ enum ShellOpenFit {
         /// Pairs of centres closer than 2.2 spacings, which the fit keeps alike.
         var neighbours: [(Int, Int)]
 
-        init(_ shell: InflationShell, centres count: Int) {
+        init(_ shell: InflationShell, centres count: Int) throws {
             let rest = shell.rest, triangles = shell.triangles
             var adjacency = [[(Int, Double)]](repeating: [], count: rest.count)
             var seen = Set<SIMD2<Int32>>()
@@ -310,6 +321,7 @@ enum ShellOpenFit {
             var fields = [distances(from: centres[0])]
             var nearest = fields[0]
             while centres.count < count {
+                try Task.checkCancellation()
                 let next = nearest.indices.max { nearest[$0] < nearest[$1] }!
                 centres.append(next)
                 fields.append(distances(from: next))

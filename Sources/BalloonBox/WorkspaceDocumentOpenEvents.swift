@@ -23,10 +23,20 @@ final class WorkspaceDocumentOpenEvents: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
     var pendingBatchCount: Int { batches.count }
+    var hasPendingProject: Bool { batches.contains { $0.files.contains { $0.kind == .project } } }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if let workspace, workspace.isRenderingSuspended {
+            workspace.showWorkspace()
+            return false
+        }
+        return true
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         let localFiles = urls.filter { $0.isFileURL && !$0.hasDirectoryPath }
         guard !localFiles.isEmpty else { return }
+        if workspace?.isRenderingSuspended == true { workspace?.showWorkspace() }
         let batch = localFiles.reduce(into: Batch(files: [], failures: [])) { batch, url in
             if let document = WorkspaceDroppedFile(systemURL: url) {
                 batch.files.append(document)

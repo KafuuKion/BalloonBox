@@ -162,8 +162,9 @@ enum RoundOpenInflationCheck {
         // The workspace viewport, framed on the balloon's box: its painted area must grow with the gas.
         // Then a third and two thirds of the way from Normal to MAX by size, where the neck moves (BX-44).
         let (normalSize, maxSize) = (cbrt(balloon.air(at: .normal)), cbrt(balloon.air(at: .max)))
-        let airs = RoundOpenSource.Endpoint.allCases.map { balloon.air(at: $0) } +
-            [1.0 / 3, 2.0 / 3].map { pow(normalSize + (maxSize - normalSize) * $0, 3) }
+        let fractions: [Double] = [1.0 / 3, 2.0 / 3]
+        let intermediateAir = fractions.map { pow(normalSize + (maxSize - normalSize) * $0, 3) }
+        let airs = RoundOpenSource.Endpoint.allCases.map { balloon.air(at: $0) } + intermediateAir
         let shots = try await SceneViewport.captureRoundOpenOffscreen(state: reopened, id: id, airs: airs, output: output)
         let areas = try shots.prefix(4).map(balloonPixels)
         // D is pressed flat, so only P → Normal → MAX must grow on screen.
@@ -390,6 +391,7 @@ enum RoundOpenInflationCheck {
 
                 // Pumped 1 s at 2 L/s with the box on top, then let back to Normal: it rides the wall up and down, never
                 // launched off it nor pressed through it.
+                let balloonY = placed.position.y
                 func ride(to air: Double) async throws -> (crossed: Int, gap: Float, rise: Float, wall: Float) {
                     let start = scene.workspaceObject(box)!.position.y
                     let startTop = balloon.undentedMesh(air: scene.workspaceObject(id)!.inflation!.air).map { $0.positions.reduce(-Float.infinity) { max($0, $1.y) } } ?? 0
@@ -398,7 +400,7 @@ enum RoundOpenInflationCheck {
                     var widest: Float = 0
                     let crossed = try await run(150, costs: &costs, each: {
                         guard let dent = balloon.shown.dent, let y = scene.workspaceObject(box)?.position.y else { return }
-                        widest = max(widest, y - 0.35 - (Float(dent.contact.nodes[0].bounds.upper.y) + placed.position.y))
+                        widest = max(widest, y - 0.35 - (Float(dent.contact.nodes[0].bounds.upper.y) + balloonY))
                     })
                     let gas = scene.workspaceObject(id)!.inflation!.air
                     let endTop = balloon.undentedMesh(air: gas).map { $0.positions.reduce(-Float.infinity) { max($0, $1.y) } } ?? 0
@@ -895,6 +897,7 @@ enum RoundOpenInflationCheck {
             }
             var ahead = 0, crossedInside = 0, frames = 0, heldFrames = 0, again = 0
             var depth: Float = -0.002, met: Float?, firstMet: Float?, limit: Float = 0.060
+            scene.beginManipulation(for: presser)
             while heldFrames < 600 {
                 let goal = met.map { $0 + 0.010 } ?? limit
                 depth = Swift.min(depth + 0.0001, goal)
@@ -919,6 +922,7 @@ enum RoundOpenInflationCheck {
                 }
                 heldFrames += 1
             }
+            scene.endManipulation(for: presser)
             let pressedClear = !crosses(presser, in: scene) && !crossesShown(), paused = flagged(), state = held(in: scene)
             let dented = balloon.shown.dent?.result.obstacles.count ?? 0, holdsPresser = dentHoldsPresser()
             scene.removeObjectsFromScene([presser])
@@ -1021,6 +1025,7 @@ enum RoundOpenInflationCheck {
         var drapes: [Double] = []
         // Runs the gas to `target` (none: `frames` frames at the gas it has), then 60 frames more so the last solve lands.
         // False once a pause finds a crossing.
+        @MainActor
         func run(to target: Double?, _ label: String, frames limit: Int = 2400, wraps: Bool? = nil, letsGo: Bool = false)
             async throws -> Bool {
             if let target { scene.setInflationTarget(target, for: id) }
@@ -1044,7 +1049,13 @@ enum RoundOpenInflationCheck {
             let air = scene.workspaceObject(id)?.inflation?.air ?? 0
             let paused = flagged()
             let object = scene.workspaceObject(prop)
-            let inside = object.map { PropRigidDynamics.isInside($0, inflatable: scene.workspaceObject(id) ?? open) } ?? false
+            let inside: Bool
+            if let object {
+                let currentBalloon = if let current = scene.workspaceObject(id) { current } else { open }
+                inside = PropRigidDynamics.isInside(object, inflatable: currentBalloon)
+            } else {
+                inside = false
+            }
             let wrapped = balloon.shownDentWraps(), draped = balloon.drapes(at: air)
             let moved = object.map { simd_length($0.position - place) } ?? 0
             lines.append(String(format: "- inside, mesh, %@: after %d frames the gas is at %.3f L; the mesh is %.1f mm from where it was placed, inside %@; frames whose shown wall crosses it %d; a pause flags a crossing %@; the shown wall wraps it %@ (draped %@), standing at most %.1f mm off its undented place; main-actor time of a frame %@",
@@ -1386,6 +1397,7 @@ enum RoundOpenInflationCheck {
             var revision = balloon.shown.revision
             var times: [Date] = [], dents: [OpenBalloon.Dent] = []
             var frames = 0, ahead = 0
+            scene.beginManipulation(for: box)
             let began = Date()
             while true {
                 let depth = Swift.min(-0.002 + 0.01 * Float(Date().timeIntervalSince(began)), dragDepth)
@@ -1404,6 +1416,7 @@ enum RoundOpenInflationCheck {
                 if depth >= dragDepth { break }
                 try await Task.sleep(for: .milliseconds(8))
             }
+            scene.endManipulation(for: box)
             let dragCosts = costs
             let dragProfile = profile()
             let settled = try await settle()

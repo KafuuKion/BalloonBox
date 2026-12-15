@@ -247,7 +247,7 @@ inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant Pr
     bool shaded = f.keyView.w != 0;
     float illumination = dot(normal, shaded ? f.keyView.xyz : f.light.xyz);
     float brightness = shaded ? 1.0f : 0.58f + 0.42f * max(0.0f, illumination);
-    float4 baseTexel = texel(s, o, m.textures.x, m.sets.x, idx, w);
+    float4 baseTexel = texel(s, m, o, m.textures.x, m.sets.x, idx, w);
     float4 base = baseColor(m, baseTexel, o, idx, w);
     uint mode = m.modes.y;
     float opacity = 1;
@@ -261,10 +261,10 @@ inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant Pr
     if ((flags & MAT_TOON) == 0) {
         sampled = float4(litColor * brightness, opacity);
     } else {
-        float4 shadeSample = texel(s, o, m.textures.y, m.sets.y, idx, w);
+        float4 shadeSample = texel(s, m, o, m.textures.y, m.sets.y, idx, w);
         float3 shade = shadeSample.xyz * m.shade.xyz;
         float feather = 1 - m.shade.w;
-        float shifted = illumination + m.params.y + shiftTextureTerm(s, m, o, idx, w);
+        float shifted = toonIllumination(s, m, o, idx, w, illumination);
         float amount = feather > 0 ? min(1.0f, max(0.0f, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1.0f : 0.0f);
         sampled = float4(mix(shade, litColor, amount), opacity);
     }
@@ -291,7 +291,7 @@ inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant Pr
             if (m.textures.z >= 0) {
                 float2 uv;
                 if (uvAt(o, m.sets.z, idx, w, uv)) {
-                    emission *= sampleTexture(s, m.textures.z, uv).xyz;
+                    emission *= animatedTexture(s, m, o, m.textures.z, uv, idx, w).xyz;
                 } else {
                     emission = float3(0);
                 }
@@ -1336,6 +1336,9 @@ kernel void matteApply(constant MatteFrame& m [[buffer(0)]],
                        constant uint& hasFragments [[buffer(8)]],
                        device const float* alpha [[buffer(9)]],
                        device const float* foregroundLanes [[buffer(10)]],
+                       device const float* mapDepth [[buffer(11)]],
+                       device float* visibleDepth [[buffer(12)]],
+                       constant CompositeFrame& composite [[buffer(13)]],
                        texture2d<half, access::read> color [[texture(0)]],
                        texture2d<float, access::read> depth [[texture(1)]],
                        uint2 gid [[thread_position_in_grid]]) {
@@ -1347,6 +1350,11 @@ kernel void matteApply(constant MatteFrame& m [[buffer(0)]],
     if (!isfinite(virtualDepth[pixel])) return;
     float target = soft[local];
     if (!(fabs(target - hard[local]) > 1e-4f)) return;
+    if (composite.scale.z != 0) {
+        // Match PhotoOcclusionMatte.apply: one real surface per depth sample, including through a soft edge.
+        float photoZ = mapDepth[local] * m.depth.x;
+        visibleDepth[pixel] = target >= 0.5f && (isfinite(photoZ) || target == 1.0f) ? photoZ : virtualDepth[pixel];
+    }
     float4 background = float4(plate[pixel]);
     float4 open = background;
     float4 objectColor = float4(color.read(frame));

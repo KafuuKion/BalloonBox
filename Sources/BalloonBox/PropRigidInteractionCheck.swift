@@ -108,6 +108,57 @@ enum PropRigidInteractionCheck {
                                        "a free prop inside an inflatable's wall falls onto its inner side and rests there")
             scene.removeObjectsFromScene([propID])
         }
+        try await checkRelease(scene: scene, balloonID: balloonID)
+    }
+
+    /// Release while paused, then save during the fall. Reopening must preserve the release,
+    /// and a physics-off edit must leave the balloon in place until it rejoins.
+    private static func checkRelease(scene: SceneState, balloonID: UUID) async throws {
+        let photo = PhotoBackground()
+        let panels = WorkspacePanelActions()
+        scene.installActionHistory(photography: photo, panels: panels)
+        let history = try OffscreenCheck.value(scene.sceneHistory, "release history")
+        let before = try object(balloonID, in: scene)
+        scene.editFixed(false, for: balloonID)
+        let released = try object(balloonID, in: scene)
+        try OffscreenCheck.require(before.fixed && !released.fixed && before.position == released.position,
+                                   "releasing an inflatable during pause keeps its placement")
+        try await history.undo()
+        try OffscreenCheck.require(scene.workspaceObject(balloonID)?.fixed == true, "undo restores the held mouth")
+        try await history.redo()
+        scene.isPaused = false
+        for _ in 0..<8 { scene.advance(by: step) }
+        let falling = try object(balloonID, in: scene)
+        try OffscreenCheck.require(!falling.fixed && falling.position.y < before.position.y && falling.velocity.y < 0,
+                                   "redo releases the balloon to fall")
+        let data = try scene.makeDocument(includingCheckpoint: true).encodedJSON()
+        let reopened = SceneState()
+        try await reopened.open(try JSONDecoder().decode(SceneDocument.self, from: data))
+        let saved = try object(balloonID, in: reopened)
+        try OffscreenCheck.require(reopened.isPaused && !saved.fixed && saved.position == falling.position &&
+                                   saved.velocity == falling.velocity && saved.inflation == falling.inflation,
+                                   "a falling inflatable reopens paused with its motion and gas")
+        reopened.setPhysicsEnabled(false, for: balloonID)
+        reopened.isPaused = false
+        for _ in 0..<24 { reopened.advance(by: step) }
+        try OffscreenCheck.require(reopened.workspaceObject(balloonID)?.position == saved.position,
+                                   "an inflatable out of physics stays where it was released")
+        reopened.setPhysicsEnabled(true, for: balloonID)
+        for _ in 0..<120 { reopened.advance(by: step) }
+        let landed = try object(balloonID, in: reopened)
+        let source = try OffscreenCheck.value(landed.kind.roundOpenBalloon, "reopened inflatable")
+        let air = try OffscreenCheck.value(landed.inflation?.air, "reopened gas")
+        let wall = try OffscreenCheck.value(source.mesh(air: air), "the displayed balloon")
+        let pose = MembranePose(landed)
+        let bottom = wall.positions.reduce(Double.infinity) { min($0, pose.world(SIMD3<Double>($1)).y) }
+        let placementPrecision = 8 * Double(max(landed.position.y.ulp, landed.size.y.ulp))
+        try OffscreenCheck.require(landed.position.y < falling.position.y && abs(bottom) <= placementPrecision,
+                                   "the released balloon rests on its displayed wall, including the rolled lip")
+        reopened.setFixed(true, for: balloonID)
+        let held = try object(balloonID, in: reopened)
+        try OffscreenCheck.require(held.fixed && held.velocity == .zero && held.angularVelocity == .zero &&
+                                   held.position == landed.position, "re-pinning stops the balloon at its current pose")
+        print("Released balloon: paused undo/redo, fall, checkpoint, physics off/on, floor clearance \(bottom * 1000) mm, re-pin.")
     }
 
     private static func checkFixedPush() throws {

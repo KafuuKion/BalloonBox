@@ -10,6 +10,7 @@ struct SceneViewport: View {
     let navigationEnabled: Bool
     var onObjectTransformEnded: ((UUID?) -> Void)? = nil
     var projectPreview: WorkspaceProjectPreview? = nil
+    var photoMaterials: [UUID: PhotoObjectMaterial] = [:]
     fileprivate var toolSelection: Binding<TransformTool> {
         Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
     }
@@ -173,7 +174,7 @@ struct SceneViewport: View {
             boxSelectionEnabled: $boxSelectionEnabled,
             framingRequest: framingRequest,
             cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled,
-            onObjectTransformEnded: onObjectTransformEnded, projectPreview: projectPreview
+            onObjectTransformEnded: onObjectTransformEnded, projectPreview: projectPreview, photoMaterials: photoMaterials
         )
         .id(state.viewportRevision)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
@@ -315,6 +316,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let navigationEnabled: Bool
     let onObjectTransformEnded: ((UUID?) -> Void)?
     let projectPreview: WorkspaceProjectPreview?
+    let photoMaterials: [UUID: PhotoObjectMaterial]
 
     func makeNSView(context: Context) -> WorkspaceARView {
         let view = WorkspaceARView(frame: .zero)
@@ -333,7 +335,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
                     preparedRoundPads: preparedRoundPads,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
                     navigationEnabled: navigationEnabled,
-                    placementPenetrationIDs: placementPenetrationIDs, onObjectTransformEnded: onObjectTransformEnded)
+                    placementPenetrationIDs: placementPenetrationIDs, onObjectTransformEnded: onObjectTransformEnded,
+                    photoMaterials: photoMaterials)
         view.updateBoxSelection($boxSelectionEnabled)
     }
 }
@@ -366,6 +369,13 @@ final class WorkspaceARView: ARView {
     private var placementOutlines: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, mesh: PhotoMesh)] = [:]
     private var roundOpenVisuals: [UUID: RoundOpenViewportMesh] = [:]
+    private var photoMaterials: [UUID: PhotoObjectMaterial] = [:]
+    private struct CrystalAppearance {
+        let latex: PhotoCrystalLatex
+        let originals: [(node: Entity, materials: [any RealityKit.Material])]
+        let backSurface: ModelEntity?
+    }
+    private var crystalAppearances: [UUID: CrystalAppearance] = [:]
     private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
     private var preparedRoundPadVisuals: [UUID: (id: UUID, bridge: ImportedMembraneViewportMesh)] = [:]
     private var originalMembraneBridges: [UUID: ImportedMembraneViewportMesh] = [:]
@@ -501,7 +511,8 @@ final class WorkspaceARView: ARView {
         cameraRevision: UUID? = nil,
         navigationEnabled: Bool = true,
         placementPenetrationIDs: Set<UUID> = [],
-        onObjectTransformEnded: ((UUID?) -> Void)? = nil
+        onObjectTransformEnded: ((UUID?) -> Void)? = nil,
+        photoMaterials: [UUID: PhotoObjectMaterial] = [:]
     ) {
         #if BALLOONBOX_OFFSCREEN
         offscreenUpdateCount += 1
@@ -545,6 +556,7 @@ final class WorkspaceARView: ARView {
         }
         self.navigationEnabled = navigationEnabled
         self.onObjectTransformEnded = onObjectTransformEnded
+        self.photoMaterials = photoMaterials
         self.tool = tool
         self.combinesMoveAndRotate = combinesMoveAndRotate
         observeObjectPoses(of: state)
@@ -558,6 +570,7 @@ final class WorkspaceARView: ARView {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
             roundOpenVisuals.removeValue(forKey: id)
+            crystalAppearances.removeValue(forKey: id)
             removeImportedMembraneVisual(for: id, restoringOriginal: false)
             originalMembraneBridges.removeValue(forKey: id)
         }
@@ -662,6 +675,8 @@ final class WorkspaceARView: ARView {
     private func updateMembranes(of object: SceneObject, on entity: Entity,
                                  membranes: [UUID: MembraneSnapshot.Display],
                                  importedMembranes: [UUID: ImportedMembraneSurface]) {
+        guard object.isBalloon else { return }
+        defer { updateCrystalAppearance(of: object, on: entity) }
         if object.kind == .balloon {
             if let experimental = membranes[object.id] {
                 updateImportedMembrane(nil, enabled: false, on: entity, object: object)
@@ -676,6 +691,72 @@ final class WorkspaceARView: ARView {
             if let basis = preparedRoundPads[object.id] { prepareImportedMembraneVisual(basis, on: entity, object: object) }
             updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
                                    on: entity, object: object)
+        }
+    }
+
+    private func updateCrystalAppearance(of object: SceneObject, on entity: Entity) {
+        let material = photoMaterials[object.id] ?? (object.usesCrystalBalloonDefault ? .preset(.defaultCrystal) : nil)
+        let latex: PhotoCrystalLatex?
+        if case .preset(let preset) = material { latex = preset.crystal }
+        else { latex = nil }
+        if let open = roundOpenVisuals[object.id] {
+            open.setCrystal(latex)
+            return
+        }
+
+        let previous = crystalAppearances[object.id]
+        let nodes: [Entity]
+        if let bridge = importedMembraneVisuals[object.id]?.bridge { nodes = [bridge.entity] }
+        else if let membrane = membraneVisuals[object.id]?.surface { nodes = [membrane] }
+        else { nodes = Self.modelNodes(in: entity, excluding: previous?.backSurface).map(\.node) }
+        if let previous, previous.latex == latex,
+           previous.originals.map({ ObjectIdentifier($0.node) }) == nodes.map(ObjectIdentifier.init) { return }
+        if let previous {
+            crystalAppearances.removeValue(forKey: object.id)
+            previous.backSurface?.parent?.components.remove(ModelSortGroupComponent.self)
+            previous.backSurface?.removeFromParent()
+            for saved in previous.originals {
+                guard var component = saved.node.components[ModelComponent.self] else { continue }
+                component.materials = saved.materials
+                saved.node.components.set(component)
+            }
+        }
+        guard let latex else { return }
+        // Heart P3 is a single consistently wound sheet. The back-facing wall must blend before
+        // the front-facing wall. Both passes still depth-test against solid objects in the scene.
+        let ordered = object.kind == .balloon && Self.heartPreview != nil && nodes.count == 1
+        var backSurface: ModelEntity?
+        let originals = nodes.compactMap { node -> (Entity, [any RealityKit.Material])? in
+            guard var component = node.components[ModelComponent.self] else { return nil }
+            let original = component.materials
+            var replacement = latex.workspaceMaterial(isRoll: node.name == "rolled lip")
+            if ordered {
+                let group = ModelSortGroup()
+                var back = replacement
+                back.faceCulling = .front
+                replacement.faceCulling = .back
+                let surface = ModelEntity(mesh: component.mesh, materials: original.map { _ in back })
+                surface.name = "crystal back surface"
+                surface.components.set(ModelSortGroupComponent(group: group, order: 0))
+                node.components.set(ModelSortGroupComponent(group: group, order: 1))
+                node.addChild(surface)
+                backSurface = surface
+            }
+            component.materials = original.map { _ in replacement }
+            node.components.set(component)
+            return (node, original)
+        }
+        crystalAppearances[object.id] = CrystalAppearance(latex: latex, originals: originals, backSurface: backSurface)
+    }
+
+    /// A membrane bridge should keep the authored material when it replaces a tinted source node.
+    private func originalModelNodes(in root: Entity, objectID: UUID) -> [(node: Entity, model: ModelComponent)] {
+        let appearance = crystalAppearances[objectID]
+        let materials = appearance?.originals ?? []
+        return Self.modelNodes(in: root, excluding: appearance?.backSurface).map { node, component in
+            var model = component
+            if let original = materials.first(where: { $0.node === node }) { model.materials = original.materials }
+            return (node, model)
         }
     }
 
@@ -814,7 +895,7 @@ final class WorkspaceARView: ARView {
             preparedRoundPadVisuals[object.id] = (basis.id, visual.bridge)
             return
         }
-        guard let original = importedMembraneVisuals[object.id]?.originals.first?.model ?? Self.modelNodes(in: root).first?.model,
+        guard let original = importedMembraneVisuals[object.id]?.originals.first?.model ?? originalModelNodes(in: root, objectID: object.id).first?.model,
               let bridge = try? ImportedMembraneViewportMesh(part: basis.mesh, materials: original.materials) else { return }
         preparedRoundPadVisuals[object.id] = (basis.id, bridge)
     }
@@ -840,7 +921,7 @@ final class WorkspaceARView: ARView {
             return
         }
         // The deformed copy replaces every source part, so hide (and later restore) all of them.
-        let originals = previous?.originals ?? Self.modelNodes(in: root)
+        let originals = previous?.originals ?? originalModelNodes(in: root, objectID: object.id)
         guard let first = originals.first else { return }
         let recyclableIdentity: ImportedSurfaceForce.GeometryIdentity?
         if topology == nil, object.importedAsBalloon, case .imported(let model) = object.kind {
@@ -930,10 +1011,10 @@ final class WorkspaceARView: ARView {
 
     /// The object's source model nodes in the order `ImportedModel.photoParts` numbers them:
     /// enabled nodes with a model, depth first, starting at the placed model (the root's first child).
-    private static func modelNodes(in root: Entity) -> [(node: Entity, model: ModelComponent)] {
+    private static func modelNodes(in root: Entity, excluding excluded: Entity?) -> [(node: Entity, model: ModelComponent)] {
         var found: [(node: Entity, model: ModelComponent)] = []
         func collect(_ node: Entity) {
-            guard node.isEnabled else { return }
+            guard node.isEnabled, node !== excluded else { return }
             if let model = node.components[ModelComponent.self] { found.append((node, model)) }
             for child in node.children { collect(child) }
         }
@@ -954,6 +1035,9 @@ final class WorkspaceARView: ARView {
         guard existing?.mesh != display.mesh, let mesh = try? display.makeMesh() else { return }
         if let existing {
             existing.surface.model?.mesh = mesh
+            if let back = crystalAppearances[object.id]?.backSurface, back.parent === existing.surface {
+                back.model?.mesh = mesh
+            }
             membraneVisuals[object.id] = (existing.surface, display.mesh)
         } else {
             for child in root.children { child.isEnabled = false }
@@ -1099,6 +1183,7 @@ final class WorkspaceARView: ARView {
                     materials: [latex]
                 )
                 roll.position.y = -0.553
+                roll.name = "rolled lip"
                 rounded.addChild(body)
                 rounded.addChild(neck)
                 rounded.addChild(roll)
@@ -2120,6 +2205,10 @@ final class WorkspaceARView: ARView {
         if newWindow == nil {
             preparingMembraneViewport?.task.cancel()
             preparingMembraneViewport = nil
+            for frames in avatarFrames.values { frames.cancel() }
+            avatarFrames.removeAll()
+            poseObservedState = nil
+            membraneObservedState = nil
         }
         finishInteractions()
         if let window {
@@ -2714,6 +2803,32 @@ final class WorkspaceARView: ARView {
         applySelection(Set(state.workspaceObjects.map(\.id)), in: state, action: "全选对象")
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard navigationEnabled, let window, window.isKeyWindow, window.firstResponder === self,
+              window.attachedSheet == nil, window.sheetParent == nil, !(window is NSPanel),
+              let chord = WorkspaceKeyboardNavigation.Chord(event: event),
+              !keyboardNavigation.hasAssignedShortcut(chord), let state else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let command: WorkspaceNavigationCommand
+        switch chord.viewportAliasChord {
+        case .init("d", modifiers: .command):
+            if !event.isARepeat { applySelection([], in: state, action: "取消选择") }
+            return true
+        case .init("0", modifiers: .command): command = .frameSelected
+        case .init("=", modifiers: .command), .init("+", modifiers: .command),
+             .init("=", modifiers: [.command, .shift]), .init("+", modifiers: [.command, .shift]):
+            command = .zoomIn
+        case .init("-", modifiers: .command): command = .zoomOut
+        default: return super.performKeyEquivalent(with: event)
+        }
+        if command != .frameSelected || !event.isARepeat {
+            finishInteractions()
+            command.perform(in: state, viewportSize: bounds.size, navigationEnabled: navigationEnabled)
+        }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         if event.charactersIgnoringModifiers == "\u{1b}",
            boxSelectionEnabled || boxSelectionDrag != nil || pointerStart?.cancelsWithEscape == true {
@@ -3173,6 +3288,12 @@ private final class WorkspaceAvatarFrames {
     private let onDisplayed: () -> Void
 
     init(onDisplayed: @escaping () -> Void) { self.onDisplayed = onDisplayed }
+
+    func cancel() {
+        work?.cancel()
+        work = nil
+        queued = nil
+    }
 
     func submit(_ snapshot: VRMPhotoSubject?, to parent: Entity) {
         if bridge?.id != snapshot?.id {

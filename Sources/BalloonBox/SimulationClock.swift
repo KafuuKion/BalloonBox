@@ -73,6 +73,10 @@ final class SimulationClockView: NSView {
         link = nil
         fallback?.cancel()
         fallback = nil
+        lastFrame = nil
+        revision = nil
+        lastStepEnd = 0
+        lastStepDuration = 0
     }
 
     @objc private func displayFrame(_ link: CADisplayLink) {

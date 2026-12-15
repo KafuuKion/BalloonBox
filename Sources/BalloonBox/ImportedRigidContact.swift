@@ -580,7 +580,7 @@ struct ImportedRigidContact: Sendable {
             var halves: [Piece?] = [nil, nil]
             halves.withUnsafeMutableBufferPointer { slots in
                 guard let results = SlotWriter(slots) else { return }
-                DispatchQueue.concurrentPerform(iterations: 2) { half in
+                DiagnosticParallel.perform(iterations: 2) { half in
                     results.write(half == 0 ? piece(range.lowerBound..<middle, bounds: first, depth: depth + 1)
                                             : piece(middle..<range.upperBound, bounds: second, depth: depth + 1),
                                   at: half)
@@ -736,7 +736,7 @@ struct ImportedRigidContact: Sendable {
             refit.withUnsafeMutableBufferPointer { refitBuffer in
                 guard let bounds = SlotWriter(boundsBuffer), let refit = SlotWriter(refitBuffer) else { return }
                 let chunk = 1024
-                DispatchQueue.concurrentPerform(iterations: (nodes.count + chunk - 1) / chunk) { block in
+                DiagnosticParallel.perform(iterations: (nodes.count + chunk - 1) / chunk) { block in
                     for index in block * chunk..<min(nodes.count, (block + 1) * chunk) {
                         let node = nodes[index]
                         guard node.children == nil, node.range.contains(where: { face in
@@ -1333,7 +1333,7 @@ struct ImportedRigidContact: Sendable {
             return work.contains { crosses(below: $0, scratch: &scratch, stop: { false }) }
         }
         let pairs = work, progress = CrossingProgress()
-        DispatchQueue.concurrentPerform(iterations: min(pairs.count, ProcessInfo.processInfo.activeProcessorCount)) { _ in
+        DiagnosticParallel.perform(iterations: min(pairs.count, ProcessInfo.processInfo.activeProcessorCount)) { _ in
             var scratch = CrossingScratch()
             while !progress.found.load(ordering: .relaxed) {
                 let item = progress.next.wrappingAdd(1, ordering: .relaxed).oldValue

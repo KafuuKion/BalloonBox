@@ -229,7 +229,7 @@ struct SubdivisionStencil: Sendable {
             // Chunks write disjoint rows of the output, so sharing the row body across threads is safe.
             withoutActuallyEscaping(body) { body in
                 let shared = SharedRows(run: body), count = vertexCount
-                DispatchQueue.concurrentPerform(iterations: chunks) { c in
+                DiagnosticParallel.perform(iterations: chunks) { c in
                     shared.run(c * Self.chunk..<min(count, (c + 1) * Self.chunk))
                 }
             }

@@ -3,7 +3,7 @@ import simd
 import Synchronization
 
 enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
-    case clear, roundPink, roundNormalH
+    case clear, roundPink, roundNormalH, original, crystalPink, crystalYellow, crystalBlue
 
     var id: Self { self }
 
@@ -12,6 +12,27 @@ enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiabl
         case .clear: "透明膜测试材质"
         case .roundPink: "Round P柔亮粉色"
         case .roundNormalH: "Round Normal H直透研究"
+        case .original: "原外观"
+        case .crystalPink: "水晶乳胶（透粉）"
+        case .crystalYellow: "水晶乳胶（透黄）"
+        case .crystalBlue: "水晶乳胶（透蓝）"
+        }
+    }
+
+    static let defaultCrystal = Self.crystalPink
+    static let crystalColors: [Self] = [.crystalPink, .crystalYellow, .crystalBlue]
+
+    var isBalloonAppearance: Bool { self == .original || crystal != nil }
+
+    var crystal: PhotoCrystalLatex? {
+        switch self {
+        case .crystalPink:
+            PhotoCrystalLatex(transmission: [0.995, 0.59, 0.77], body: [0.83, 0.25, 0.40], roll: [0.68, 0.052, 0.19])
+        case .crystalYellow:
+            PhotoCrystalLatex(transmission: [0.99, 0.93, 0.56], body: [0.95, 0.76, 0.065], roll: [0.87, 0.61, 0.012])
+        case .crystalBlue:
+            PhotoCrystalLatex(transmission: [0.67, 0.84, 0.995], body: [0.18, 0.44, 0.84], roll: [0.055, 0.23, 0.69])
+        default: nil
         }
     }
 
@@ -120,9 +141,7 @@ func photoEditableSourceBounds(_ objects: [PhotoObject], membranes: [UUID: Photo
     for object in objects where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
         try Task.checkCancellation()
         guard let owner = object.objectID else { continue }
-        let requested = membranes[owner]
-        let hRoles = requested == .preset(.roundNormalH) ? object.roundNormalHRoles : nil
-        if (requested == .preset(.roundNormalH) && hRoles == nil ? nil : requested) != nil { opticalOwners.insert(owner) }
+        if object.opticalMaterial(in: membranes) != nil { opticalOwners.insert(owner) }
         let positions = object.mesh.positions.map {
             SIMD3<Double>(object.position) + SIMD3<Double>(object.orientation.act($0 * object.size))
         }
@@ -348,22 +367,42 @@ private struct PhotoRayScene: Sendable {
         let reversesWinding: Bool
         let normals: [Point]?
         var roundNormalHRoles: Data? = nil
+        var latexFaces: PhotoMesh.LatexFaces? = nil
+        var crystalRollFaces: [Range<Int>] = []
         /// Per vertex, the real wall's thickness in metres (BX-56).
         var wallThickness: [Float]? = nil
         /// Per vertex, the world tangent of a normal-mapped material, handedness in w.
         var tangents: [SIMD4<Double>]? = nil
 
         func hRole(for face: Int) -> RoundNormalH.Role? {
-            roundNormalHRoles.flatMap { RoundNormalH.role(in: $0, at: face) }
+            if crystalRollFaces.contains(where: { $0.contains(face) }) { return .roll }
+            if let roles = roundNormalHRoles, let role = RoundNormalH.role(in: roles, at: face) { return role }
+            return latexFaces?.role(at: face) ?? (optics?.crystal == nil ? nil : .body)
+        }
+
+        fileprivate func thickness(_ triangle: RayTriangle, _ weights: Point) -> Double? {
+            guard let walls = wallThickness else { return nil }
+            let v = triangle.indices
+            let value = Double(walls[Int(v.x)]) * weights.x + Double(walls[Int(v.y)]) * weights.y +
+                Double(walls[Int(v.z)]) * weights.z
+            return value > 0 && value.isFinite ? value : nil
         }
 
         /// The scattering share where `weights` falls on `triangle`, from the wall thickness at its corners.
         fileprivate func surfaceShare(_ optics: PhotoMembraneOptics, _ triangle: RayTriangle, _ weights: Point) -> Double {
-            guard let walls = wallThickness else { return optics.surfaceShare }
-            let v = triangle.indices
-            let thickness = Double(walls[Int(v.x)]) * weights.x + Double(walls[Int(v.y)]) * weights.y +
-                Double(walls[Int(v.z)]) * weights.z
-            return optics.surfaceShare(thickness: thickness)
+            optics.surfaceShare(thickness: thickness(triangle, weights))
+        }
+
+        fileprivate func sheetLobes(_ optics: PhotoMembraneOptics, cosine: Double, role: RoundNormalH.Role,
+                                   triangle: RayTriangle, weights: Point) -> PhotoCrystalLatex.Lobes {
+            if let crystal = optics.crystal {
+                return crystal.lobes(cosine: cosine, thickness: thickness(triangle, weights) ?? latexFaces?.estimatedWallThickness,
+                                     isRoll: role == .roll,
+                                     absorption: optics.absorptionPerMetre)
+            }
+            let h = RoundNormalH.lobes(cosine: cosine, role: role)
+            return .init(through: h.through, tint: h.tint, diffuse: h.diffuse, diffuseRGB: h.diffuseRGB,
+                         gloss: h.gloss, distance: 0)
         }
     }
 
@@ -424,24 +463,28 @@ private struct PhotoRayScene: Sendable {
         where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
             try Task.checkCancellation()
             let surface = surfaces.count
-            let requested = object.objectID.flatMap { membranes[$0] }
-            // Old or mismatched carriers must keep their neutral material, even if a project requested H.
-            let hRoles = requested == .preset(.roundNormalH) ? object.roundNormalHRoles : nil
-            let optics = (requested == .preset(.roundNormalH) && hRoles == nil ? nil : requested).map(PhotoMembraneOptics.init)
+            let requested = object.opticalMaterial(in: membranes)
+            let optics = requested.map(PhotoMembraneOptics.init)
+            let crystal = optics?.crystal != nil
+            let hRoles = requested == .preset(.roundNormalH) || crystal ? object.roundNormalHRoles : nil
             var normals = optics != nil || object.material != nil ? object.mesh.normals?.map {
                 Point(object.orientation.act($0 / object.size))
             } : nil
-            if normals == nil, optics?.isCustom == true, let smooth = object.mesh.creaseAwareSmoothNormals() {
+            if normals == nil, optics?.isCustom == true || crystal, let smooth = object.mesh.creaseAwareSmoothNormals() {
                 // Built-in balloons and spheres carry no normals. A film reflects from the smooth surface they sample.
                 normals = smooth.map { Point(object.orientation.act($0 / object.size)) }
             }
             surfaces.append(Surface(objectIndex: objectIndex, owner: object.objectID, color: object.color, material: object.material,
                                     attributedMesh: object.material == nil ? nil : object.mesh, optics: optics,
                                     reversesWinding: object.mesh.reversesWinding, normals: normals, roundNormalHRoles: hRoles,
-                                    wallThickness: optics == nil ? nil : object.mesh.wallThickness,
+                                    latexFaces: crystal ? object.mesh.latexFaces : nil,
+                                    crystalRollFaces: crystal ? object.opaqueFaceRanges : [],
+                                    wallThickness: optics == nil ? nil : object.mesh.wallThickness.flatMap {
+                                        $0.count == object.mesh.positions.count ? $0 : nil
+                                    },
                                     tangents: optics == nil ? object.worldTangents()?.map(SIMD4<Double>.init) : nil))
             let opaqueRoll: Int?
-            if let optics, !object.opaqueFaceRanges.isEmpty {
+            if let optics, !crystal, !object.opaqueFaceRanges.isEmpty {
                 opaqueRoll = surfaces.count
                 surfaces.append(Surface(objectIndex: objectIndex, owner: object.objectID,
                                         color: optics.swatch ?? object.color,
@@ -546,33 +589,43 @@ private struct PhotoRayScene: Sendable {
     }
 
     func nearest(_ ray: Ray, after minimum: Double, before maximum: Double,
-                 excluding previous: Int?, passed: [Int] = [], query: Query = .camera, subject: UUID? = nil) -> Hit? {
+                 excluding previous: Int?, passed: [Int] = [], query: Query = .camera, subject: UUID? = nil,
+                 crystalReflector: UUID? = nil) -> Hit? {
         guard !nodes.isEmpty, minimum < maximum else { return nil }
         var closest = maximum
         var hit: Hit?
-        search(0, ray, minimum, previous, passed, query: query, subject: subject, closest: &closest, hit: &hit)
+        search(0, ray, minimum, previous, passed, query: query, subject: subject, crystalReflector: crystalReflector,
+               closest: &closest, hit: &hit)
         return hit
     }
 
     private func search(_ index: Int, _ ray: Ray, _ minimum: Double, _ previous: Int?, _ passed: [Int],
-                        query: Query, subject: UUID?, closest: inout Double, hit: inout Hit?) {
+                        query: Query, subject: UUID?, crystalReflector: UUID?, closest: inout Double, hit: inout Hit?) {
         let node = nodes[index]
         guard node.bounds.intersects(ray, after: minimum, before: closest) else { return }
         if let axis = node.axis {
             let forward = ray.direction[axis] >= 0
             search(forward ? node.start : node.end, ray, minimum, previous, passed, query: query, subject: subject,
+                   crystalReflector: crystalReflector,
                    closest: &closest, hit: &hit)
             search(forward ? node.end : node.start, ray, minimum, previous, passed, query: query, subject: subject,
+                   crystalReflector: crystalReflector,
                    closest: &closest, hit: &hit)
         } else {
             for index in node.start..<node.end where index != previous && (passed.isEmpty || !passed.contains(index)) {
                 let triangle = triangles[index]
-                if let subject, surfaces[triangle.surface].owner != subject { continue }
+                let surface = surfaces[triangle.surface]
+                if let subject, surface.owner != subject { continue }
+                if surface.optics?.crystal != nil,
+                   (crystalReflector != nil && surface.owner == crystalReflector) ||
+                    surface.hRole(for: triangle.sourceFace) == .innerControl {
+                    continue
+                }
                 // Include an exact tie with an existing mesh hit. The initial
                 // registered photo bound stays exclusive, including coplanar film.
                 let upper = hit == nil ? closest : closest.nextUp
                 if let intersection = triangle.intersect(ray, after: minimum, before: upper),
-                   query == .camera || (query == .membraneShadow && surfaces[triangle.surface].optics != nil) ||
+                   query == .camera || (query == .membraneShadow && surface.optics != nil) ||
                     castsOpaqueShadow(triangle, intersection: intersection, toward: ray.direction) {
                     if intersection.distance == closest, let previousHit = hit {
                         let previousSurface = surfaces[triangles[previousHit.triangle].surface]
@@ -916,8 +969,10 @@ private struct PhotoRayTracer: Sendable {
                 if role != .innerControl {
                     let normal = hNormal(triangle, weights: hit.intersection.barycentric,
                                          normals: surface.normals, opposing: entering ? outward : -outward)
-                    let h = RoundNormalH.lobes(cosine: simd_dot(ray.direction, normal), role: role)
-                    transmission *= h.transmittedRGB
+                    let h = surface.sheetLobes(optics, cosine: simd_dot(ray.direction, normal), role: role,
+                                               triangle: triangle, weights: hit.intersection.barycentric)
+                    transmission *= h.through * h.tint
+                    membraneDistance += h.distance
                     if firstMembrane == nil { firstMembrane = owner }
                 }
                 continue
@@ -1266,8 +1321,15 @@ private struct PhotoRayTracer: Sendable {
             // Each path retains the original bound on trapped rays inside the shell.
             while path.interfaces < 24 && (path.weight >= Self.minimumBranchWeight || (capture && primary)) {
                 let ray = path.ray
+                // The two sides of a thin sheet share one specular lobe. A separate reflected scene ray
+                // can see other objects, but the same balloon would contribute its approximate sheet twice.
+                let reflector: UUID? = path.firstReflection == path.interfaces - 1 ? path.previous.flatMap { previous in
+                    let surface = scene.surfaces[scene.triangles[previous].surface]
+                    return surface.optics?.crystal != nil ? surface.owner : nil
+                } : nil
                 guard let hit = scene.nearest(ray, after: path.minimum, before: path.maximum,
-                                              excluding: path.previous, passed: path.passed, subject: subject) else {
+                                              excluding: path.previous, passed: path.passed, subject: subject,
+                                              crystalReflector: reflector) else {
                     if path.maximum.isFinite { absorbWall(path.maximum, along: &path) }
                     // Only a camera ray that actually reaches the original plate can composite a receiver shadow.
                     if subject == nil, primary, path.interfaces == 0, let shadow = photoShadow(at: sample, along: direction, depth: depth) {
@@ -1277,7 +1339,7 @@ private struct PhotoRayTracer: Sendable {
                     }
                     // An off-camera studio light is visible only if no actual object stopped this first specular ray.
                     if !path.maximum.isFinite, path.interfaces == 1, path.firstReflection == 0, let previous = path.previous,
-                       let optics = scene.surfaceOptics(of: previous), optics.lightLobe != nil {
+                       let optics = scene.surfaceOptics(of: previous), optics.lightLobe != nil, optics.crystal == nil {
                         let reflected = camera.viewPoint(path.highlightDirection ?? ray.direction)
                         let radiance: Point
                         if let lighting {
@@ -1397,21 +1459,30 @@ private struct PhotoRayTracer: Sendable {
                         let normal = hNormal(triangle, weights: hit.intersection.barycentric,
                                              normals: surface.normals, opposing: opposing)
                         let cosine = simd_dot(ray.direction, normal)
-                        let h = RoundNormalH.lobes(cosine: cosine, role: role)
-                        // Straight-through H has authored lobe weights. Reuse the host diffuse
-                        // illumination and a single mirror direction, not Blender's rough GGX distribution.
+                        let h = surface.sheetLobes(optics, cosine: cosine, role: role, triangle: triangle,
+                                                   weights: hit.intersection.barycentric)
                         let geometricCosine = simd_dot(ray.direction, opposing)
                         let smooth = ray.direction - 2 * cosine * normal
-                        let reflectedDirection = simd_dot(smooth, opposing) > 0
+                        let sceneReflection = simd_dot(smooth, opposing) > 0
                             ? simd_normalize(smooth) : simd_normalize(ray.direction - 2 * geometricCosine * opposing)
+                        let crystal = optics.crystal != nil
+                        if crystal {
+                            // Evaluate the reflection of the lamp at either sheet. A ray grazing a curved
+                            // edge must not switch the finite-sized lamp on and off at a triangle boundary.
+                            let reflected = camera.viewPoint(smooth)
+                            let radiance = lighting?.lightReflection(towards: reflected, from: camera.viewPoint(point - camera.eye),
+                                                                     crystal: true, combine: optics.reflectionLobe)
+                                ?? Point(repeating: PhotoCrystalLatex.keyReflection(towards: reflected, light: Self.light))
+                            lightChange += SIMD4(h.gloss * path.throughput * radiance * base.w, 0)
+                        }
                         if capture && primary {
                             interfaces.append(PhotoRayInterface(point: point, incident: ray.direction, outgoing: ray.direction,
                                 fromIOR: 1, toIOR: 1, reflected: false, incidenceCosine: abs(cosine),
-                                fresnelReflectance: h.gloss, reflectedDirection: reflectedDirection))
+                                fresnelReflectance: h.gloss, reflectedDirection: sceneReflection))
                         }
                         if path.weight * h.gloss >= Self.minimumBranchWeight {
                             var reflected = path
-                            reflected.ray = Ray(origin: point, direction: reflectedDirection)
+                            reflected.ray = Ray(origin: point, direction: sceneReflection)
                             reflected.minimum = roundoff
                             reflected.maximum = limitAtPhoto(reflected.ray)
                             reflected.previous = hit.triangle
@@ -1419,7 +1490,6 @@ private struct PhotoRayTracer: Sendable {
                             reflected.firstReflection = path.firstReflection ?? path.interfaces
                             reflected.interfaces += 1
                             reflected.weight *= h.gloss
-                            reflected.filter *= h.glossRGB
                             pending.append(reflected)
                         }
                         if h.diffuse > 0 {
@@ -1430,6 +1500,7 @@ private struct PhotoRayTracer: Sendable {
                         let uncoloured = path.throughput
                         path.filter *= h.tint
                         lightChange += SIMD4(path.throughput - uncoloured, 0) * base
+                        path.membraneDistance += h.distance
                     }
                     // Inner control keeps the original geometry and depth but adds no optical layer.
                     path.ray = Ray(origin: point, direction: ray.direction)
@@ -1761,26 +1832,30 @@ func renderPhotoTransmission(
             if let matte = refinement.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
                                             objectDepth: objectDepth) {
                 try Task.checkCancellation()
-                matte.apply(to: &result, plate: background, layers: &layers) { pixel in
+                matte.apply(to: &result, plate: background, layers: &layers, depth: &virtualDepth,
+                            photograph: photograph) { pixel in
                     let plate = background[pixel]
                     let rgb = LinearPhotoImage.toLinearSRGB(SIMD3(plate.x, plate.y, plate.z))
                     let base = SIMD4(Point(rgb), Double(plate.w))
                     let point = SIMD2(Double(pixel % width), Double(pixel / width))
                     var sum = SIMD4<Double>.zero
                     var contributions: [PhotoLayerContribution] = []
+                    var nearest = Float.infinity
                     for offset in offsets {
                         var rayLayers: PhotoRayTracer.LayerSample? = layerCapture == nil ? nil : .init()
-                        let shading = tracer.trace(point + offset, background: base, depth: .infinity, layers: &rayLayers)
+                        let shading = tracer.trace(point + offset, background: base, depth: .infinity,
+                                                   captureDepth: captureDepth, layers: &rayLayers)
                         if let layerCapture, let rayLayers {
                             rayLayers.accumulate(color: shading.0, plate: base, referencePlate: base, capture: layerCapture,
                                                  weight: 1 / Double(offsets.count), into: &contributions)
                         }
                         sum += shading.0
+                        nearest = min(nearest, shading.2)
                     }
                     let average = sum / Double(offsets.count)
                     let color = SIMD3(Float(average.x), Float(average.y), Float(average.z))
                     return .init(color: SIMD4(LinearPhotoImage.fromLinearSRGB(color), Float(average.w)),
-                                 contributions: contributions)
+                                 contributions: contributions, depth: nearest)
                 }
             }
         }

@@ -87,17 +87,18 @@ struct MaterialRecord {
     float4 rimParams;    // lift, lighting mix, MatCap UV scale, MatCap joins the rim
     float4 matcapFactor;
     int4 rimTextures;    // rim mask slot (set: sets.w)
-    int4 normalTextures; // normal map data slot, coordinate set
+    int4 normalTextures; // normal map data slot, coordinate set, UV mode, UV mask set
     float4 normalMap;    // scale
-    int4 shiftTextures;  // shading shift data slot, coordinate set
-    float4 shiftScale;   // scale
+    int4 shadingTexture;  // shading map slot, coordinate set, legacy grade (1) or shift (0), UV mask slot
+    float4 shadingStrengthAndUV; // strength, UV displacement X, Y, rotation
 };
 
 struct OpticsRecord {
     float4 albedo;      // surface albedo, surface share
     float4 absorption;  // per metre, refractive index
     float4 params;      // film thickness (< 0: walls), light lobe (< 0: none), roughness alpha, custom
-    float4 extra;       // absorbs between walls, has absorption, reference wall thickness (BX-56)
+    float4 extra;       // absorbs between walls, has absorption, reference wall thickness (BX-56), crystal latex
+    float4 rolledLip;   // crystal latex roll colour in linear sRGB, optional static wall thickness
 };
 
 struct EmitterRecord {
@@ -261,6 +262,10 @@ inline int hRole(device const ObjectRecord& o, device const SurfaceRecord& sf, u
     return role == 0 ? -1 : int(role) - 1;
 }
 
+inline bool isCrystal(thread const Scene& s, device const SurfaceRecord& sf) {
+    return sf.kind == SURFACE_OPTICS && s.optics[sf.optics].extra.w != 0;
+}
+
 inline float3 interpolatedNormal(device const ObjectRecord& o, uint3 idx, float3 w) {
     return o.normals[idx.x].xyz * w.x + o.normals[idx.y].xyz * w.y + o.normals[idx.z].xyz * w.z;
 }
@@ -271,11 +276,16 @@ inline bool hasNormals(device const ObjectRecord& o, device const SurfaceRecord&
 
 // MARK: - Textures and MToon
 
-inline float4 sampleTexture(thread const Scene& s, int t, float2 uv) {
+inline float2 transformedUV(device const TextureEntry& e, float2 uv) {
+    return float2(dot(e.transformRow0.xy, uv) + e.transformRow0.z, dot(e.transformRow1.xy, uv) + e.transformRow1.z);
+}
+
+inline float4 sampleTexture(thread const Scene& s, int t, float2 uv, bool transformed = false) {
     if (t < 0) return float4(1);
     if (!isfinite(uv.x) || !isfinite(uv.y)) return float4(1);
     device const TextureEntry& e = s.textures[t];
-    float2 moved = float2(dot(e.transformRow0.xy, uv) + e.transformRow0.z, dot(e.transformRow1.xy, uv) + e.transformRow1.z);
+    float2 moved = transformed ? uv : transformedUV(e, uv);
+    if (!isfinite(moved.x) || !isfinite(moved.y)) return float4(1);
     return e.texture.sample(e.smp, moved, level(0));
 }
 
@@ -287,19 +297,46 @@ inline bool uvAt(device const ObjectRecord& o, uint set, uint3 idx, float3 w, th
     return true;
 }
 
-inline float4 texel(thread const Scene& s, device const ObjectRecord& o, int t, uint set, uint3 idx, float3 w) {
+inline float4 animatedTexture(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o,
+                              int t, float2 uv, uint3 idx, float3 w) {
+    if (m.normalTextures.z == 0) return sampleTexture(s, t, uv);
+    bool legacy = m.normalTextures.z == 2;
+    float weight = 1;
+    float2 maskUV;
+    if (m.shadingTexture.w >= 0 && uvAt(o, uint(m.normalTextures.w), idx, w, maskUV)) {
+        float4 mask = sampleTexture(s, m.shadingTexture.w, maskUV);
+        weight = legacy ? mask.x : mask.z;
+    }
+    if (weight == 0) return sampleTexture(s, t, uv);
+    float3 displacement = m.shadingStrengthAndUV.yzw * weight;
+    if (legacy) uv = transformedUV(s.textures[t], uv) + displacement.xy;
+    if (displacement.z != 0) {
+        float c = cos(displacement.z), sn = sin(displacement.z);
+        float2 p = uv - 0.5f;
+        uv = float2(c * p.x + sn * p.y, -sn * p.x + c * p.y) + 0.5f;
+    }
+    if (!legacy) uv += displacement.xy;
+    return sampleTexture(s, t, uv, legacy);
+}
+
+inline float4 texel(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o,
+                    int t, uint set, uint3 idx, float3 w) {
     if (t < 0) return float4(1);
     float2 uv;
     if (!uvAt(o, set, idx, w, uv)) return float4(1);
-    return sampleTexture(s, t, uv);
+    return animatedTexture(s, m, o, t, uv, idx, w);
 }
 
-/// `PhotoMaterial.Toon.shiftTexture`: the red channel of the data view times the scale, 0 without the texture.
-inline float shiftTextureTerm(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx, float3 w) {
-    if (m.shiftTextures.x < 0) return 0;
+/// Grades half-Lambert illumination in 0.x, or adds the 1.0 signed shading shift.
+inline float toonIllumination(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o,
+                              uint3 idx, float3 w, float illumination) {
+    if (m.shadingTexture.x < 0) return illumination + m.params.y;
     float2 uv;
-    if (!uvAt(o, uint(m.shiftTextures.y), idx, w, uv)) return 0;
-    return sampleTexture(s, m.shiftTextures.x, uv).x * m.shiftScale.x;
+    if (!uvAt(o, uint(m.shadingTexture.y), idx, w, uv)) return illumination + m.params.y;
+    float red = animatedTexture(s, m, o, m.shadingTexture.x, uv, idx, w).x;
+    if (m.shadingTexture.z == 0) return illumination + m.params.y + red * m.shadingStrengthAndUV.x;
+    float grade = 1 - m.shadingStrengthAndUV.x * (1 - red);
+    return (illumination + 1) * grade - 1 + m.params.y;
 }
 
 inline float4 baseColor(device const MaterialRecord& m, float4 sampled, device const ObjectRecord& o, uint3 idx, float3 w) {
@@ -327,7 +364,7 @@ inline bool castsOpaque(thread const Scene& s, uint inst, uint prim, float2 bary
     if (mode == 0) return true;
     if (mode == 2) return false;
     float3 w = baryWeights(bary);
-    float4 base = baseColor(m, texel(s, o, m.textures.x, m.sets.x, t.idx, w), o, t.idx, w);
+    float4 base = baseColor(m, texel(s, m, o, m.textures.x, m.sets.x, t.idx, w), o, t.idx, w);
     return base.w >= m.params.x;
 }
 
@@ -362,7 +399,8 @@ inline bool winsTie(thread const Scene& s, uint inst, uint prim, float2 bary, ui
 
 /// Inlined into its callers: about 8% faster on the iPhone portrait than a call, for 0.4 s more cold compile time.
 inline Hit nearest(instance_acceleration_structure accel, thread const Scene& s, float3 origin, float3 dir,
-            float tmin, float tmax, uint2 previous, thread const uint2* passed, int passedCount, uint query) {
+            float tmin, float tmax, uint2 previous, thread const uint2* passed, int passedCount, uint query,
+            uint crystalReflector) {
     Hit h;
     h.valid = false;
     if (!(tmin < tmax)) return h;
@@ -393,6 +431,9 @@ inline Hit nearest(instance_acceleration_structure accel, thread const Scene& s,
         uint prim = q.get_candidate_primitive_id();
         if (inst == previous.x && prim == previous.y) continue;
         if (passedCount > 0 && isPassed(passed, passedCount, inst, prim)) continue;
+        device const ObjectRecord& o = s.objects[inst];
+        device const SurfaceRecord& sf = s.surfaces[surfaceIndex(o, prim)];
+        if (isCrystal(s, sf) && (sf.owner == crystalReflector || hRole(o, sf, prim) == ROLE_INNER)) continue;
         bool committed = q.get_committed_intersection_type() == intersection_type::triangle;
         float distance = q.get_candidate_triangle_distance();
         if (committed && distance > q.get_committed_distance()) continue;
@@ -400,8 +441,7 @@ inline Hit nearest(instance_acceleration_structure accel, thread const Scene& s,
         if (query != QUERY_CAMERA) {
             bool accept;
             if (query == QUERY_MEMBRANE) {
-                device const ObjectRecord& o = s.objects[inst];
-                accept = s.surfaces[surfaceIndex(o, prim)].kind == SURFACE_OPTICS || castsOpaque(s, inst, prim, bary, dir);
+                accept = sf.kind == SURFACE_OPTICS || castsOpaque(s, inst, prim, bary, dir);
             } else {
                 accept = castsOpaque(s, inst, prim, bary, dir);
             }
@@ -533,6 +573,33 @@ inline HLobes hLobes(float cosine, int role) {
     return l;
 }
 
+// Same symmetric sheet and Beer-Lambert tint as PhotoCrystalLatex.lobes. The inner control geometry is skipped.
+inline HLobes crystalLobes(device const ObjectRecord& o, device const SurfaceRecord& sf,
+                           device const OpticsRecord& op, Tri t, float3 w, float cosine, int role) {
+    float wall = op.rolledLip.w > 0 ? op.rolledLip.w : op.extra.z;
+    if (hasNormals(o, sf)) {
+        float thickness = o.normals[t.idx.x].w * w.x + o.normals[t.idx.y].w * w.y + o.normals[t.idx.z].w * w.z;
+        if (thickness > 0 && isfinite(thickness)) wall = thickness;
+    }
+    float c = min(1.0f, fabs(cosine));
+    float eta = op.absorption.w;
+    float ct = sqrt(max(0.0f, 1 - (1 - c * c) / (eta * eta)));
+    float sp = (c - eta * ct) / (c + eta * ct);
+    float pp = (eta * c - ct) / (eta * c + ct);
+    float fresnel = 0.5f * (sp * sp + pp * pp);
+    bool roll = role == ROLE_ROLL;
+    float gloss = (2 * fresnel / (1 + fresnel)) * (roll ? 0.9f : 1.0f);
+    float grazing = 1 / ct - 1;
+    float scatter = roll ? 0.985f : 1 - exp(-(0.05f + 7 * grazing * grazing) * wall / op.extra.z);
+    HLobes l;
+    l.through = (1 - gloss) * (1 - scatter);
+    l.tint = pathTransmission(wall / ct, op.absorption.xyz);
+    l.diffuse = (1 - gloss) * scatter;
+    l.diffuseRGB = roll ? op.rolledLip.xyz : op.albedo.xyz;
+    l.gloss = gloss;
+    return l;
+}
+
 inline float3 glossyReflection(float3 incident, float3 mirror, float3 normal, float alpha, float2 sample, int interface) {
     if (!(alpha > 0)) return mirror;
     ulong bits = samplePhase(sample, ulong(interface + 1));
@@ -596,10 +663,11 @@ void membraneCrossing(thread const Scene& s, thread MembraneState& state, float3
     bool entering = dot(dir, outward) < 0;
     float3 w = baryWeights(bary);
     int role = hRole(o, sf, prim);
-    if (role >= 0) {
+    if (role >= 0 || op.extra.w != 0) {
         if (role != ROLE_INNER) {
             float3 n = hNormal(o, sf, t, w, entering ? outward : -outward);
-            HLobes lobes = hLobes(dot(dir, n), role);
+            float cosine = dot(dir, n);
+            HLobes lobes = op.extra.w != 0 ? crystalLobes(o, sf, op, t, w, cosine, role) : hLobes(cosine, role);
             state.transmission *= lobes.through * lobes.tint;
         }
         return;
@@ -669,12 +737,14 @@ NOINLINE float3 membraneShadow(instance_acceleration_structure accel, thread con
         uint prim = q.get_candidate_primitive_id();
         if (inst == exclude.x && prim == exclude.y) continue;
         float2 bary = q.get_candidate_triangle_barycentric_coord();
-        device const SurfaceRecord& sf = s.surfaces[surfaceIndex(s.objects[inst], prim)];
+        device const ObjectRecord& o = s.objects[inst];
+        device const SurfaceRecord& sf = s.surfaces[surfaceIndex(o, prim)];
         if (sf.kind != SURFACE_OPTICS) {
             if (castsOpaque(s, inst, prim, bary, dir)) return float3(0);
             continue;
         }
         if (sf.owner == 0) return float3(0);
+        if (isCrystal(s, sf) && hRole(o, sf, prim) == ROLE_INNER) continue;
         float distance = q.get_candidate_triangle_distance();
         uint2 id = uint2(inst, prim);
         int at = hits;
@@ -711,7 +781,7 @@ NOINLINE float3 membraneShadow(instance_acceleration_structure accel, thread con
     }
     if (!overflow) return state.transmission;
     for (int step = 0; step < 256; step++) {
-        Hit h = nearest(accel, s, origin, dir, minimum, maximum, previous, nullptr, 0, QUERY_MEMBRANE);
+        Hit h = nearest(accel, s, origin, dir, minimum, maximum, previous, nullptr, 0, QUERY_MEMBRANE, NONE);
         if (!h.valid) break;
         device const SurfaceRecord& sf = s.surfaces[surfaceIndex(s.objects[h.inst], h.prim)];
         if (sf.kind != SURFACE_OPTICS || sf.owner == 0) return float3(0);
@@ -725,7 +795,7 @@ NOINLINE float3 membraneShadow(instance_acceleration_structure accel, thread con
 inline float3 traceShadow(instance_acceleration_structure accel, thread const Scene& s, float3 origin, float3 dir,
                           float roundoff, float maximum, uint2 exclude) {
     if (s.frame->counts.w != 0) return membraneShadow(accel, s, origin, dir, roundoff, maximum, exclude);
-    Hit h = nearest(accel, s, origin, dir, roundoff, maximum, exclude, nullptr, 0, QUERY_OPAQUE);
+    Hit h = nearest(accel, s, origin, dir, roundoff, maximum, exclude, nullptr, 0, QUERY_OPAQUE, NONE);
     return h.valid ? float3(0) : float3(1);
 }
 
@@ -877,6 +947,15 @@ inline float softboxProfile(float alignment) {
     return 3.8f * pow(min(1.0f, max(0.0f, alignment)), 22.0f);
 }
 
+inline float crystalKeyReflection(float3 reflected, float3 light) {
+    if (!(dot(reflected, light) > 0)) return 0;
+    float horizontal = dot(light.xz, light.xz);
+    float3 across = horizontal > 1e-6f ? float3(-light.z, 0, light.x) / sqrt(horizontal) : float3(1, 0, 0);
+    float x = dot(reflected, across);
+    float y = dot(reflected, cross(light, across));
+    return 14 * exp(-230 * x * x - 42 * y * y);
+}
+
 inline float reflectionLobe(device const OpticsRecord& op, float emitter) {
     float lightLobe = op.params.y;
     if (lightLobe < 0) return 0;
@@ -894,14 +973,17 @@ inline float emitterLobe(device const EmitterRecord& e, float distance) {
 
 NOINLINE float3 lightReflection(thread const Scene& s, float3 reflected, float3 viewPt, device const OpticsRecord& op) {
     constant FrameUniforms& f = *s.frame;
+    bool crystal = op.extra.w != 0;
     if (f.keyView.w == 0) {
+        if (crystal) return float3(crystalKeyReflection(reflected, f.defaultLight.xyz));
         float lobe = reflectionLobe(op, 22);
         float alignment = dot(reflected, f.defaultLight.xyz);
         return float3(lobe == 22 ? softboxProfile(alignment) : lobeProfile(alignment, lobe));
     }
     float keyLobe = reflectionLobe(op, 22);
     float keyAlignment = dot(reflected, f.keyView.xyz);
-    float3 radiance = keyLobe == 22 ? f.key.xyz * softboxProfile(keyAlignment) : f.key.xyz * lobeProfile(keyAlignment, keyLobe);
+    float3 radiance = crystal ? f.key.xyz * crystalKeyReflection(reflected, f.keyView.xyz)
+        : keyLobe == 22 ? f.key.xyz * softboxProfile(keyAlignment) : f.key.xyz * lobeProfile(keyAlignment, keyLobe);
     for (uint i = 0; i < f.counts.x; i++) {
         device const EmitterRecord& e = s.emitters[i];
         Incidence inc = incidence(e, viewPt, true);
@@ -988,7 +1070,7 @@ inline float3 mappedNormalAlong(thread const Scene& s, device const MaterialReco
     if (!(len > 0) || !isfinite(len)) return normal;
     float3 tangent = orthogonal / len;
     float3 bitangent = cross(normal, tangent) * (along.w < 0 ? -1.0f : 1.0f);
-    float3 stored = sampleTexture(s, m.normalTextures.x, uv).xyz;
+    float3 stored = animatedTexture(s, m, o, m.normalTextures.x, uv, idx, w).xyz;
     float3 mapped = tangent * ((stored.x * 2 - 1) * m.normalMap.x) + bitangent * ((stored.y * 2 - 1) * m.normalMap.x) +
         normal * (stored.z * 2 - 1);
     float mappedLength = length(mapped);
@@ -1063,7 +1145,7 @@ inline float3 mtoonRim(thread const Scene& s, device const MaterialRecord& m, de
     }
     if (m.rimTextures.x >= 0) {
         float2 uv;
-        term = uvAt(o, m.sets.w, idx, w, uv) ? term * sampleTexture(s, m.rimTextures.x, uv).xyz : float3(0);
+        term = uvAt(o, m.sets.w, idx, w, uv) ? term * animatedTexture(s, m, o, m.rimTextures.x, uv, idx, w).xyz : float3(0);
     }
     term *= mix(float3(1), light, m.rimParams.y);
     return joins ? term : term + matcap;
@@ -1092,7 +1174,7 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
     bool lit = f.keyView.w != 0;
     float illumination = dot(view, lit ? f.keyView.xyz : f.defaultLight.xyz);
     float brightness = lit ? 1.0f : 0.58f + 0.42f * max(0.0f, illumination);
-    float4 baseTexel = texel(s, o, m.textures.x, m.sets.x, t.idx, w);
+    float4 baseTexel = texel(s, m, o, m.textures.x, m.sets.x, t.idx, w);
     float4 base = baseColor(m, baseTexel, o, t.idx, w);
     float opacity;
     uint mode = m.modes.y;
@@ -1111,10 +1193,10 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
     if (!toon) {
         sampled = float4(litColor * brightness, opacity);
     } else {
-        float4 shadeSample = texel(s, o, m.textures.y, m.sets.y, t.idx, w);
+        float4 shadeSample = texel(s, m, o, m.textures.y, m.sets.y, t.idx, w);
         float3 shade = shadeSample.xyz * m.shade.xyz;
         float feather = 1 - m.shade.w;
-        float shifted = illumination + m.params.y + shiftTextureTerm(s, m, o, t.idx, w);
+        float shifted = toonIllumination(s, m, o, t.idx, w, illumination);
         float amount = feather > 0 ? min(1.0f, max(0.0f, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1.0f : 0.0f);
         sampled = float4(mix(shade, litColor, amount), opacity);
     }
@@ -1140,7 +1222,7 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
         if (m.textures.z >= 0) {
             float2 uv;
             if (uvAt(o, m.sets.z, t.idx, w, uv)) {
-                emission *= sampleTexture(s, m.textures.z, uv).xyz;
+                emission *= animatedTexture(s, m, o, m.textures.z, uv, t.idx, w).xyz;
             } else {
                 emission = float3(0);
             }
@@ -1372,8 +1454,14 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
     float depth = t.depth;
     float2 sample = t.sample;
     t.segments += 1;
+    uint crystalReflector = NONE;
+    if (path.firstReflection >= 0 && path.firstReflection == path.interfaces - 1 && path.previous.x != NONE) {
+        device const ObjectRecord& reflectedObject = s.objects[path.previous.x];
+        device const SurfaceRecord& reflectedSurface = s.surfaces[surfaceIndex(reflectedObject, path.previous.y)];
+        if (isCrystal(s, reflectedSurface)) crystalReflector = reflectedSurface.owner;
+    }
     Hit hit = nearest(accel, s, path.origin, path.direction, path.minimum, path.maximum, path.previous,
-                      t.passed, t.passedCount, QUERY_CAMERA);
+                      t.passed, t.passedCount, QUERY_CAMERA, crystalReflector);
     if (!hit.valid) {
         if (isfinite(path.maximum)) absorbWall(path, path.maximum, lightChange, base);
         if (t.primary && path.interfaces == 0) {
@@ -1386,7 +1474,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
         if (!isfinite(path.maximum) && path.interfaces == 1 && path.firstReflection == 0 && path.previous.x != NONE) {
             device const ObjectRecord& po = s.objects[path.previous.x];
             device const SurfaceRecord& ps = s.surfaces[surfaceIndex(po, path.previous.y)];
-            if (ps.kind == SURFACE_OPTICS && s.optics[ps.optics].params.y >= 0) {
+            if (ps.kind == SURFACE_OPTICS && !isCrystal(s, ps) && s.optics[ps.optics].params.y >= 0) {
                 float3 reflected = viewPoint(s, path.hasHighlight ? path.highlight : path.direction);
                 float3 radiance = lightReflection(s, reflected, viewPoint(s, path.origin - eye), s.optics[ps.optics]);
                 lightChange += float4(path.weight * path.filter * radiance * base.w, 0);
@@ -1506,16 +1594,20 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
     if (path.interfaces == 0 && isinf(t.firstSurfaceDepth)) t.firstSurfaceDepth = dot(point - eye, f.forward.xyz);
     if (path.interfaces == 0) layerTerminal(layer, sf.owner);
     int role = hRole(o, sf, hit.prim);
-    if (role >= 0) {
+    if (role >= 0 || op.extra.w != 0) {
         float roundoff = 64 * ulpOf(max(1.0f, maxAbs(point)));
         if (role != ROLE_INNER) {
             float3 normal = hNormal(o, sf, tri, w, opposing);
             float cosine = dot(path.direction, normal);
-            HLobes h = hLobes(cosine, role);
+            HLobes h = op.extra.w != 0 ? crystalLobes(o, sf, op, tri, w, cosine, role) : hLobes(cosine, role);
             float geometricCosine = dot(path.direction, opposing);
             float3 smooth = path.direction - 2 * cosine * normal;
             float3 reflectedDirection = dot(smooth, opposing) > 0
                 ? normalize(smooth) : normalize(path.direction - 2 * geometricCosine * opposing);
+            if (op.extra.w != 0) {
+                float3 radiance = lightReflection(s, viewPoint(s, smooth), viewPoint(s, point - eye), op);
+                lightChange += float4(h.gloss * path.weight * path.filter * radiance * base.w, 0);
+            }
             if (path.weight * h.gloss >= MIN_BRANCH_WEIGHT && t.pendingCount < MAX_PENDING) {
                 Path reflected = path;
                 reflected.origin = point;

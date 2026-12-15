@@ -157,6 +157,9 @@ struct WorkspaceNavigationSettings: View {
             Text("点按视口后生效，在文本框中输入时不触发。空格会按下键盘焦点所在的按钮，所以暂停／继续物理默认用 P。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+            Text("视口中可用⌘=／⌘+放大、⌘-缩小、⌘0聚焦选中物体；视口或场景层级中可用⌘D取消选择。已有导航绑定占用时沿用原绑定。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 

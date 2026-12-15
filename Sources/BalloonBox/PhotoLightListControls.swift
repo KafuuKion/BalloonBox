@@ -98,7 +98,7 @@ struct PhotoLightList: View {
     private func row(_ value: PhotoLightSelection, title: String, image: String, enabled: Bool,
                      toggle: @escaping @MainActor (Bool) -> Void) -> some View {
         HStack(spacing: 6) {
-            Toggle(title, isOn: Binding(get: { enabled }, set: toggle))
+            Toggle(title, isOn: Binding(get: { enabled }, set: { value in toggle(value) }))
                 .labelsHidden()
                 .toggleStyle(.checkbox)
                 .help(enabled ? "关闭此灯" : "打开此灯")

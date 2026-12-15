@@ -751,6 +751,24 @@ enum VRMLegPoseCheck {
             values.withUnsafeBufferPointer { binary.append(Data(buffer: $0)) }
         }
         let keyBytes = 16 * times.count
+        let timeBytes = 4 * times.count
+        var bufferViews = [["buffer": 0, "byteOffset": 0, "byteLength": timeBytes]]
+        bufferViews += tracks.indices.map {
+            ["buffer": 0, "byteOffset": timeBytes + keyBytes * $0, "byteLength": keyBytes]
+        }
+        var accessors: [[String: Any]] = [
+            ["bufferView": 0, "componentType": 5126, "count": times.count, "type": "SCALAR",
+             "min": [0], "max": [Double(duration)]],
+        ]
+        accessors += tracks.indices.map {
+            ["bufferView": 1 + $0, "componentType": 5126, "count": times.count, "type": "VEC4"]
+        }
+        let channels: [[String: Any]] = tracks.indices.map {
+            ["sampler": $0, "target": ["node": tracks[$0].node, "path": "rotation"]]
+        }
+        let samplers: [[String: Any]] = tracks.indices.map {
+            ["input": 0, "output": 1 + $0, "interpolation": "LINEAR"]
+        }
         let description: [String: Any] = [
             "asset": ["version": "2.0"],
             "scene": 0, "scenes": [["nodes": [0]]],
@@ -761,17 +779,9 @@ enum VRMLegPoseCheck {
                 "hips": ["node": 0], "spine": ["node": 1], "leftUpperArm": ["node": 2], "rightUpperArm": ["node": 3],
             ]]]],
             "buffers": [["byteLength": binary.count]],
-            "bufferViews": [["buffer": 0, "byteOffset": 0, "byteLength": 4 * times.count]] + tracks.indices.map {
-                ["buffer": 0, "byteOffset": 4 * times.count + keyBytes * $0, "byteLength": keyBytes]
-            },
-            "accessors": [["bufferView": 0, "componentType": 5126, "count": times.count, "type": "SCALAR",
-                           "min": [0], "max": [Double(duration)]]] + tracks.indices.map {
-                ["bufferView": 1 + $0, "componentType": 5126, "count": times.count, "type": "VEC4"]
-            },
-            "animations": [[
-                "channels": tracks.indices.map { ["sampler": $0, "target": ["node": tracks[$0].node, "path": "rotation"]] },
-                "samplers": tracks.indices.map { ["input": 0, "output": 1 + $0, "interpolation": "LINEAR"] },
-            ]],
+            "bufferViews": bufferViews,
+            "accessors": accessors,
+            "animations": [["channels": channels, "samplers": samplers]],
         ]
         var json = try JSONSerialization.data(withJSONObject: description, options: [.sortedKeys])
         while !json.count.isMultiple(of: 4) { json.append(0x20) }

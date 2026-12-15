@@ -130,7 +130,7 @@ struct ShellOpenNeck: Sendable {
         let radius = Int((Self.width / Self.step).rounded())
         move.withUnsafeMutableBufferPointer { buffer in
             let out = ShellOpenDisplay.Rows(base: buffer.baseAddress!)
-            DispatchQueue.concurrentPerform(iterations: Self.wedges) { b in
+            DiagnosticParallel.perform(iterations: Self.wedges) { b in
                 let row = (0..<depths).map { g -> SIMD2<Double> in
                     let node = b * depths + g
                     var sum = SIMD2<Double>.zero
@@ -143,7 +143,11 @@ struct ShellOpenNeck: Sendable {
         }
         for (i, v) in vertices.enumerated() {
             let c = corners[i], s = shares[i]
-            let m = s.x * move[Int(c.x)] + s.y * move[Int(c.y)] + s.z * move[Int(c.z)] + s.w * move[Int(c.w)]
+            let x: SIMD2<Double> = s.x * move[Int(c.x)]
+            let y: SIMD2<Double> = s.y * move[Int(c.y)]
+            let z: SIMD2<Double> = s.z * move[Int(c.z)]
+            let w: SIMD2<Double> = s.w * move[Int(c.w)]
+            let m = x + y + z + w
             let p = surface[Int(v)]
             let d = SIMD2(p.x - origin.x, p.y - origin.y)
             let r = simd_length(d)

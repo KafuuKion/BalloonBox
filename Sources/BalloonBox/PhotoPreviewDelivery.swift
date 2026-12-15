@@ -112,9 +112,11 @@ enum PhotoPreviewOutput: Sendable {
 @Observable
 final class PhotoPreviewDelivery {
     struct Revision: Equatable {
+        let session: ObjectIdentifier
         let source: UUID
         let quality: PhotoPreviewQuality
         let previewSize: PhotoPreviewSize?
+        private let studioOutputSize: PhotoPreviewSize?
         let background: UUID
         private(set) var avatar: UUID?
         /// Playing frames are sampled like spring steps. Starting playback resumes sampling, and
@@ -127,14 +129,16 @@ final class PhotoPreviewDelivery {
         let backgroundUnavailable: Bool
 
         @MainActor init(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
-                        previewSize: PhotoPreviewSize? = nil) {
+                        previewSize: PhotoPreviewSize? = nil, observeAvatar: Bool = true) {
+            session = ObjectIdentifier(scene.projectSession)
             self.previewSize = previewSize
+            studioOutputSize = photography.studioOutputSize
             source = photography.photoSourceRevision
             // Observe camera changes even when they do not change the photo projection.
             if photography.isStudio { _ = scene.viewCameraRevision }
             quality = photography.editingPreviewQuality
             background = photography.revision
-            avatar = vrm.revision
+            avatar = observeAvatar ? vrm.revision : nil
             playingMotions = vrm.playingMotionIDs
             membraneMembership = scene.membraneMembershipRevision
             camera = photography.renderingCamera(workspaceCamera: scene.editorCamera)
@@ -146,41 +150,49 @@ final class PhotoPreviewDelivery {
             // A root transform changes the VRM revision on every pointer sample.
             // That movement is coalesced by the gesture, just as other object placement is.
             guard object.kind == .vrm else { return self }
+            return ignoringAvatar
+        }
+
+        private var ignoringAvatar: Self {
             var revision = self
             revision.avatar = nil
             return revision
         }
+
+        func hasSameSource(as other: Self) -> Bool {
+            session == other.session && source == other.source
+        }
+
+        func matchesDisplay(_ other: Self) -> Bool {
+            self == (avatar == nil ? other.ignoringAvatar : other)
+        }
+
+        func matchesExceptAvatar(_ other: Self) -> Bool { ignoringAvatar.matchesDisplay(other) }
     }
 
     @MainActor
     struct SimulationSample {
-        private let springSteps: [UUID: Int]
-        var hasSpringPlayback: Bool { !springSteps.isEmpty }
-        /// A motion was playing when sampled. Its frames are sampled like spring steps.
-        let playsMotion: Bool
-        private let motionFrames: Int
         private let avatarPoses: [UUID]
         private let membraneGeometry: UUID
-        private let objects: [SceneObject]
+        let objects: [SceneObject]
+        let avatars: [VRMPhotoSubject]
 
         init(scene: SceneState, vrm: VRMPhotoStage) {
-            springSteps = vrm.springStepCounts
-            playsMotion = !vrm.playingMotionIDs.isEmpty
-            motionFrames = vrm.motionFrameCount
-            avatarPoses = vrm.subjects.map(\.poseID)
+            // Photo geometry changes behind this observable surface revision, including imported presses.
+            _ = scene.membraneSurfaceRevision
+            _ = scene.membraneSurfaces
             membraneGeometry = scene.membraneGeometryRevision
+            avatars = vrm.subjects
+            avatarPoses = avatars.map(\.poseID)
             objects = scene.objects
         }
 
-        func hasChanged(scene: SceneState, vrm: VRMPhotoStage) -> Bool {
-            if scene.membraneGeometryRevision != membraneGeometry { return true }
-            guard vrm.springStepCounts != springSteps || vrm.motionFrameCount != motionFrames else { return false }
-            // A spring tick also used to refresh other moving objects in the same photo.
-            return vrm.subjects.map(\.poseID) != avatarPoses || scene.objects != objects
-        }
-
         func matchesRenderedContent(_ other: SimulationSample) -> Bool {
-            membraneGeometry == other.membraneGeometry && avatarPoses == other.avatarPoses && objects == other.objects
+            membraneGeometry == other.membraneGeometry && avatarPoses == other.avatarPoses &&
+                objects.elementsEqual(other.objects) { a, b in
+                    a.id == b.id && a.kind == b.kind && a.name == b.name && a.size == b.size &&
+                        a.position == b.position && a.rotationDegrees == b.rotationDegrees && a.inflation?.air == b.inflation?.air
+                }
         }
     }
 
@@ -239,7 +251,14 @@ final class PhotoPreviewDelivery {
         let token: UUID
         let revision: Revision
         let object: SceneObject
+        let sample: SimulationSample
         let frame: PhotoBackground.Frame
+    }
+
+    @MainActor
+    private struct DragSample {
+        let object: SceneObject
+        let simulation: SimulationSample
     }
 
     private var dragFrame: DragFrame?
@@ -255,7 +274,7 @@ final class PhotoPreviewDelivery {
         if let dragToken, let dragFrame, dragFrame.token == dragToken, dragFrame.revision == revision {
             return .objectPreview(dragFrame.frame)
         }
-        let current = displayed?.revision == revision ? displayed?.presentation : nil
+        let current = displayed.flatMap { revision.matchesDisplay($0.revision) ? $0.presentation : nil }
         // A released drag can already show the current pose before its settled
         // render finishes. Keep that pose when the next gesture starts.
         if case .objectPreview? = current { return current }
@@ -264,7 +283,7 @@ final class PhotoPreviewDelivery {
         // Until the new drag's first frame, keep the newest pose rather than step back.
         if dragToken != nil, let current { return current }
         if !preferCompleted, let current { return current }
-        if let lastCompleted, lastCompleted.revision.source == revision.source {
+        if let lastCompleted, lastCompleted.revision.hasSameSource(as: revision) {
             return lastCompleted.presentation
         }
         return current
@@ -283,7 +302,8 @@ final class PhotoPreviewDelivery {
                photography: PhotoBackground, vrm: VRMPhotoStage) async -> Bool {
         let session = scene.projectSession
         func isCurrent() -> Bool {
-            scene.projectSession === session && scene.sceneHistory?.holdsPhotographyPreview != true &&
+            scene.projectSession === session && Self.isShowingComposition(photography) &&
+                scene.sceneHistory?.holdsPhotographyPreview != true &&
                 revision == Revision(scene: scene, photography: photography, vrm: vrm, previewSize: revision.previewSize)
         }
         let lens = photography.lensSettings
@@ -311,12 +331,12 @@ final class PhotoPreviewDelivery {
 
     func captureForSave(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
                         revision: Revision) throws -> PhotoPreviewOutput? {
-        guard photography.showsPreview, scene.sceneHistory?.holdsPhotographyPreview != true,
+        guard Self.isShowingComposition(photography), scene.sceneHistory?.holdsPhotographyPreview != true,
               !revision.backgroundUnavailable else { return nil }
         let sample = SimulationSample(scene: scene, vrm: vrm)
         if lastRenderedContent?.sample.matchesRenderedContent(sample) == true,
            let output = output(for: revision) { return output }
-        return .render(try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera))
+        return .render(try makeRequest(scene: scene, photography: photography, sample: sample, camera: revision.camera))
     }
 
     func isDevelopingLens(for revision: Revision) -> Bool {
@@ -327,41 +347,44 @@ final class PhotoPreviewDelivery {
         a.position == b.position && a.rotationDegrees == b.rotationDegrees
     }
 
+    private static func isShowingComposition(_ photography: PhotoBackground) -> Bool {
+        photography.showsPreview && (photography.photo?.depth == nil || !photography.depthTools.isEditing)
+    }
+
     func renderObjectDrag(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
                           drag: ProjectActionHistory.PhotoObjectDrag) async throws {
         func isCurrent() -> Bool {
-            !Task.isCancelled && scene.sceneHistory?.photoObjectDrag?.token == drag.token &&
+            !Task.isCancelled && Self.isShowingComposition(photography) && scene.sceneHistory?.photoObjectDrag?.token == drag.token &&
                 revision == Revision(scene: scene, photography: photography, vrm: vrm,
-                                     previewSize: revision.previewSize).forMovingObject(drag.initialObject)
+                                     previewSize: revision.previewSize, observeAvatar: drag.initialObject.kind != .vrm)
         }
-        var sampledObject = drag.initialObject
+        guard isCurrent() else { throw CancellationError() }
         let inputs = PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
         let objectID = drag.initialObject.id
         let projection = PhotoDragProjection(movingID: objectID)
         let token = drag.token
-        // Grabbed again before the release's frame arrived, the pane still shows an older drag frame.
-        // Show the grabbed pose now instead of when the pointer first moves. A person's root move also
-        // changes the avatar revision, so their frame would never match the pane; skip that render.
-        if drag.initialObject.kind != .vrm,
-           let shown = displayed, shown.revision.forMovingObject(drag.initialObject) == revision, isCurrent(),
-           let object = scene.workspaceObject(objectID), Self.samePose(object, drag.initialObject) {
-            try await showCommittedPose(scene: scene, photography: photography, vrm: vrm, revision: revision,
-                                        projection: projection, isCurrent: isCurrent)
-        }
-        let changes = Observations<Void, Never>.untilFinished {
+        // If a new grab interrupts refinement, or settings changed during the gesture, prepare a fresh frame immediately.
+        let shown = displayed.flatMap { revision.matchesDisplay($0.revision) ? $0.presentation : nil }
+        var previous = shown?.isPendingObjectPose == false ? SimulationSample(scene: scene, vrm: vrm) : nil
+        var first = true
+        let changes = Observations<DragSample, Never>.untilFinished {
             guard scene.sceneHistory?.photoObjectDrag?.token == token,
-                  scene.workspaceObject(objectID) != nil else { return .finish }
-            return .next(())
+                  let object = scene.workspaceObject(objectID) else { return .finish }
+            return .next(DragSample(object: object, simulation: SimulationSample(scene: scene, vrm: vrm)))
         }
         // Read the latest pose when ready for a frame. Changes during rendering
-        // are coalesced, and a stationary pointer does not need a timer.
-        for await _ in changes {
-            guard isCurrent(), let object = scene.workspaceObject(objectID) else { return }
-            guard !Self.samePose(sampledObject, object) else { continue }
+        // are coalesced, including animation or physics while a pointer is stationary.
+        for await change in changes {
+            guard isCurrent() else { return }
+            let object = change.object
+            let sample = change.simulation
+            let movedBeforeFirstSample = first && !Self.samePose(drag.initialObject, object)
+            first = false
+            guard movedBeforeFirstSample || previous?.matchesRenderedContent(sample) != true else { continue }
             #if BALLOONBOX_OFFSCREEN
             let probeStart = CACurrentMediaTime()
             #endif
-            let (request, size) = try lightweightRequest(scene: scene, photography: photography, vrm: vrm, revision: revision)
+            let (request, size) = try lightweightRequest(scene: scene, photography: photography, sample: sample, revision: revision)
             #if BALLOONBOX_OFFSCREEN
             let probe = PhotoPreviewProbe.active?.requested(.drag, pose: scene.objectPoseRevision, at: probeStart,
                                                             prepareSeconds: CACurrentMediaTime() - probeStart)
@@ -374,12 +397,12 @@ final class PhotoPreviewDelivery {
             guard isCurrent() else { throw CancellationError() }
             // If the pointer returned to the displayed pose, do not replace it
             // with the intervening pose or render the displayed pose again.
-            if let currentObject = scene.workspaceObject(objectID), let dragFrame,
-               dragFrame.token == token, dragFrame.revision == revision, Self.samePose(dragFrame.object, currentObject) {
+            if let dragFrame, dragFrame.token == token, dragFrame.revision == revision,
+               dragFrame.sample.matchesRenderedContent(SimulationSample(scene: scene, vrm: vrm)) {
                 continue
             }
-            dragFrame = DragFrame(token: drag.token, revision: revision, object: object, frame: frame)
-            sampledObject = object
+            dragFrame = DragFrame(token: token, revision: revision, object: object, sample: sample, frame: frame)
+            previous = sample
             #if BALLOONBOX_OFFSCREEN
             if let probe { PhotoPreviewProbe.active?.finished(probe, frames: [frame.display], accepted: true) }
             #endif
@@ -391,24 +414,24 @@ final class PhotoPreviewDelivery {
     }
 
     /// The drag pipeline: the lightweight photo canvas and depth projection at drag size, without costly optics.
-    private func lightweightRequest(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+    private func lightweightRequest(scene: SceneState, photography: PhotoBackground, sample: SimulationSample,
                                     revision: Revision) throws -> (PhotoBackground.RenderRequest, PhotoPreviewSize) {
-        let request = try photography.prepareRender(objects: scene.objects, mode: .preview,
-            avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
+        let request = try photography.prepareRender(objects: sample.objects, mode: .preview,
+            avatars: sample.avatars, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces)
         return (request, Self.dragSize(revision, native: request.nativeSize))
     }
 
     /// A release can leave its last drag frame on screen, a pose behind the committed one. Render the
     /// committed pose through the drag pipeline and show it until a complete frame replaces it.
-    private func showCommittedPose(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
-                                   revision: Revision, projection: PhotoDragProjection? = nil,
+    private func showCommittedPose(scene: SceneState, photography: PhotoBackground, sample: SimulationSample,
+                                   revision: Revision,
                                    isCurrent: () -> Bool) async throws {
         guard let shown = displayed, shown.presentation.isPendingObjectPose else { return }
         #if BALLOONBOX_OFFSCREEN
         let probeStart = CACurrentMediaTime()
         #endif
-        let (request, size) = try lightweightRequest(scene: scene, photography: photography, vrm: vrm, revision: revision)
+        let (request, size) = try lightweightRequest(scene: scene, photography: photography, sample: sample, revision: revision)
         #if BALLOONBOX_OFFSCREEN
         let probe = PhotoPreviewProbe.active?.requested(.quick, pose: scene.objectPoseRevision, at: probeStart,
                                                         prepareSeconds: CACurrentMediaTime() - probeStart)
@@ -417,7 +440,7 @@ final class PhotoPreviewDelivery {
         let frame: PhotoBackground.Frame
         do {
             frame = try await request.render(previewSize: size, editingQuality: .fast, previewInputs: inputs,
-                                             recordsPreviewDepth: false, dragProjection: projection)
+                                             recordsPreviewDepth: false)
         } catch {
             if error is CancellationError || Task.isCancelled { throw error }
             return // Failure to present the interim cannot fail the complete frame.
@@ -438,20 +461,22 @@ final class PhotoPreviewDelivery {
         return displayed?.revision.previewSize
     }
 
-    func retainCommittedDragFrame(token: UUID, currentObject: (UUID) -> SceneObject?, previous: Revision, next: Revision) {
+    func retainCommittedDragFrame(token: UUID, currentObject: (UUID) -> SceneObject?, previous: Revision, next: Revision,
+                                  sample: SimulationSample? = nil) {
         guard let dragFrame, dragFrame.token == token else {
             // Released before the drag's first frame. Keep the newest frame shown, pending the
             // committed pose, instead of falling back to an older completed frame.
-            if let shown = displayed, shown.revision == previous, previous.source == next.source,
+            if let shown = displayed, previous.matchesExceptAvatar(shown.revision), previous.hasSameSource(as: next),
                let frame = shown.presentation.frame {
                 displayed = (next, .pendingObjectPose(frame))
             }
             return
         }
         self.dragFrame = nil
-        guard dragFrame.revision == previous.forMovingObject(dragFrame.object), previous.source == next.source,
+        guard dragFrame.revision == previous.forMovingObject(dragFrame.object), previous.hasSameSource(as: next),
               let object = currentObject(dragFrame.object.id) else { return }
-        let preview: Presentation = Self.samePose(dragFrame.object, object)
+        let matches = sample.map(dragFrame.sample.matchesRenderedContent) ?? Self.samePose(dragFrame.object, object)
+        let preview: Presentation = matches
             ? .objectPreview(dragFrame.frame) : .pendingObjectPose(dragFrame.frame)
         displayed = (next, preview)
     }
@@ -468,22 +493,22 @@ final class PhotoPreviewDelivery {
         return !canReuseCompleted(for: revision, sample: sample, useOutputSize: true)
     }
 
-    private func makeRequest(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+    private func makeRequest(scene: SceneState, photography: PhotoBackground, sample: SimulationSample,
                              camera: WorkspaceCamera) throws -> PhotoBackground.RenderRequest {
-        try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
-            avatars: vrm.subjects, workspaceCamera: camera, membraneSurfaces: scene.membraneSurfaces,
+        try photography.prepareRender(objects: sample.objects, mode: photography.renderMode,
+            avatars: sample.avatars, workspaceCamera: camera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces)
     }
 
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
-                useOutputSize: Bool = false) async throws {
+                useOutputSize: Bool = false, sample: SimulationSample? = nil) async throws {
         func isCurrent() -> Bool {
-            !Task.isCancelled && scene.sceneHistory?.holdsPhotographyPreview != true &&
+            !Task.isCancelled && Self.isShowingComposition(photography) && scene.sceneHistory?.holdsPhotographyPreview != true &&
                 revision == Revision(scene: scene, photography: photography, vrm: vrm, previewSize: revision.previewSize)
         }
         guard isCurrent() else { throw CancellationError() }
         dragFrame = nil
-        if displayed?.revision.source != revision.source {
+        if displayed?.revision.hasSameSource(as: revision) != true {
             displayed = nil
             lastCompleted = nil
             lastRenderedContent = nil
@@ -493,8 +518,8 @@ final class PhotoPreviewDelivery {
         let probeStart = CACurrentMediaTime()
         let probePose = scene.objectPoseRevision
         #endif
-        let renderedSample = SimulationSample(scene: scene, vrm: vrm)
-        let request = try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera)
+        let renderedSample = sample ?? SimulationSample(scene: scene, vrm: vrm)
+        let request = try makeRequest(scene: scene, photography: photography, sample: renderedSample, camera: revision.camera)
         #if BALLOONBOX_OFFSCREEN
         let prepareSeconds = CACurrentMediaTime() - probeStart
         #endif
@@ -505,7 +530,7 @@ final class PhotoPreviewDelivery {
         // then refine it, as photo editors swap a quick preview for the full-resolution one.
         var showsQuickFrame = false
         if !useOutputSize, displayed?.revision == revision, size != Self.dragSize(revision, native: request.nativeSize) {
-            try await showCommittedPose(scene: scene, photography: photography, vrm: vrm, revision: revision,
+            try await showCommittedPose(scene: scene, photography: photography, sample: renderedSample, revision: revision,
                                         isCurrent: isCurrent)
             if displayed?.revision == revision, case .objectPreview = displayed?.presentation { showsQuickFrame = true }
         }

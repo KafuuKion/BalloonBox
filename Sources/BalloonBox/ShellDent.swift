@@ -667,11 +667,10 @@ struct ShellDent: Sendable {
     }
 
     private func crossesItself(wall y: [SIMD3<Double>], rest x: [SIMD3<Double>], triangles: [SIMD3<Int32>]) -> Bool {
-        let moved = triangles.indices.filter { index in
-            let s = triangles[index]
+        let moved = triangles.map { s in
             return y[Int(s.x)] != x[Int(s.x)] || y[Int(s.y)] != x[Int(s.y)] || y[Int(s.z)] != x[Int(s.z)]
         }
-        guard !moved.isEmpty else { return false }
+        guard moved.contains(true) else { return false }
         let (triLow, triHigh) = SelfCandidates.triangleBoxes(y, triangles: triangles)
         let triangleBVH = SelfCandidates.BVH(low: triLow, high: triHigh)
         @Sendable func crosses(_ p: [SIMD3<Double>], _ s: SIMD3<Int32>, _ t: SIMD3<Int32>) -> Bool {
@@ -688,15 +687,17 @@ struct ShellDent: Sendable {
         found.initialize(repeating: false)
         defer { found.deallocate() }
         let out = UncheckedSendableBuffer(found)
-        DispatchQueue.concurrentPerform(iterations: parts) { part in
+        DiagnosticParallel.perform(iterations: parts) { part in
             withUnsafeTemporaryAllocation(of: Int32.self, capacity: 128) { stack in
                 let stackPtr = stack.baseAddress!
                 var heap: [Int32] = []
-                for index in moved[(part * chunk)..<Swift.min(moved.count, (part + 1) * chunk)] {
+                for index in (part * chunk)..<Swift.min(moved.count, (part + 1) * chunk) where moved[index] {
                     let s = triangles[index]
                     var hit = false
                     triangleBVH.visit(low: triLow[index], high: triHigh[index], stack: stackPtr, heap: &heap) { other in
-                        guard !hit, Int(other) != index else { return }
+                        let otherIndex = Int(other)
+                        // When both triangles moved, the earlier one checks the pair in both directions.
+                        guard !hit, otherIndex != index, otherIndex > index || !moved[otherIndex] else { return }
                         let t = triangles[Int(other)]
                         guard !selfNear(triangle: s, t) else { return }
                         if crosses(y, s, t) && !crosses(x, s, t) { hit = true }
@@ -1044,8 +1045,10 @@ struct ShellDent: Sendable {
         func checked(_ start: Dent?, leaning: Bool) throws -> Dent? {
             let left = deadline.timeIntervalSinceNow, driveLeft = driveDeadline.timeIntervalSinceNow
             guard driveLeft > 0 else { throw Failure.noEquilibrium }
+            if leaning && left <= 0 { return nil }
             guard var dent = try solveOnce(base: base, obstacles: obstacles, floor: floor, start: start, budget: left,
-                                           driving: driveLeft, tolerance: tolerance, leaning: leaning, stop: stop) else {
+                                           driving: driveLeft, tolerance: tolerance, leanDeadline: leaning ? deadline : nil,
+                                           stop: stop) else {
                 return nil
             }
             if !enclosed(dent.obstacles, by: dent.wall).contains(true) && crossesItself(dent, base: base) {
@@ -1054,7 +1057,10 @@ struct ShellDent: Sendable {
             dent.loose = leaning || start?.loose == true
             return dent
         }
-        if leaning { return try checked(start, leaning: true) }
+        if leaning {
+            if let bent = try checked(start, leaning: true) { return bent }
+            return try checked(start, leaning: false)
+        }
         do {
             guard let dent = try checked(start, leaning: false) else { return nil }
             guard !wraps, !dent.loose, !(stop?() ?? false), dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack else {
@@ -1072,7 +1078,7 @@ struct ShellDent: Sendable {
     }
 
     private func solveOnce(base: Base, obstacles: [Obstacle], floor: Floor?, start: Dent?, budget: Double, driving: Double,
-                           tolerance: Double, leaning: Bool, stop: (() -> Bool)?) throws -> Dent? {
+                           tolerance: Double, leanDeadline: Date?, stop: (() -> Bool)?) throws -> Dent? {
         guard !obstacles.isEmpty else { return nil }
         let damping = start?.damping ?? 0
         let plain = DentContext(model: self, base: base, obstacles: obstacles, floor: floor)
@@ -1096,11 +1102,20 @@ struct ShellDent: Sendable {
                 }
             }
         }
-        var state = plain.state(from: start)
-        // Bending over, the balloon is first leant off its lip.
-        if leaning {
+        let state = plain.state(from: start)
+        // A bend retry must adopt an admissible perturbation and solve from it. Without a step, only an already
+        // equilibrated perturbation is a result; the caller otherwise keeps the wall that prompted the retry.
+        if let leanDeadline {
+            guard leanDeadline.timeIntervalSinceNow > 0, stop?() != true else { return nil }
             let leant = plain.leaning(state)
-            if plain.admits(leant), keepsSides(leant, in: plain) { state = leant }
+            guard leant.dent != state.dent, plain.admits(leant), keepsSides(leant, in: plain) else { return nil }
+            let remaining = leanDeadline.timeIntervalSinceNow
+            guard remaining > 0, stop?() != true else { return nil }
+            countProfiled("start: same dent", 1)
+            let bent = try plain.run(from: leant, budget: remaining, tolerance: tolerance, damping: damping, stop: stop)
+            guard bent.converged || zip(bent.wall, plain.drawnPositions(leant)).contains(where: { $0.0 != $0.1 })
+            else { return nil }
+            return bent
         }
         if plain.admits(state), keepsSides(state, in: plain) {
             countProfiled("start: same dent", 1)
@@ -1697,11 +1712,16 @@ private final class Factorizer: @unchecked Sendable {
 /// The wall's contact with itself as one term of a pair's nodes (BX-53): its Gauss–Newton Hessian couples every two of
 /// them, `weight` times the outer product of their gradients. Local node numbers, −1 for a node not solved for.
 struct SelfTerm {
+    /// Free nodes on both primitives, including corners with zero weight at the current closest points.
     var nodes: SIMD4<Int32>
+    /// Only nodes with nonzero weights contribute a block to the matrix.
+    var active: UInt8
     var g: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)
     var weight: Double
 
     func gradient(_ n: Int) -> SIMD3<Double> { n == 0 ? g.0 : n == 1 ? g.1 : n == 2 ? g.2 : g.3 }
+
+    func contributes(_ n: Int) -> Bool { (active & (1 << n)) != 0 }
 }
 
 /// A topology's pattern with node pairs the mesh does not join coupled in (`links`, local numbers, larger first, as
@@ -1756,9 +1776,9 @@ private final class Coupling: @unchecked Sendable {
             let starts = pattern.columnStarts
             for term in terms {
                 let w = term.weight
-                for n in 0..<4 where term.nodes[n] >= 0 {
+                for n in 0..<4 where term.contributes(n) {
                     let k = Int(term.nodes[n]), wgn = w * term.gradient(n)
-                    for m in 0..<4 where term.nodes[m] >= 0 && Int(term.nodes[m]) < k {
+                    for m in 0..<4 where term.contributes(m) && Int(term.nodes[m]) < k {
                         let j = Int(term.nodes[m]), gm = term.gradient(m)
                         let index = pattern.neighbourIndex(k, below: j)
                         let s0 = starts[3 * j] + 3 + 3 * index
@@ -1850,24 +1870,24 @@ private final class Topology: @unchecked Sendable {
         self.colours = colours
     }
 
-    /// A pattern joining every two nodes of each of `terms` (BB-D66): the last one made while it does, else one made anew
-    /// with the last one's links too while they are not many more (the wall's contact with itself moves little from step
-    /// to step, so it is seldom analysed again). Nil without terms, or when the analysis fails.
+    /// A pattern joining the nodes with nonzero weight in each of `terms` (BB-D66). Reuse the previous pattern as long
+    /// as it covers those links. When expanding it, keep a bounded number of previous links and leave room for the
+    /// remaining corners of the active primitives. Nil without terms, or when the analysis fails.
     ///
     /// A new pattern keeps the last one's elimination order (at first the mesh pattern's), so only the cheap part of the
     /// analysis is redone; a fresh ordering costs about a factorization (BB-D57). Where the kept order fills the factor
     /// more than a fifth past what the last fresh ordering gave (a fold pressed together couples nodes far apart in it,
     /// up to 1.8 times the mesh's fill), the pattern is ordered afresh, as the contact set moves on.
-    func coupling(for terms: [SelfTerm], hint: () -> Set<UInt64> = { [] }) -> Coupling? {
+    func coupling(for terms: [SelfTerm]) -> Coupling? {
         guard !terms.isEmpty else { return nil }
         couplingLock.lock()
         defer { couplingLock.unlock() }
         func hasMissingLink(from current: Coupling) -> Bool {
             let p = current.pattern
             for term in terms {
-                for n in 0..<4 where term.nodes[n] >= 0 {
+                for n in 0..<4 where term.contributes(n) {
                     let k = Int(term.nodes[n])
-                    for m in 0..<4 where term.nodes[m] >= 0 && Int(term.nodes[m]) < k {
+                    for m in 0..<4 where term.contributes(m) && Int(term.nodes[m]) < k {
                         if !p.joins(k, Int(term.nodes[m])) { return true }
                     }
                 }
@@ -1877,9 +1897,9 @@ private final class Topology: @unchecked Sendable {
         func linksMissingFromMesh() -> Set<UInt64> {
             var found = Set<UInt64>()
             for term in terms {
-                for n in 0..<4 where term.nodes[n] >= 0 {
+                for n in 0..<4 where term.contributes(n) {
                     let k = Int(term.nodes[n])
-                    for m in 0..<4 where term.nodes[m] >= 0 && Int(term.nodes[m]) < k {
+                    for m in 0..<4 where term.contributes(m) && Int(term.nodes[m]) < k {
                         let j = Int(term.nodes[m])
                         guard !pattern.joins(k, j) else { continue }
                         found.insert(UInt64(k) << 32 | UInt64(j))
@@ -1890,14 +1910,22 @@ private final class Topology: @unchecked Sendable {
         }
         if let coupling, !hasMissingLink(from: coupling) { return coupling }
         let needed = linksMissingFromMesh()
-        let extras = hint().filter {
-            let k = Int($0 >> 32), j = Int($0 & 0xFFFF_FFFF)
-            return k > j && !pattern.joins(k, j)
-        }
+        let linkLimit = 3 * needed.count + 256
         let kept = coupling.map { $0.links.union(needed) } ?? needed
-        var links = kept.count > 2 * needed.count + 64 ? needed : kept
-        if extras.count <= 2 * needed.count + 256 {
-            links.formUnion(extras)
+        var links = kept.count <= linkLimit ? kept : needed
+        if links.count < linkLimit {
+            // The closest point may move from a corner to the rest of the same face on the next iteration.
+            prefill: for term in terms {
+                for n in 0..<4 where term.nodes[n] >= 0 {
+                    let k = Int(term.nodes[n])
+                    for m in 0..<4 where term.nodes[m] >= 0 && Int(term.nodes[m]) < k {
+                        let j = Int(term.nodes[m])
+                        guard !pattern.joins(k, j) else { continue }
+                        links.insert(UInt64(k) << 32 | UInt64(j))
+                        if links.count == linkLimit { break prefill }
+                    }
+                }
+            }
         }
         var made = profiled("couple") {
             Coupling(topology: self, links: links, order: coupling?.factorizer.order ?? factorizer.order)
@@ -2645,7 +2673,7 @@ private struct DentContext {
         found.initialize(repeating: [])
         defer { found.deinitialize(); found.deallocate() }
         let out = UncheckedSendableBuffer(found)
-        DispatchQueue.concurrentPerform(iterations: parts) { part in
+        DiagnosticParallel.perform(iterations: parts) { part in
             var pairs: [SelfPair] = []
             for c in candidates[(part * chunk)..<Swift.min(count, (part + 1) * chunk)] {
                 let n = c.nodes
@@ -2765,7 +2793,7 @@ private struct DentContext {
         bvhOut.initialize(repeating: nil, count: 2)
         defer { bvhOut.deinitialize(count: 2); bvhOut.deallocate() }
         let bvhBuf = UncheckedSendableBuffer(UnsafeMutableBufferPointer(start: bvhOut, count: 2))
-        DispatchQueue.concurrentPerform(iterations: 2) { which in
+        DiagnosticParallel.perform(iterations: 2) { which in
             if which == 0 {
                 bvhBuf.buffer[0] = SelfCandidates.BVH(low: triLow, high: triHigh)
             } else {
@@ -2810,7 +2838,7 @@ private struct DentContext {
         kept.initialize(repeating: [])
         defer { kept.deinitialize(); kept.deallocate() }
         let keep = UncheckedSendableBuffer(kept)
-        DispatchQueue.concurrentPerform(iterations: nodeParts + edgeParts) { part in
+        DiagnosticParallel.perform(iterations: nodeParts + edgeParts) { part in
             var limit = bound
             var pairs: [SelfCandidates.Pair] = []
             withUnsafeTemporaryAllocation(of: Int32.self, capacity: 128) { stack in
@@ -2850,9 +2878,8 @@ private struct DentContext {
                     let first = (part - nodeParts) * chunk
                     for e in first..<Swift.min(edges.count, first + chunk) {
                         let me = edges[e], low = edgeLow[e], high = edgeHigh[e]
-                        edgeBVH.visit(low: low - grow, high: high + grow, stack: stackPtr, heap: &heap) { f in
+                        edgeBVH.visit(low: low - grow, high: high + grow, after: Int32(e), stack: stackPtr, heap: &heap) { f in
                             let fi = Int(f)
-                            guard fi > e else { return }
                             let other = edges[fi]
                             guard !model.selfNear(edge: me, other) else { return }
                             if simd_reduce_max(restEdgeLow[e] - ShellDent.selfRest - restEdgeHigh[fi]) <= 0
@@ -2907,7 +2934,7 @@ private struct DentContext {
         }
         let triWrap = UncheckedSendableBuffer(UnsafeMutableBufferPointer(start: triOut, count: 1))
         let edgeWrap = UncheckedSendableBuffer(UnsafeMutableBufferPointer(start: edgeOut, count: 1))
-        DispatchQueue.concurrentPerform(iterations: 2) { which in
+        DiagnosticParallel.perform(iterations: 2) { which in
             if which == 0 {
                 let (tl, th) = SelfCandidates.triangleBoxes(y, triangles: triangles)
                 triWrap.buffer[0] = (tl, th, SelfCandidates.BVH(low: tl, high: th))
@@ -2924,7 +2951,7 @@ private struct DentContext {
         found.initialize(repeating: [])
         defer { found.deinitialize(); found.deallocate() }
         let out = UncheckedSendableBuffer(found)
-        DispatchQueue.concurrentPerform(iterations: nodeParts + edgeParts) { part in
+        DiagnosticParallel.perform(iterations: nodeParts + edgeParts) { part in
             var pairs: [SelfCandidates.Pair] = []
             withUnsafeTemporaryAllocation(of: Int32.self, capacity: 128) { stack in
                 let stackPtr = stack.baseAddress!
@@ -2950,9 +2977,9 @@ private struct DentContext {
                     let first = (part - nodeParts) * chunk
                     for e in first..<Swift.min(edges.count, first + chunk) {
                         let me = edges[e], p0 = y[Int(me.x)], p1 = y[Int(me.y)]
-                        edgeBVH.visit(low: edgeLow[e] - radius, high: edgeHigh[e] + radius, stack: stackPtr, heap: &heap) { f in
+                        edgeBVH.visit(low: edgeLow[e] - radius, high: edgeHigh[e] + radius, after: Int32(e),
+                                      stack: stackPtr, heap: &heap) { f in
                             let fi = Int(f)
-                            guard fi > e else { return }
                             let other = edges[fi]
                             guard !model.selfNear(edge: me, other) else { return }
                             let q0 = y[Int(other.x)], q1 = y[Int(other.y)]
@@ -3127,7 +3154,7 @@ private struct DentContext {
             let e = UncheckedSendableBuffer(energyOut), v = UncheckedSendableBuffer(volumeOut)
             for colour in topology.colours {
                 let chunk = 96
-                DispatchQueue.concurrentPerform(iterations: (colour.count + chunk - 1) / chunk) { part in
+                DiagnosticParallel.perform(iterations: (colour.count + chunk - 1) / chunk) { part in
                     withUnsafeTemporaryAllocation(of: simd_double3x3.self, capacity: 9) { blocks in
                         for index in colour[(part * chunk)..<Swift.min(colour.count, (part + 1) * chunk)] {
                             let a = Int(index)
@@ -3285,22 +3312,23 @@ private struct DentContext {
             system.energy += weight * b
             let h = wantHessian ? weight * b2 : 0
             var nodes = SIMD4<Int32>(repeating: -1)
-            var freeCount = 0
+            var moving: UInt8 = 0
             for n in 0..<4 {
                 let k = Int(local[Int(pair.nodes[n])])
                 guard k >= 0 else { continue }
+                if wantHessian && !held[k] { nodes[n] = Int32(k) }
                 let g = pair.gradient(n)
+                // A nearest point on a corner or edge gives its unused nodes zero weight. Those nodes add neither
+                // force nor stiffness, and joining them can inflate the sparse factor for a folded wall.
+                guard g != .zero else { continue }
                 for r in 0..<3 { system.gradient[3 * k + r] += weight * b1 * g[r] }
                 guard wantHessian else { continue }
                 for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * k + c] + r - c] += h * g[r] * g[c] } }
-                if !held[k] {
-                    nodes[n] = Int32(k)
-                    freeCount += 1
-                }
+                if !held[k] { moving |= 1 << n }
             }
             // Only a term joining two free nodes adds blocks off the mesh's own (its own blocks are summed above).
-            if wantHessian && freeCount >= 2 {
-                system.selfTerms.append(SelfTerm(nodes: nodes, g: pair.g, weight: h))
+            if moving.nonzeroBitCount >= 2 {
+                system.selfTerms.append(SelfTerm(nodes: nodes, active: moving, g: pair.g, weight: h))
             }
         }
         constrain(&system, hessian: wantHessian)
@@ -3460,8 +3488,40 @@ private struct DentContext {
                 }
                 step = 0.9 * d / reach
             }
+            // A nearly tangential pair can use all 60 iterations while still far short
+            // of the proposed step. Never accept the unexamined tail on exhaustion.
+            if t + step < fraction,
+               !separatedFromSlidingBox(pair, state: s, move: move, y: scratch.y, moved: scratch.moved,
+                                        from: t, to: fraction, target: target) {
+                fraction = t
+            }
         }
         return fraction
+    }
+
+    /// A translating box and an affine primitive stay separated if one fixed plane
+    /// separates every vertex from the entire box at both ends. Its support is over
+    /// all eight corners, so a switch of nearest face or edge cannot invalidate it.
+    /// A rotating body has no such endpoint guarantee; keep the verified prefix.
+    private func separatedFromSlidingBox(_ pair: Pair, state: State, move: State,
+                                         y: [SIMD3<Double>], moved: [SIMD3<Double>],
+                                         from start: Double, to end: Double, target: Double) -> Bool {
+        let o = pair.obstacle
+        guard bodies[o] == nil, case .box(let centre, let axes, let half) = obstacles[o].shape else { return false }
+        let direction = pair.g0 + pair.g1 + pair.g2
+        let length = simd_length(direction)
+        guard length.isFinite, length > 0 else { return false }
+        let n = direction / length
+        let support = simd_dot(half, simd_abs(axes.transpose * n))
+        let a = centre + placement(o, state, move, at: start).shift
+        let b = centre + placement(o, state, move, at: end).shift
+        for lane in 0..<3 where pair.nodes[lane] >= 0 {
+            let i = Int(pair.nodes[lane])
+            let first = y[i] + start * moved[i] - a
+            let last = y[i] + end * moved[i] - b
+            guard simd_dot(n, first) > support + target, simd_dot(n, last) > support + target else { return false }
+        }
+        return true
     }
 
     private func distance(of pair: Pair, at t: Double, y: [SIMD3<Double>], moved: [SIMD3<Double>],
@@ -3675,42 +3735,7 @@ private struct DentContext {
             func updateCoupling() {
                 // The wall's contact with itself couples nodes the mesh does not join (BB-D66).
                 coupling = profiled("couple") {
-                    topology.coupling(for: scratch.system.selfTerms) {
-                        context.writeDrawnPositions(of: state, y: &scratch.y)
-                        let y = scratch.y
-                        let nearLimit = 2.0 * ShellDent.reach
-                        let held = prepared.held
-                        var found = Set<UInt64>()
-                        for pair in selfCandidates.cachedList() {
-                            let n = pair.nodes
-                            if pair.edges {
-                                let p0 = y[Int(n.x)], p1 = y[Int(n.y)], q0 = y[Int(n.z)], q1 = y[Int(n.w)]
-                                guard simd_reduce_max(simd_min(q0, q1) - nearLimit - simd_max(p0, p1)) <= 0,
-                                      simd_reduce_max(simd_min(p0, p1) - nearLimit - simd_max(q0, q1)) <= 0 else { continue }
-                                let (s, u) = ShellDent.closestOnSegments(p0, p1, q0, q1)
-                                guard simd_distance(p0 + s * (p1 - p0), q0 + u * (q1 - q0)) < nearLimit else { continue }
-                            } else {
-                                let p = y[Int(n.x)], a = y[Int(n.y)], b = y[Int(n.z)], c = y[Int(n.w)]
-                                guard simd_reduce_max(simd_min(a, simd_min(b, c)) - nearLimit - p) <= 0,
-                                      simd_reduce_max(p - simd_max(a, simd_max(b, c)) - nearLimit) <= 0 else { continue }
-                                guard simd_distance(p, ShellDent.closestOnTriangle(p, a, b, c).point) < nearLimit else { continue }
-                            }
-                            var locals = SIMD4<Int32>(repeating: -1)
-                            for idx in 0..<4 {
-                                let k = Int(local[Int(n[idx])])
-                                if k >= 0 && !held[k] { locals[idx] = Int32(k) }
-                            }
-                            for a in 0..<4 where locals[a] >= 0 {
-                                let k = Int(locals[a])
-                                for b in 0..<4 where locals[b] >= 0 && Int(locals[b]) < k {
-                                    let j = Int(locals[b])
-                                    guard !pattern.joins(k, j) else { continue }
-                                    found.insert(UInt64(k) << 32 | UInt64(j))
-                                }
-                            }
-                        }
-                        return found
-                    }
+                    topology.coupling(for: scratch.system.selfTerms)
                 }
                 whole = coupling != nil || scratch.system.selfTerms.isEmpty
             }
@@ -4024,7 +4049,10 @@ extension ShellDent {
         let h = 1e-7
         func moved(_ sign: Double) -> DentContext.State {
             var s = state
-            for k in s.dent.indices { s.dent[k] += sign * h * SIMD3(v[3 * k], v[3 * k + 1], v[3 * k + 2]) }
+            for k in s.dent.indices {
+                let delta = SIMD3<Double>(v[3 * k], v[3 * k + 1], v[3 * k + 2])
+                s.dent[k] += (sign * h) * delta
+            }
             for k in s.shifts.indices { s.shifts[k] += sign * h * v[context.nodeUnknowns + k] }
             return s
         }
@@ -4087,6 +4115,7 @@ final class SelfCandidates: @unchecked Sendable {
             var high: SIMD3<Double>
             var first: Int32
             var count: Int32
+            var lastPrimitive: Int32
         }
 
         let nodes: [Node]
@@ -4116,7 +4145,8 @@ final class SelfCandidates: @unchecked Sendable {
                 }
                 count = n
             }
-            var nodes = [Node](repeating: Node(low: .zero, high: .zero, first: 0, count: 0), count: Swift.max(1, n))
+            let empty = Node(low: .zero, high: .zero, first: 0, count: 0, lastPrimitive: -1)
+            var nodes = [Node](repeating: empty, count: n)
             var nodeCount = 1
             order.withUnsafeMutableBufferPointer { orderBuf in
                 centers.withUnsafeBufferPointer { centerBuf in
@@ -4130,6 +4160,7 @@ final class SelfCandidates: @unchecked Sendable {
                                 let p0 = Int(ord[start])
                                 var aLow = lo[p0], aHigh = hi[p0]
                                 var cLow = ctr[p0], cHigh = ctr[p0]
+                                var lastPrimitive = ord[start]
                                 for slot in (start + 1)..<end {
                                     let p = Int(ord[slot])
                                     aLow = simd_min(aLow, lo[p])
@@ -4137,9 +4168,11 @@ final class SelfCandidates: @unchecked Sendable {
                                     let c = ctr[p]
                                     cLow = simd_min(cLow, c)
                                     cHigh = simd_max(cHigh, c)
+                                    lastPrimitive = Swift.max(lastPrimitive, ord[slot])
                                 }
                                 if end - start <= 8 {
-                                    nodes[nodeIndex] = Node(low: aLow, high: aHigh, first: Int32(start), count: Int32(end - start))
+                                    nodes[nodeIndex] = Node(low: aLow, high: aHigh, first: Int32(start), count: Int32(end - start),
+                                                            lastPrimitive: lastPrimitive)
                                     return
                                 }
                                 let extent = cHigh - cLow
@@ -4165,9 +4198,10 @@ final class SelfCandidates: @unchecked Sendable {
                                 let left = nodeCount
                                 nodeCount += 2
                                 if nodeCount > nodes.count {
-                                    nodes.append(contentsOf: repeatElement(Node(low: .zero, high: .zero, first: 0, count: 0), count: Swift.max(16, nodes.count)))
+                                    nodes.append(contentsOf: repeatElement(empty, count: Swift.max(16, nodes.count)))
                                 }
-                                nodes[nodeIndex] = Node(low: aLow, high: aHigh, first: Int32(left), count: 0)
+                                nodes[nodeIndex] = Node(low: aLow, high: aHigh, first: Int32(left), count: 0,
+                                                        lastPrimitive: lastPrimitive)
                                 build(left, start, mid)
                                 build(left + 1, mid, end)
                             }
@@ -4188,7 +4222,8 @@ final class SelfCandidates: @unchecked Sendable {
             }
         }
 
-        func visit(low qLow: SIMD3<Double>, high qHigh: SIMD3<Double>,
+        /// `after` lets a symmetric edge query visit each unordered pair once, pruning earlier primitives as a group.
+        func visit(low qLow: SIMD3<Double>, high qHigh: SIMD3<Double>, after: Int32 = -1,
                    stack: UnsafeMutablePointer<Int32>, heap: inout [Int32], _ body: (Int32) -> Void) {
             guard !nodes.isEmpty else { return }
             nodes.withUnsafeBufferPointer { nodesBuf in
@@ -4213,13 +4248,14 @@ final class SelfCandidates: @unchecked Sendable {
                                     break
                                 }
                                 let node = np[idx]
-                                guard simd_reduce_max(node.low - qHigh) <= 0 && simd_reduce_max(qLow - node.high) <= 0 else { continue }
+                                guard node.lastPrimitive > after,
+                                      simd_reduce_max(node.low - qHigh) <= 0 && simd_reduce_max(qLow - node.high) <= 0 else { continue }
                                 if node.count > 0 {
                                     let first = Int(node.first), end = first + Int(node.count)
                                     for slot in first..<end {
                                         let p = op[slot]
                                         let pi = Int(p)
-                                        if simd_reduce_max(pl[pi] - qHigh) <= 0 && simd_reduce_max(qLow - ph[pi]) <= 0 {
+                                        if p > after && simd_reduce_max(pl[pi] - qHigh) <= 0 && simd_reduce_max(qLow - ph[pi]) <= 0 {
                                             body(p)
                                         }
                                     }
@@ -4374,8 +4410,6 @@ final class SelfCandidates: @unchecked Sendable {
         for i in y.indices where simd_distance_squared(y[i], stepFrom[i] + t * stepMoved[i]) > 1e-18 { return false }
         return true
     }
-
-    func cachedList() -> [Pair] { lock.withLock { list } }
 
     func pairs(for y: [SIMD3<Double>], limit: Double, build: (Double) -> [Pair]) -> [Pair] {
         lock.lock()

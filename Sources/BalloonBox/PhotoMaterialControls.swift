@@ -12,23 +12,26 @@ enum PhotoMaterialChoice: Hashable {
 
     init(_ material: PhotoObjectMaterial?) {
         switch material {
-        case nil: self = .none
+        case nil, .preset(.original): self = .none
         case .preset(let preset): self = .preset(preset)
         case .custom: self = .custom
         }
     }
 
-    static func available(for kind: SceneObject.Kind) -> [Self] {
-        switch kind {
+    static func available(for kind: SceneObject.Kind, isBalloon: Bool) -> [Self] {
+        let previous: [Self] = switch kind {
         case .imported(let model):
-            return [.none] + PhotoMembraneMaterial.allCases.filter { $0 != .roundNormalH || model.supportsRoundNormalH }
-                .map(Self.preset) + [.custom]
+            [.preset(.clear), .preset(.roundPink)] + (model.supportsRoundNormalH ? [.preset(.roundNormalH)] : [])
         case .roundOpen:
-            // Clear and pink apply to any walls. Normal H needs the face roles authored for one carrier mesh.
-            return [.none, .preset(.clear), .preset(.roundPink), .custom]
+            [.preset(.clear), .preset(.roundPink)]
         default:
-            return [.none, .custom]
+            []
         }
+        return [.none] + (isBalloon ? PhotoMembraneMaterial.crystalColors.map(Self.preset) : []) + previous + [.custom]
+    }
+
+    static func available(for kind: SceneObject.Kind) -> [Self] {
+        Self.available(for: kind, isBalloon: kind == .balloon || kind.roundOpenBalloon != nil)
     }
 
     func title(for kind: SceneObject.Kind) -> String {
@@ -59,8 +62,9 @@ enum PhotoMaterialChoice: Hashable {
         switch current {
         case .custom(let parameters): return parameters
         case .preset(.roundPink): return PhotoMaterialStart.roundPink.parameters(singleSurface: single)
-        case .preset: return PhotoMaterialStart.clear.parameters(singleSurface: single)
-        case nil:
+        case .preset(let preset) where preset.crystal != nil:
+            return preset.crystal!.customParameters
+        case nil, .preset(.original):
             switch kind {
             case .balloon: return PhotoMaterialStart.redLatex.parameters(singleSurface: true)
             case .sphere, .box: return PhotoMaterialStart.glass.parameters(singleSurface: true)
@@ -68,12 +72,13 @@ enum PhotoMaterialChoice: Hashable {
             case .roundOpen: return PhotoMaterialStart.redLatex.parameters(singleSurface: false)
             default: return PhotoMaterialStart.clear.parameters(singleSurface: false)
             }
+        case .preset: return PhotoMaterialStart.clear.parameters(singleSurface: single)
         }
     }
 
-    func material(for kind: SceneObject.Kind, current: PhotoObjectMaterial?) -> PhotoObjectMaterial? {
+    func material(for kind: SceneObject.Kind, current: PhotoObjectMaterial?, isBalloon: Bool = false) -> PhotoObjectMaterial? {
         switch self {
-        case .none: nil
+        case .none: isBalloon ? .preset(.original) : nil
         case .preset(let preset): .preset(preset)
         case .custom: .custom(Self.startingParameters(for: kind, current: current))
         }
@@ -86,18 +91,22 @@ struct PhotoMaterialMenuPicker: View {
     let photography: PhotoBackground
     let objectID: UUID
     let kind: SceneObject.Kind
+    let isBalloon: Bool
+    let usesCrystalDefault: Bool
     var title = "选中物体的摄影材质"
 
     var body: some View {
-        let choices = PhotoMaterialChoice.available(for: kind)
+        let choices = PhotoMaterialChoice.available(for: kind, isBalloon: isBalloon)
         Picker(title, selection: Binding(
             get: {
-                let choice = PhotoMaterialChoice(photography.photoMaterials[objectID])
+                let choice = PhotoMaterialChoice(photography.resolvedMaterial(for: objectID, usesCrystalDefault: usesCrystalDefault))
                 return choices.contains(choice) ? choice : .none
             },
             set: { choice in
                 guard choices.contains(choice) else { return }
-                let material = choice.material(for: kind, current: photography.photoMaterials[objectID])
+                let current = photography.resolvedMaterial(for: objectID, usesCrystalDefault: usesCrystalDefault)
+                guard choice != PhotoMaterialChoice(current) else { return }
+                let material = choice.material(for: kind, current: current, isBalloon: isBalloon)
                 scene.edit("修改摄影材质") { photography.setPhotoMaterial(material, for: objectID) }
             }
         )) {
@@ -105,7 +114,8 @@ struct PhotoMaterialMenuPicker: View {
                 Text(choice.title(for: kind)).tag(choice)
             }
         }
-        .help("仅影响写实静帧。自定义参数在检查器的「写实静帧材质」中编辑。")
+        .help(isBalloon ? "水晶乳胶可在场景和轻量预览中查看。透明膜、旧预设和自定义参数用于写实静帧。"
+                        : "用于写实静帧。自定义参数在检查器的「材质」中编辑。")
     }
 }
 
@@ -115,16 +125,24 @@ struct PhotoMaterialSection: View {
     let photography: PhotoBackground
     let objectID: UUID
     let kind: SceneObject.Kind
+    let isBalloon: Bool
+    let usesCrystalDefault: Bool
 
     var body: some View {
-        let current = photography.photoMaterials[objectID]
-        Section("写实静帧材质") {
-            PhotoMaterialMenuPicker(scene: scene, photography: photography, objectID: objectID, kind: kind, title: "材质")
+        let current = photography.resolvedMaterial(for: objectID, usesCrystalDefault: usesCrystalDefault)
+        Section("材质") {
+            PhotoMaterialMenuPicker(scene: scene, photography: photography, objectID: objectID, kind: kind, isBalloon: isBalloon,
+                                    usesCrystalDefault: usesCrystalDefault, title: "外观")
             if case .custom(let parameters) = current {
+                Text("自定义参数用于摄影的写实静帧。")
+                    .foregroundStyle(.secondary)
                 PhotoMaterialEditor(scene: scene, photography: photography, objectID: objectID, applied: parameters,
                                     singleSurface: PhotoMaterialChoice.singleSurface(kind))
                     .id(objectID)
-            } else {
+            } else if case .preset(let preset) = current, preset.crystal != nil {
+                Text("场景和轻量预览显示颜色与透明度。摄影的写实静帧会计算每层乳胶的透光和反射。")
+                    .foregroundStyle(.secondary)
+            } else if case .preset(let preset) = current, preset != .original {
                 Text(photography.isPhotorealistic ? "只影响写实静帧。轻量预览保留原外观。"
                      : "只影响写实静帧。在「摄影」开启「写实静帧」后可查看。")
                     .foregroundStyle(.secondary)

@@ -310,7 +310,7 @@ struct VRMAvatar: Sendable {
     /// look target and the photography eye come back into the original size first, so the pose itself is the same.
     fileprivate func photoObjects(edit: Edit, motionRotations: [Int: simd_quatf], position: SIMD3<Float>, orientation: simd_quatf,
                                   scale: Float, objectID: UUID, lookTarget: SIMD3<Float>?, springPose: SkinPose?,
-                                  photographyEye: SIMD3<Float>? = nil) throws -> [PhotoObject] {
+                                  photographyEye: SIMD3<Float>? = nil, textureTime: Double = 0) throws -> [PhotoObject] {
         let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) / scale }
         let parts: [Part]
         if let photographyEye {
@@ -333,8 +333,12 @@ struct VRMAvatar: Sendable {
             mesh.tangents = part.mesh.tangents
             mesh.texcoords = part.mesh.texcoords
             mesh.vertexColors = part.mesh.vertexColors
+            var material = part.material
+            if textureTime != 0, let animation = material?.toon?.uvAnimation {
+                material?.uvDisplacement = animation.displacement(at: textureTime)
+            }
             return PhotoObject(mesh: mesh, position: position, size: [1, 1, 1], orientation: orientation,
-                               color: part.color, objectID: objectID, material: part.material)
+                               color: part.color, objectID: objectID, material: material)
         }
     }
 
@@ -716,6 +720,8 @@ struct VRMPhotoSubject: Sendable {
     var rotationDegrees: SIMD3<Float> = .zero { didSet { springPose = nil } }
     var edit = VRMAvatar.Edit() { didSet { springPose = nil } }
     fileprivate var motionRotations: [Int: simd_quatf] = [:] { didSet { springPose = nil } }
+    // Changed together with motionRotations, which invalidates both geometry and material snapshots.
+    fileprivate var textureTime: Double = 0
     var lookTarget: SIMD3<Float>? { didSet { springPose = nil } }
     /// BX-46: the uniform scale of this person relative to its VRM as imported (BB-D41). Every person computation —
     /// the pose, springs and their colliders, look-at, anchors, the local force and limb chains — stays at the original
@@ -802,6 +808,11 @@ struct VRMPhotoSubject: Sendable {
         return part.position + part.orientation.act(point * part.size)
     }
 
+    fileprivate mutating func applyMotionFrame(_ motion: VRMPhotoStage.Motion?) {
+        textureTime = motion?.time ?? 0
+        motionRotations = motion?.localRotations() ?? [:]
+    }
+
     func prepareWorkspaceFrame() throws -> WorkspaceFrame {
         let parts = try photoObjects()
         return WorkspaceFrame(mesh: try VRMWorkspaceEntity.prepare(parts: parts), parts: parts)
@@ -831,7 +842,7 @@ struct VRMPhotoSubject: Sendable {
             }
             let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation,
                                                scale: scale, objectID: id, lookTarget: lookTarget, springPose: springPose,
-                                               photographyEye: photographyEye)
+                                               photographyEye: photographyEye, textureTime: textureTime)
             try Task.checkCancellation()
             // A fixed photograph keeps the same eye while its exposure, focus or depth is edited.
             geometry.photography.withLock { $0 = (photographyEye, posed) }
@@ -840,7 +851,7 @@ struct VRMPhotoSubject: Sendable {
         return try geometry.parts.withLock { parts in
             if let parts { return parts }
             let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation, scale: scale,
-                                               objectID: id, lookTarget: lookTarget, springPose: springPose)
+                                               objectID: id, lookTarget: lookTarget, springPose: springPose, textureTime: textureTime)
             parts = posed
             return posed
         }
@@ -1574,7 +1585,7 @@ final class VRMPhotoStage {
             do {
                 let loaded = try await readMotion(from: record.resource.resolve(), avatar: avatar,
                                                   sceneResource: record.resource, saved: record)
-                subject.motionRotations = loaded.localRotations()
+                subject.applyMotionFrame(loaded)
                 motion = loaded
             } catch is CancellationError {
                 throw CancellationError()
@@ -2046,10 +2057,9 @@ final class VRMPhotoStage {
             try await relinkMotion(from: url, for: id)
             return
         }
-        let rotations = clipMotion.localRotations()
         // A new clip opens paused at its first frame, as the scrub-only import did.
         if character.isPlayingMotion { character.isPlayingMotion = false }
-        applyEdit(to: character) { $0.motionRotations = rotations }
+        applyEdit(to: character) { $0.applyMotionFrame(clipMotion) }
         character.motion = clipMotion
         character.unavailableMotion = nil
     }
@@ -2081,7 +2091,7 @@ final class VRMPhotoStage {
                   let record = character.unavailableMotion, var current = character.subject else { continue }
             do {
                 let motion = try Self.motion(loaded, from: url, avatar: current.avatar, saved: record.record)
-                current.motionRotations = motion.localRotations()
+                current.applyMotionFrame(motion)
                 var next = try Self.prepareSubject(current, paused: isPaused, checkpoint: record.checkpoint,
                                                    locallyPaused: character.spring?.simulation.isLocallyPaused == true,
                                                    anchors: character.anchors, localForce: character.localForce)
@@ -2129,8 +2139,7 @@ final class VRMPhotoStage {
         guard current.time != bounded else { return }
         current.time = bounded
         if recordsRevision { current.timeEdit = UUID() }
-        let rotations = current.localRotations()
-        applyEdit(to: character, recordsRevision: recordsRevision) { $0.motionRotations = rotations }
+        applyEdit(to: character, recordsRevision: recordsRevision) { $0.applyMotionFrame(current) }
         character.motion = current
     }
 
@@ -2194,7 +2203,7 @@ final class VRMPhotoStage {
         guard let character = characters[id] else { return }
         character.motionLoadID = UUID()
         if character.isPlayingMotion { character.isPlayingMotion = false }
-        if character.motion != nil { applyEdit(to: character) { $0.motionRotations = [:] } }
+        if character.motion != nil { applyEdit(to: character) { $0.applyMotionFrame(nil) } }
         character.motion = nil
         character.unavailableMotion = nil
     }

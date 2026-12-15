@@ -154,6 +154,7 @@ struct InflationShell: Sendable {
     /// The stable equilibrium holding `freeAir`, continued from the equilibrium `start`: the first guess
     /// follows the branch's tangent to the new gas, which keeps it in the branch's basin up to a fold.
     func equilibrium(freeAir: Double, from start: Equilibrium, iterations: Int = 400) -> Equilibrium? {
+        guard !Task.isCancelled else { return nil }
         let startAir = start.volume * (1 + start.pressure / Self.atmosphere)
         var guess = start.positions
         if let system = assemble(start.positions) {
@@ -201,6 +202,7 @@ struct InflationShell: Sendable {
         }
         var current = residual(system)
         for _ in 0..<iterations {
+            guard !Task.isCancelled else { return nil }
             if converged(system, current, tolerance: 1e-9) { break }
             let p = gauge(system.volume)
             var matrix = system.hessian
@@ -209,6 +211,7 @@ struct InflationShell: Sendable {
             let diagonal = diagonalSlots.reduce(0) { $0 + abs(matrix[$1]) } / Double(max(diagonalSlots.count, 1))
             var accepted = false
             while damping < 1e9 {
+                guard !Task.isCancelled else { return nil }
                 var regularized = matrix
                 if damping > 0 { for slot in diagonalSlots { regularized[slot] += damping * diagonal } }
                 guard let step = solveRankOne(regularized, rhs: current.map { -$0 }, u: system.volumeGradient, alpha: alpha),
@@ -224,6 +227,7 @@ struct InflationShell: Sendable {
                 let first = Swift.min(1, reach / largest.squareRoot())
                 var factor = first
                 while factor >= first / 64 {
+                    guard !Task.isCancelled else { return nil }
                     let trial = applying(step, factor: factor, to: x)
                     if let trialSystem = assemble(trial) {
                         let change = trialSystem.energy - system.energy + Self.atmosphere *
@@ -260,6 +264,7 @@ struct InflationShell: Sendable {
         let startAir = start.volume * (1 + start.pressure / Self.atmosphere)
         guard var current = equilibrium(freeAir: startAir, from: start.positions, iterations: iterations) else { return nil }
         for _ in 0..<40 {
+            guard !Task.isCancelled else { return nil }
             if abs(current.volume - target) <= 1e-7 * target { return current }
             // A gauge pressure of an atmosphere is far past any latex: the membrane locks short of this volume.
             guard current.pressure < Self.atmosphere else { return nil }
@@ -269,6 +274,7 @@ struct InflationShell: Sendable {
             var change = next - air
             var found: Equilibrium?
             while found == nil && abs(change) > 1e-9 * air {
+                guard !Task.isCancelled else { return nil }
                 found = equilibrium(freeAir: air + change, from: current, iterations: iterations)
                 if found == nil { change /= 2 }
             }
@@ -349,6 +355,7 @@ struct InflationShell: Sendable {
     /// Elastic energy, the volume, and their first and second derivatives; nil for a flipped triangle. Past Gent's limit
     /// the stiffening carries on as `GentTail` (BX-54).
     private func assemble(_ x: [SIMD3<Double>]) -> System? {
+        guard !Task.isCancelled else { return nil }
         var system = System(energy: 0, gradient: [Double](repeating: 0, count: unknownCount),
                             hessian: [Double](repeating: 0, count: rowIndices.count), volume: capVolume,
                             volumeGradient: [Double](repeating: 0, count: unknownCount),
@@ -358,6 +365,7 @@ struct InflationShell: Sendable {
         var hessian = [Double](repeating: 0, count: 81)
         var volumeHessian = [Double](repeating: 0, count: 81)
         for (index, t) in triangles.enumerated() {
+            if index.isMultiple(of: 256), Task.isCancelled { return nil }
             let p = [x[Int(t.x)], x[Int(t.y)], x[Int(t.z)]]
             let w = weights[index]
             let f0 = w.first.x * p[0] + w.first.y * p[1] + w.first.z * p[2]
@@ -450,6 +458,7 @@ struct InflationShell: Sendable {
 
     /// The same for several right-hand sides with one factorization.
     private func solveRankOne(_ values: [Double], rhs: [[Double]], u: [Double], alpha: Double) -> [[Double]]? {
+        guard !Task.isCancelled else { return nil }
         var values = values
         var starts = columnStarts
         var rows = rowIndices
@@ -466,7 +475,7 @@ struct InflationShell: Sendable {
                     let factor = SparseFactor(SparseFactorizationLDLTUnpivoted,
                                               SparseMatrix_Double(structure: structure, data: values.baseAddress!))
                     defer { SparseCleanup(factor) }
-                    guard factor.status == SparseStatusOK else { return nil }
+                    guard !Task.isCancelled, factor.status == SparseStatusOK else { return nil }
                     let d = SparseCreateSubfactor(SparseSubfactorD, factor)
                     defer { SparseCleanup(d) }
                     var pivots = [Double](repeating: 1, count: n)
@@ -491,6 +500,7 @@ struct InflationShell: Sendable {
                     guard negative == 0 ? denominator > 0 : denominator < 0 else { return nil }
                     var results: [[Double]] = []
                     for b in rhs {
+                        guard !Task.isCancelled else { return nil }
                         let y = solve(b)
                         let scale = alpha * dot(u, y) / denominator
                         let result = zip(y, w).map { $0 - scale * $1 }

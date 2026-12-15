@@ -46,7 +46,7 @@ struct ImportedSurfaceAnchor {
 
     // Compact support in centered asset metres, shared by nearby inner and
     // outer vertices. This is the first Donut prototype's support, not a file option.
-    private static let radius = 0.012
+    static let defaultRadius = 0.012
     private let mesh: PhotoMesh
     private let restPoint: Point
     private let patch: [Vertex]
@@ -62,7 +62,7 @@ struct ImportedSurfaceAnchor {
               let frame = geometry.frame(for: bound) else { return nil }
         let origin = frame.localPointMetres
         if checkpoint.geometry.isRoundNormalAsset {
-            guard let paired = geometry.roundAnchorPatch(on: bound) else { return nil }
+            guard let paired = geometry.roundAnchorPatch(on: bound, radius: checkpoint.radiusMetres) else { return nil }
             self.mesh = mesh
             restPoint = origin
             patch = []
@@ -71,7 +71,7 @@ struct ImportedSurfaceAnchor {
             self.checkpoint = checkpoint
             return
         }
-        let radius = checkpoint.radiusMetres ?? Self.radius
+        let radius = checkpoint.radiusMetres ?? Self.defaultRadius
         func evaluate(_ id: Int) -> (weight: Double, gradient: Point) {
             let relative = (Point(mesh.positions[id]) - origin) / radius
             let remaining = max(0, 1 - simd_length_squared(relative))
@@ -187,7 +187,7 @@ struct ImportedSurfaceAnchor {
         for edit in baseEdits where !inPatch(edit.index) { edits.append(edit) }
         edits += patchEdits
         return ImportedMembraneSurface(anchor: base?.anchor ?? restPoint,
-            amplitude: amplitude, supportRadius: base?.supportRadius ?? Self.radius,
+            amplitude: amplitude, supportRadius: base?.supportRadius ?? checkpoint.radiusMetres ?? Self.defaultRadius,
             edits: edits, authoringLayers: base?.authoringLayers ?? [])
     }
 

@@ -895,9 +895,14 @@ struct ImportedSurfaceForce {
     }
 
     /// Use the same connected outer patch and authored inner mates as the Round force preview.
-    func roundAnchorPatch(on anchor: Anchor) -> RoundAnchorPatch? {
+    func roundAnchorPatch(on anchor: Anchor, radius: Double? = nil) -> RoundAnchorPatch? {
+        // The authored Round patch uses a 10 mm footprint; the checkpoint radius uses 12 mm for legacy anchors.
+        let footprint = radius.map {
+            Footprint(shape: .ellipse, projectedSquareMetres: Footprint.roundPreview.projectedSquareMetres * pow($0 / ImportedSurfaceAnchor.defaultRadius, 2),
+                      aspectRatio: 1, azimuthRadians: 0)
+        } ?? .roundPreview
         guard geometryIdentity.isRoundNormalAsset, supportsForceAnchor(anchor),
-              let patch = makePatch(PatchKey(anchor: anchor, footprint: .roundPreview), paired: true) else { return nil }
+              let patch = makePatch(PatchKey(anchor: anchor, footprint: footprint), paired: true) else { return nil }
         let modes = patch.vertices.mapValues { $0.weightedArea / $0.dualArea }
         let gain = (0..<3).reduce(0.0) {
             $0 + anchor.barycentric[$1] * (modes[anchor.corners[$1]] ?? 0)

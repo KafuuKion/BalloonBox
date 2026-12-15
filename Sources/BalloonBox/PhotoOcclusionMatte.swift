@@ -740,6 +740,7 @@ struct PhotoOcclusionMatte: Sendable {
     struct Unoccluded: Sendable {
         var color: SIMD4<Float>
         var contributions: [PhotoLayerContribution] = []
+        var depth: Float = .infinity
     }
 
     /// Moves each changed pixel from the compositor's occlusion to the soft matte. More occlusion scales the
@@ -751,6 +752,7 @@ struct PhotoOcclusionMatte: Sendable {
     /// foreground colour (BB-D30). The PSD's object layers and masks keep the matte; the background layer takes the
     /// foreground colour at those pixels (`PhotoLayerPixels.plates`), so the layers still recomposite.
     func apply(to color: inout LinearPhotoImage, plate: LinearPhotoImage, layers: inout PhotoLayerPixels?,
+               depth: inout [Float], photograph: PhotoOcclusionRefinement.Photograph,
                unoccluded: @Sendable (Int) -> Unoccluded) {
         let pixels = changedPixels
         guard !pixels.isEmpty else { return }
@@ -765,13 +767,19 @@ struct PhotoOcclusionMatte: Sendable {
             }
         }
         for (pixel, sample) in zip(pixels, samples) {
+            let target = self.occlusion(at: pixel)
+            if !depth.isEmpty, photograph.depthScale != nil, sample.depth.isFinite, sample.depth > 0 {
+                let photoZ = photograph.sample(x: pixel % frameWidth, y: pixel / frameWidth)?.camera ?? .infinity
+                // A depth map stores one surface. At the feathered edge use the larger coverage,
+                // retaining a known virtual sample if the plate has none and the object is still visible.
+                depth[pixel] = target >= 0.5 && (photoZ.isFinite || target == 1) ? photoZ : sample.depth
+            }
             let observed = color[pixel], background = plate[pixel], open = sample.color
             let axis = open - background
             let length = simd_dot(axis, axis)
             guard length > 1e-10 else { continue }
             // The compositor's occlusion, read back along the object-versus-plate axis.
             let occlusion = min(1, max(0, simd_dot(observed - open, background - open) / length))
-            let target = self.occlusion(at: pixel)
             let keep: Float
             var result: SIMD4<Float>
             if target >= occlusion {
@@ -863,8 +871,9 @@ extension ProjectedSurface {
         for fragment in layers {
             let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
             destination = source + destination * (1 - source.w)
+            if fragment.color.w > 0 { nearest = min(nearest, fragment.depth) }
         }
-        return .init(color: destination, contributions: contributions)
+        return .init(color: destination, contributions: contributions, depth: nearest)
     }
 }
 

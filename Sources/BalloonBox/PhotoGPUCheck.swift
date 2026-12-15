@@ -214,7 +214,7 @@ enum PhotoGPUCheck {
 
     /// BX-05 × BX-42/43: an open balloon's drawn outer and inner walls and its bead are one closed latex solid, traced
     /// as walls like an imported balloon's. Checks the menu and the walled custom start, the mesh's outward winding,
-    /// that the default stays opaque, that a preset survives undo, redo, save and reopen, and (CPU ray evidence) that
+    /// that the original appearance stays available, a preset survives undo, redo, save and reopen, and (CPU ray evidence) that
     /// light through both walls is less tinted at MAX than at Normal because the walls are thinner. Returns the Round P
     /// pink preset at Normal and at MAX in front of a wall and stripes, over a floor with membrane shadows, for the
     /// CPU and GPU comparison. With `layers`, each also carries its traced export-size silhouette.
@@ -250,8 +250,14 @@ enum PhotoGPUCheck {
 
         // The menu: the walled presets (not Normal H, whose face roles belong to one carrier), and a walled start.
         let kind = try OffscreenCheck.value(scene.workspaceObject(id)?.kind, "the open balloon's kind")
-        try OffscreenCheck.require(PhotoMaterialChoice.available(for: kind) == [.none, .preset(.clear), .preset(.roundPink), .custom] &&
-                                   !PhotoMaterialChoice.singleSurface(kind), "an open balloon offers the walled presets")
+        let choices = PhotoMaterialChoice.available(for: kind, isBalloon: true)
+        try OffscreenCheck.require(choices == [.none, .preset(.crystalPink), .preset(.crystalYellow), .preset(.crystalBlue),
+                                               .preset(.clear), .preset(.roundPink), .custom] &&
+                                   !PhotoMaterialChoice.singleSurface(kind), "an open balloon offers crystal and legacy walled presets")
+        try OffscreenCheck.require(scene.workspaceObject(id)?.usesCrystalBalloonDefault == true &&
+                                   photography.resolvedMaterial(for: id, usesCrystalDefault: true) == .preset(.crystalPink) &&
+                                   PhotoMaterialChoice.none.material(for: kind, current: .preset(.crystalPink), isBalloon: true) == .preset(.original),
+                                   "new balloons start pink and choosing the original appearance records a separate choice")
         let start = PhotoMaterialChoice.startingParameters(for: kind, current: nil)
         try OffscreenCheck.require(start == PhotoMaterialStart.redLatex.parameters(singleSurface: false) &&
                                    PhotoMaterialChoice.startingParameters(for: kind, current: .preset(.roundPink)).filmThicknessMM == nil,
@@ -289,7 +295,9 @@ enum PhotoGPUCheck {
         photography.setPhotoMaterial(pink, for: id)
         let after = try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
         try before.restore(scene: scene, photography: photography, panels: panels)
-        try OffscreenCheck.require(photography.photoMaterials[id] == nil, "undo takes the open balloon's preset off")
+        try OffscreenCheck.require(photography.photoMaterials[id] == nil &&
+                                   photography.resolvedMaterial(for: id, usesCrystalDefault: scene.workspaceObject(id)?.usesCrystalBalloonDefault == true) == .preset(.crystalPink),
+                                   "undo restores the implicit crystal choice")
         try after.restore(scene: scene, photography: photography, panels: panels)
         try OffscreenCheck.require(photography.photoMaterials[id] == pink, "redo puts it back")
         let file = output.appendingPathComponent("open-\(family)-material.bbproj")
@@ -339,8 +347,8 @@ enum PhotoGPUCheck {
                             pixelRGB: [sum.x, sum.y, sum.z])
         }
 
-        // The default stays the opaque preview colour: camera rays stop on the balloon's outer wall.
-        let (preview, _) = try await evidence(nil, at: .normal, name: "preview")
+        // Explicitly returning to the original appearance stops camera rays on the opaque outer wall.
+        let (preview, _) = try await evidence(.preset(.original), at: .normal, name: "preview")
         let opaque = preview.rays.values.filter { $0.terminalObject == id }
         report.previewOpaqueRays = opaque.count
         try OffscreenCheck.require(opaque.count > 500 && opaque.allSatisfy(\.interfaces.isEmpty), "the preview appearance stays opaque")

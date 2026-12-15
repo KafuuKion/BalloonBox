@@ -13,6 +13,10 @@ extension PhotoObject {
               let normals = mesh.normals, normals.count == mesh.positions.count, mesh.indices.count >= 3,
               size.x != 0, size.y != 0, size.z != 0 else { return nil }
         let widthUV = outline.widthTexture.flatMap { mesh.texcoords[$0.texCoord] }
+        let animation = material.uvDisplacement == .zero ? nil : material.toon?.uvAnimation
+        // Original 0.x samples the width map in its vertex pass before the fragment UV animation.
+        let animatedWidth = animation?.legacy == false ? animation : nil
+        let maskUV = animatedWidth?.mask.flatMap { mesh.texcoords[$0.texCoord] }
         let channel = min(3, max(0, outline.widthChannel))
         let eye = SIMD3<Float>(frame.eye)
         let right = SIMD3<Float>(frame.right), up = SIMD3<Float>(frame.up), forward = SIMD3<Float>(frame.forward)
@@ -27,9 +31,13 @@ extension PhotoObject {
             let length = simd_length(worldNormal)
             guard length.isFinite, length > 0 else { continue }
             var width: Float = 1
-            if let texture = outline.widthTexture {
+            if let texture = outline.widthTexture, let uv = widthUV?[index] {
                 // The vertex stage samples the texture's base level at the vertex.
-                width = widthUV.map { texture.sampleData($0[index])[channel] } ?? 1
+                let moved = animatedWidth.map {
+                    $0.coordinates(uv, transform: texture.transform, displacement: material.uvDisplacement,
+                                   weight: $0.weight(at: maskUV?[index]))
+                } ?? (uv, false)
+                width = texture.sampleData(moved.0, transformed: moved.1)[channel]
             }
             guard width > 0 else { continue }
             let normal = worldNormal / length

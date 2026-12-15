@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Synchronization
 import simd
@@ -64,76 +63,44 @@ struct ShellOpenSource: Sendable {
         }
     }
 
-    /// Whether an archive or folder path is the endpoint's file. Donut files are matched by name,
-    /// so the `models` folder itself can be chosen; Treble needs its state folder.
-    private static func matches(_ path: String, _ family: Family, _ endpoint: Endpoint) -> Bool {
-        let key = family == .donut ? String(relativePath(family, endpoint).dropFirst("models/".count))
-                                   : relativePath(family, endpoint)
-        return path == key || path.hasSuffix("/" + key)
-    }
-
     /// Reads a supplement zip, or a folder holding the same relative paths at any depth.
     static func load(from url: URL) throws -> ShellOpenSource {
-        let paths: [String]
-        let read: (String) throws -> Data
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            let root = url.standardizedFileURL
-            let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
-            let base = root.path.hasSuffix("/") ? root.path : root.path + "/"
-            paths = (enumerator?.compactMap { ($0 as? URL)?.standardizedFileURL.path } ?? [])
-                .filter { $0.hasSuffix(".npz") && $0.hasPrefix(base) }
-                .map { String($0.dropFirst(base.count)) }
-                .sorted()
-            read = { try Data(contentsOf: root.appending(path: $0), options: .mappedIfSafe) }
-        } else {
-            let archive = try ZipArchiveReader(contentsOf: url)
-            paths = archive.entries.map(\.name)
-            read = { name in try archive.contents(of: archive.entries.first { $0.name == name }!) }
-        }
+        try decode(OpenBalloonPackage.load(from: url))
+    }
 
-        let counts = Family.allCases.map { family in
-            Endpoint.allCases.filter { endpoint in paths.contains { matches($0, family, endpoint) } }.count
-        }
-        guard let best = counts.indices.max(by: { counts[$0] < counts[$1] }), counts[best] > 0 else {
+    static func decode(_ package: OpenBalloonPackage, cancellation: OpenBalloonFitCancellation? = nil) throws -> ShellOpenSource {
+        let family: Family
+        switch package.family {
+        case .donut: family = .donut
+        case .treble: family = .treble
+        case .round:
             throw LoadError.missing("Donut 或 Treble 的 D/P/N/MAX 网格")
         }
-        let family = Family.allCases[best]
-
-        var files: [Data] = []
-        var hasher = SHA256()
-        for endpoint in Endpoint.allCases {
-            guard let path = paths.first(where: { matches($0, family, endpoint) }) else {
-                throw LoadError.missing(relativePath(family, endpoint))
-            }
-            let data = try read(path)
-            hasher.update(data: data)
-            files.append(data)
-        }
-
+        try Task.checkCancellation()
         // Each state decodes independently; P and N dominate, so four workers roughly halve the wait.
-        let npzFiles = files
-        let results = Mutex<[Result<Shape, any Error>?]>(Array(repeating: nil, count: files.count))
-        DispatchQueue.concurrentPerform(iterations: npzFiles.count) { k in
+        let npzFiles = Endpoint.allCases.map { package.files[$0]! }
+        let results = Mutex<[Result<Shape, any Error>?]>(Array(repeating: nil, count: npzFiles.count))
+        DiagnosticParallel.perform(iterations: npzFiles.count) { k in
             let endpoint = Endpoint.allCases[k]
             let result = Result {
-                try shape(npz: npzFiles[k], name: relativePath(family, endpoint))
+                try shape(npz: npzFiles[k], name: relativePath(family, endpoint), cancellation: cancellation)
             }
             results.withLock { $0[k] = result }
         }
+        try Task.checkCancellation()
         var shapes: [Endpoint: Shape] = [:]
         for (k, result) in results.withLock({ $0 }).enumerated() {
             shapes[Endpoint.allCases[k]] = try result!.get()
         }
-        return ShellOpenSource(family: family, shapes: shapes,
-                               fingerprint: hasher.finalize().map { String(format: "%02x", $0) }.joined())
+        return ShellOpenSource(family: family, shapes: shapes, fingerprint: package.fingerprint)
     }
 
-    private static func shape(npz: Data, name: String) throws -> Shape {
+    private static func shape(npz: Data, name: String, cancellation: OpenBalloonFitCancellation?) throws -> Shape {
         let archive = try ZipArchiveReader(data: npz)
         func array(_ key: String) throws -> NumPyArray {
+            if cancellation?.isCancelled == true { throw CancellationError() }
             guard let entry = archive.entry(named: key + ".npy") else { throw LoadError.missing("\(name) 的 \(key)") }
-            return try NumPyArray(npy: archive.contents(of: entry), name: key)
+            return try NumPyArray(npy: archive.contents(of: entry), name: key, cancellation: cancellation)
         }
 
         let vertices: [SIMD3<Double>]
@@ -144,6 +111,7 @@ struct ShellOpenSource: Sendable {
             }
             let count = vertexArray.shape[0]
             guard count > 0, count <= Int(Int32.max) else { throw LoadError.unexpected("\(name) 的顶点数 \(count)") }
+            guard flat.allSatisfy(\.isFinite) else { throw LoadError.unexpected("\(name) 的坐标不是有限数") }
             // The mouth: the centre of the bead's lowest ring, the vertices within 0.3 mm of the lowest point.
             let bottom = stride(from: 2, to: flat.count, by: 3).reduce(Double.infinity) { min($0, flat[$1]) }
             var ring = SIMD2<Double>.zero, ringCount = 0.0

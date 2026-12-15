@@ -1,10 +1,10 @@
 import Foundation
 
-/// Depth of the first visible surface along camera Z. Infinity marks pixels without depth.
+/// Depth of the visible surface along camera Z. Infinity marks pixels without depth.
 struct PhotoFrameDepth: Sendable {
     let width: Int
     let height: Int
-    let metres: [Float]
+    var metres: [Float]
     // One reference point aligns scene units, while the original sensor accuracy remains relative.
     var isRelative = false
     var relativeDepthIsInSceneMetres = false

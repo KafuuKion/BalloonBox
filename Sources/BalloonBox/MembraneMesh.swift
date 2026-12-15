@@ -168,12 +168,16 @@ enum SurfaceCoarsener {
     }
 
     static func coarsen(vertices: [SIMD3<Double>], triangles: [SIMD3<Int32>], edge target: Double,
-                        onto surface: TriangleTree, smoothing passes: Int = 4) -> Result {
+                        onto surface: TriangleTree, smoothing passes: Int = 4) throws -> Result {
+        try Task.checkCancellation()
         var position = vertices
         var faces = triangles
         var faceAlive = [Bool](repeating: true, count: faces.count)
         var incident = [[Int32]](repeating: [], count: position.count)
-        for (index, f) in faces.enumerated() { for k in 0..<3 { incident[Int(f[k])].append(Int32(index)) } }
+        for (index, f) in faces.enumerated() {
+            if index.isMultiple(of: 4096) { try Task.checkCancellation() }
+            for k in 0..<3 { incident[Int(f[k])].append(Int32(index)) }
+        }
         var alive = incident.map { !$0.isEmpty }
 
         func neighbours(_ v: Int) -> [Int32] {
@@ -249,10 +253,12 @@ enum SurfaceCoarsener {
         }
 
         /// One sweep over every vertex, collapsing its edges shorter than 4/5 of `length`.
-        func sweep(_ length: Double) -> Int {
+        func sweep(_ length: Double) throws -> Int {
             let shortest = 0.8 * length, longest = 4.0 / 3.0 * length
             var collapsed = 0
-            for v in position.indices where alive[v] {
+            for v in position.indices {
+                if v.isMultiple(of: 4096) { try Task.checkCancellation() }
+                guard alive[v] else { continue }
                 for n in neighbours(v) where alive[v] && alive[Int(n)] &&
                     simd_distance_squared(position[v], position[Int(n)]) < shortest * shortest {
                     if collapse(v, Int(n), longest: longest) { collapsed += 1 }
@@ -264,12 +270,13 @@ enum SurfaceCoarsener {
         var lengths: [Double] = []
         for f in faces.prefix(2000) { lengths.append(simd_distance(position[Int(f.x)], position[Int(f.y)])) }
         lengths.sort()
-        var level = 2 * (lengths.isEmpty ? target : lengths[lengths.count / 2])
+        let medianLength = lengths.isEmpty ? target : lengths[lengths.count / 2]
+        var level = medianLength > 0 ? 2 * medianLength : target
         while level < target {
-            _ = sweep(level)
+            _ = try sweep(level)
             level *= 1.6
         }
-        for _ in 0..<4 where sweep(target) > 0 {}
+        for _ in 0..<4 { _ = try sweep(target) }
 
         // Compact.
         var index = [Int32](repeating: -1, count: position.count)
@@ -284,6 +291,7 @@ enum SurfaceCoarsener {
         for (i, f) in faces.enumerated() where faceAlive[i] { compactFaces.append([index[Int(f.x)], index[Int(f.y)], index[Int(f.z)]]) }
         var result = Result(vertices: compactPositions, triangles: compactFaces, boundary: compactBoundary)
         for _ in 0..<passes {
+            try Task.checkCancellation()
             flipTowardEvenValence(&result)
             smoothTangentially(&result, onto: surface)
         }

@@ -67,6 +67,7 @@ struct InflationMembrane: Sendable {
     /// No node moves more than 2 % of the shape's size plus a millimetre in one iteration, so near a
     /// snap the shape slides downhill to the nearest minimum instead of leaping to another branch.
     func equilibrium(freeAir: Double, from start: State, iterations: Int = 200) -> Equilibrium? {
+        guard !Task.isCancelled else { return nil }
         var state = start
         var system = assemble(state)
         guard system.isValid, var elastic = elasticEnergy(state) else { return nil }
@@ -82,6 +83,7 @@ struct InflationMembrane: Sendable {
         }
         var current = gradient(of: system)
         for _ in 0..<iterations {
+            guard !Task.isCancelled else { return nil }
             if converged(system, current, tolerance: 1e-10) { break }
             let p = gauge(system.volume)
             var matrix = system.hessian
@@ -90,6 +92,7 @@ struct InflationMembrane: Sendable {
             let diagonal = (0..<matrix.size).reduce(0) { $0 + abs(matrix.value($1, $1)) } / Double(matrix.size)
             var accepted = false
             while damping < 1e9 {
+                guard !Task.isCancelled else { return nil }
                 var regularized = matrix
                 if damping > 0 { for i in 0..<regularized.size { regularized.add(i, i, damping * diagonal) } }
                 guard let step = regularized.solveRankOne(rhs: current.map { -$0 }, u: system.volumeGradient, alpha: alpha),
@@ -141,6 +144,7 @@ struct InflationMembrane: Sendable {
     /// The stable equilibrium holding `freeAir`, continued from the equilibrium `start`: the first guess
     /// follows the branch's tangent to the new gas, which keeps it in the branch's basin up to a fold.
     func equilibrium(freeAir: Double, from start: Equilibrium, iterations: Int = 200) -> Equilibrium? {
+        guard !Task.isCancelled else { return nil }
         let startAir = start.volume * (1 + start.pressure / Self.atmosphere)
         var guess = start.state
         let system = assemble(start.state)

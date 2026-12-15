@@ -23,6 +23,12 @@ enum SceneDocumentPanels {
         let compressed: Bool
     }
 
+    struct ProjectLocation: Codable, Equatable, Sendable {
+        let url: URL
+        let bookmark: Data?
+        let diskVersion: ProjectAttachmentArchive.DestinationIdentity?
+    }
+
     /// One open document across edits. Save As updates its target without changing its history identity.
     @MainActor @Observable
     final class ProjectSession {
@@ -62,16 +68,42 @@ enum SceneDocumentPanels {
                          embedPhoto: document.photography == nil ? embedPhoto : selection.embedPhoto,
                          compressed: selection.compressed)
         }
+
+        func rememberRecovery(_ file: ProjectFile?, savedDocument: SceneDocument?, embedPhoto: Bool, compressed: Bool) {
+            self.file = file
+            self.savedDocument = savedDocument
+            self.embedPhoto = embedPhoto
+            self.compressed = compressed
+        }
     }
 
     /// The project file a workspace window opened or last saved, with the file identity it had then.
     struct ProjectFile {
         let url: URL
+        let recoveryLocation: ProjectLocation
         private let identity: (any NSCopying & NSSecureCoding & NSObjectProtocol)?
 
         init(_ url: URL) {
             self.url = url
             identity = Self.identity(of: url)
+            recoveryLocation = ProjectLocation(url: url, bookmark: try? url.bookmarkData(options: .minimalBookmark),
+                                               diskVersion: Self.diskVersion(of: url))
+        }
+
+        init(recovering location: ProjectLocation, allowSavingInPlace: Bool = true) {
+            let relocated = location.bookmark.flatMap { bookmark -> URL? in
+                var stale = false
+                return try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                                relativeTo: nil, bookmarkDataIsStale: &stale)
+            }
+            if let relocated, let expected = location.diskVersion, Self.diskVersion(of: relocated) == expected {
+                url = relocated
+            } else {
+                url = location.url
+            }
+            recoveryLocation = ProjectLocation(url: url, bookmark: location.bookmark, diskVersion: location.diskVersion)
+            identity = allowSavingInPlace && location.diskVersion != nil && location.diskVersion == Self.diskVersion(of: url)
+                ? Self.identity(of: url) : nil
         }
 
         func identifies(_ candidate: URL) -> Bool {
@@ -87,10 +119,15 @@ enum SceneDocumentPanels {
 
         private var hasCurrentIdentity: Bool { refersToOpenFile(url) }
 
+        var matchesRecoveredVersion: Bool {
+            guard let expected = recoveryLocation.diskVersion else { return false }
+            return hasCurrentIdentity && Self.diskVersion(of: url) == expected
+        }
+
         /// A Finder move or rename, deletion, another file at the same path, or a read-only file
         /// or folder all send the save back to the panel.
         var acceptsInPlaceSave: Bool {
-            guard hasCurrentIdentity else { return false }
+            guard matchesRecoveredVersion else { return false }
             return FileManager.default.isWritableFile(atPath: url.path) &&
                 FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
         }
@@ -106,6 +143,14 @@ enum SceneDocumentPanels {
             guard let values = try? fresh.resourceValues(forKeys: [.fileResourceIdentifierKey, .isRegularFileKey]),
                   values.isRegularFile == true else { return nil }
             return values.fileResourceIdentifier
+        }
+
+        private static func diskVersion(of url: URL) -> ProjectAttachmentArchive.DestinationIdentity? {
+            guard url.isFileURL else { return nil }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let version = try? ProjectAttachmentArchive.DestinationIdentity(at: url), version != .absent else { return nil }
+            return version
         }
     }
 
@@ -402,10 +447,17 @@ enum SceneDocumentPanels {
     }
 }
 
-/// Save actions of the focused workspace window; nil while it is busy or a picker is open.
+/// File actions of the focused workspace window; nil while it is busy or a picker is open.
 struct WorkspaceProjectSaveActions {
+    let new: @MainActor () -> Void
+    let open: @MainActor () -> Void
     let save: @MainActor () -> Void
     let saveAs: @MainActor () -> Void
+    let importOpenBalloon: @MainActor () -> Void
+    let importPhoto: @MainActor () -> Void
+    let importModel: @MainActor () -> Void
+    let addBalloon: @MainActor () -> Void
+    let togglePhotography: @MainActor () -> Void
 }
 
 private struct WorkspaceProjectSaveKey: FocusedValueKey {
@@ -422,13 +474,48 @@ extension FocusedValues {
 struct WorkspaceProjectFileCommands: Commands {
     @FocusedValue(\.workspaceProjectSave) private var actions
 
+    private func shortcut(_ key: String, modifiers: NSEvent.ModifierFlags,
+                          swiftModifiers: EventModifiers) -> KeyboardShortcut? {
+        guard !WorkspaceKeyboardNavigation.shared.hasAssignedShortcut(.init(key, modifiers: modifiers)),
+              let character = key.first else { return nil }
+        return KeyboardShortcut(KeyEquivalent(character), modifiers: swiftModifiers)
+    }
+
     var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("新建项目") { actions?.new() }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(actions == nil)
+        }
+        CommandGroup(after: .newItem) {
+            Button("打开项目…") { actions?.open() }
+                .keyboardShortcut(shortcut("o", modifiers: .command, swiftModifiers: .command))
+                .disabled(actions == nil)
+            Divider()
+            Button("导入充放气气球（Round v11、Donut、Treble）…") { actions?.importOpenBalloon() }
+                .keyboardShortcut(shortcut("o", modifiers: [.command, .shift], swiftModifiers: [.command, .shift]))
+                .disabled(actions == nil)
+            Button("导入照片背景…") { actions?.importPhoto() }
+                .keyboardShortcut(shortcut("o", modifiers: [.command, .option], swiftModifiers: [.command, .option]))
+                .disabled(actions == nil)
+            Button("导入3D物体…") { actions?.importModel() }
+                .keyboardShortcut(shortcut("m", modifiers: [.command, .shift], swiftModifiers: [.command, .shift]))
+                .disabled(actions == nil)
+            Button("添加气球") { actions?.addBalloon() }
+                .keyboardShortcut(shortcut("b", modifiers: [.command, .shift], swiftModifiers: [.command, .shift]))
+                .disabled(actions == nil)
+        }
         CommandGroup(replacing: .saveItem) {
             Button("保存项目") { actions?.save() }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(actions == nil)
             Button("另存项目…") { actions?.saveAs() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+        }
+        CommandMenu("摄影") {
+            Button("显示或隐藏摄影预览") { actions?.togglePhotography() }
+                .keyboardShortcut(shortcut("p", modifiers: [.command, .option], swiftModifiers: [.command, .option]))
                 .disabled(actions == nil)
         }
     }

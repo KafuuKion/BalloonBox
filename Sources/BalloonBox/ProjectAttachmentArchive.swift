@@ -29,14 +29,17 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         }
     }
 
-    enum DestinationIdentity: Equatable, Sendable {
+    enum DestinationIdentity: Codable, Equatable, Sendable {
         case absent
-        case existing(device: dev_t, inode: ino_t)
+        case existing(device: dev_t, inode: ino_t, size: off_t, modificationTime: Int, modificationNanoseconds: Int,
+                      changeTime: Int, changeNanoseconds: Int)
 
         init(at url: URL) throws {
             var info = stat()
             if lstat(url.path, &info) == 0 {
-                self = .existing(device: info.st_dev, inode: info.st_ino)
+                self = .existing(device: info.st_dev, inode: info.st_ino, size: info.st_size,
+                                 modificationTime: info.st_mtimespec.tv_sec, modificationNanoseconds: info.st_mtimespec.tv_nsec,
+                                 changeTime: info.st_ctimespec.tv_sec, changeNanoseconds: info.st_ctimespec.tv_nsec)
             } else {
                 let code = errno
                 guard code == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }

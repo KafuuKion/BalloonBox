@@ -26,6 +26,9 @@ struct BalloonBoxApp: App {
             WorkspaceUndoCommands()
             WorkspaceFocusCommands()
             WorkspaceProjectFileCommands()
+            CommandGroup(after: .windowList) {
+                Button("显示工作区") { documentOpenEvents.workspace?.showWorkspace() }
+            }
         }
 
         Settings {

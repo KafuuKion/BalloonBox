@@ -176,10 +176,15 @@ enum ShellOpenInflationCheck {
     /// it faces away, so a covered hole, a crease or a seam in the normals shows.
     private static func drawCloseUps(model: ShellOpenInflation, source: ShellOpenSource, output: URL) throws -> [String] {
         let air = model.endpointAir
-        let shots: [(String, Double, RoundOpenSource.Endpoint?)] = [
+        let puffedToNormal = 0.5 * (air[.puffed]! + air[.normal]!)
+        var shots: [(String, Double, RoundOpenSource.Endpoint?)] = [
             ("D", air[.deflated]!, .deflated), ("P", air[.puffed]!, .puffed),
-            ("P–N", 0.5 * (air[.puffed]! + air[.normal]!), nil), ("Normal", air[.normal]!, .normal)]
-            + [0.25, 0.5, 0.75].map { ("N–MAX", air[.normal]! + $0 * (air[.max]! - air[.normal]!), nil) } + [("MAX", air[.max]!, .max)]
+            ("P–N", puffedToNormal, nil), ("Normal", air[.normal]!, .normal)]
+        for fraction in [0.25, 0.5, 0.75] {
+            let intermediateAir = air[.normal]! + fraction * (air[.max]! - air[.normal]!)
+            shots.append(("N–MAX", intermediateAir, nil))
+        }
+        shots.append(("MAX", air[.max]!, .max))
         let tile = 400
         guard let context = CGContext(data: nil, width: tile * shots.count, height: 2 * tile, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,

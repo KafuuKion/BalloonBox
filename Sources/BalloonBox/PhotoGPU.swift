@@ -195,8 +195,10 @@ extension PhotoGPU {
         guard let gpu = shared else { return nil }
         for object in objects {
             guard let material = object.material else { continue }
+            let uvMask = material.uvDisplacement == .zero ? nil : material.toon?.uvAnimation?.mask
             for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture,
-                            material.toon?.rim?.texture, material.normalMap?.texture, material.toon?.shiftTexture].compactMap({ $0 })
+                            material.toon?.rim?.texture, material.normalMap?.texture, material.toon?.shadingMap?.texture,
+                            uvMask].compactMap({ $0 })
             where !(0..<4).contains(texture.texCoord) {
                 log("CPU: texture coordinate set \(texture.texCoord) is beyond the GPU's four sets")
                 return nil
@@ -254,18 +256,20 @@ struct GPUMaterialRecord {
     var matcapFactor: SIMD4<Float> = .one
     var rimTextures = SIMD4<Int32>(repeating: -1)
     /// Normal map (`PhotoMaterial.mappedNormal`): data texture slot and coordinate set; its scale.
+    /// Normal data slot, coordinate set, UV animation mode (0 static, 1 modern, 2 legacy), mask coordinate set.
     var normalTextures = SIMD4<Int32>(-1, 0, 0, 0)
     var normalMap: SIMD4<Float> = .zero
-    /// MToon shading shift texture (`PhotoMaterial.Toon.shiftTexture`): data texture slot and coordinate set; its scale.
-    var shiftTextures = SIMD4<Int32>(-1, 0, 0, 0)
-    var shiftScale: SIMD4<Float> = .zero
+    /// MToon shading map slot, coordinate set, legacy grade (1) or shift (0), UV animation mask slot.
+    var shadingTexture = SIMD4<Int32>(-1, 0, 0, -1)
+    /// Shading map strength, UV displacement X, Y, rotation.
+    var shadingStrengthAndUV: SIMD4<Float> = .zero
 
     /// The shader's `MaterialRecord` is sixteen 16-byte fields in this order; a record that has drifted from it would be
     /// read at the wrong offsets, so the frame goes to the CPU instead.
     static func checkLayout() throws {
         guard MemoryLayout<Self>.stride == 256,
               MemoryLayout<Self>.offset(of: \.params) == 64,
-              MemoryLayout<Self>.offset(of: \.shiftScale) == 240 else {
+              MemoryLayout<Self>.offset(of: \.shadingStrengthAndUV) == 240 else {
             throw PhotoGPUError("材质记录布局与着色器不一致")
         }
     }
@@ -307,9 +311,20 @@ struct GPUMaterialRecord {
             record.normalTextures = SIMD4(try slot(map.texture, true), Int32(map.texture.texCoord), 0, 0)
             record.normalMap = SIMD4(map.scale, 0, 0, 0)
         }
-        if let map = material.toon?.shiftTexture {
-            record.shiftTextures = SIMD4(try slot(map, true), Int32(map.texCoord), 0, 0)
-            record.shiftScale = SIMD4(material.toon?.shiftScale ?? 1, 0, 0, 0)
+        if let map = material.toon?.shadingMap {
+            record.shadingTexture = SIMD4(try slot(map.texture, true), Int32(map.texture.texCoord),
+                                          map.mode == .legacyGrade ? 1 : 0, -1)
+            record.shadingStrengthAndUV.x = map.strength
+        }
+        if material.uvDisplacement != .zero, let animation = material.toon?.uvAnimation {
+            record.normalTextures.z = animation.legacy ? 2 : 1
+            if let mask = animation.mask {
+                record.normalTextures.w = Int32(mask.texCoord)
+                record.shadingTexture.w = try slot(mask, true)
+            }
+            record.shadingStrengthAndUV.y = material.uvDisplacement.x
+            record.shadingStrengthAndUV.z = material.uvDisplacement.y
+            record.shadingStrengthAndUV.w = material.uvDisplacement.z
         }
         record.modes.x = flags
         record.modes.y = switch material.alphaMode {
@@ -340,6 +355,7 @@ private struct GPUOpticsRecord {
     var absorption: SIMD4<Float>
     var params: SIMD4<Float>
     var extra: SIMD4<Float>
+    var rolledLip: SIMD4<Float>
 }
 
 struct GPUEmitterRecord {
@@ -639,29 +655,33 @@ extension PhotoGPU {
             let ordinal = ordinals[object.objectID, default: 0]
             ordinals[object.objectID] = ordinal + 1
             let key = PhotoGPUSceneCache.Key(id: object.objectID, ordinal: ordinal)
-            let requested = object.objectID.flatMap { membranes[$0] }
-            // Old or mismatched carriers keep their neutral material, as in `PhotoRayScene`.
-            let hRoles = requested == .preset(.roundNormalH) ? object.roundNormalHRoles : nil
-            let resolved = (requested == .preset(.roundNormalH) && hRoles == nil ? nil : requested).map(PhotoMembraneOptics.init)
+            let requested = object.opticalMaterial(in: membranes)
+            let resolved = requested.map(PhotoMembraneOptics.init)
+            let crystal = resolved?.crystal
+            let hRoles = requested == .preset(.roundNormalH) || crystal != nil ? object.roundNormalHRoles : nil
             let usesNormals = resolved != nil || object.material != nil
-            let opaqueRoll = resolved != nil && !object.opaqueFaceRanges.isEmpty
+            let opaqueRoll = resolved != nil && crystal == nil && !object.opaqueFaceRanges.isEmpty
             let faces = object.mesh.indices.count / 3
+            // Playback changes sampling, not the vertex buffers or acceleration structure.
+            var geometryObject = object
+            if (object.material?.uvDisplacement ?? .zero) != .zero { geometryObject.material?.uvDisplacement = .zero }
 
             let geometry: PhotoGPUGeometry
-            if let saved = previous[key], saved.object == object, saved.requested == requested {
+            if let saved = previous[key], saved.object == geometryObject, saved.requested == requested {
                 geometry = saved
             } else if let saved = previous[key], saved.requested == requested, saved.refits < Self.refitLimit,
                       saved.object.mesh.positions.count == object.mesh.positions.count,
                       saved.object.mesh.indices == object.mesh.indices,
+                      saved.object.mesh.latexFaces == object.mesh.latexFaces,
                       saved.object.mesh.reversesWinding == object.mesh.reversesWinding,
                       (saved.object.mesh.normals == nil) == (object.mesh.normals == nil),
                       saved.object.mesh.texcoords == object.mesh.texcoords,
                       saved.object.mesh.vertexColors == object.mesh.vertexColors,
-                      saved.object.material == object.material, saved.object.color == object.color,
+                      saved.object.material == geometryObject.material, saved.object.color == object.color,
                       saved.object.opaqueFaceRanges == object.opaqueFaceRanges,
                       saved.object.roundNormalHRoles == object.roundNormalHRoles {
                 // Same faces at new positions: refit a copy and keep the saved structure for frames in flight.
-                let world = Self.world(object, normals: usesNormals, smooth: resolved?.isCustom == true)
+                let world = Self.world(object, normals: usesNormals, smooth: resolved?.isCustom == true || crystal != nil)
                 let positions = try makeBuffer(world.positions)
                 let normals = try world.normals.map { try makeBuffer($0) }
                 let tangents = try world.tangents.map { try makeBuffer($0) }
@@ -673,12 +693,12 @@ extension PhotoGPU {
                 builds.append(PendingBuild(descriptor: descriptor, source: saved.structure, destination: structure,
                                            scratch: max(sizes.refitScratchBufferSize, 1)))
                 scratchSize += Self.aligned(max(sizes.refitScratchBufferSize, 1))
-                geometry = PhotoGPUGeometry(object: object, requested: requested, positions: positions, indices: saved.indices,
+                geometry = PhotoGPUGeometry(object: geometryObject, requested: requested, positions: positions, indices: saved.indices,
                                             normals: normals, texcoords: saved.texcoords, colors: saved.colors,
                                             faceRoles: saved.faceRoles, tangents: tangents, structure: structure, faceCount: faces,
                                             refits: saved.refits + 1, bounds: world.bounds)
             } else {
-                let world = Self.world(object, normals: usesNormals, smooth: resolved?.isCustom == true)
+                let world = Self.world(object, normals: usesNormals, smooth: resolved?.isCustom == true || crystal != nil)
                 let vertexCount = UInt32(object.mesh.positions.count)
                 var indices = object.mesh.indices
                 indices.removeLast(indices.count - faces * 3)
@@ -706,11 +726,12 @@ extension PhotoGPU {
                     }
                 }
                 var faceRoles: MTLBuffer?
-                if hRoles != nil || opaqueRoll {
+                if hRoles != nil || opaqueRoll || (crystal != nil && (object.mesh.latexFaces != nil || !object.opaqueFaceRanges.isEmpty)) {
                     var roles = [UInt8](repeating: 0, count: faces)
                     for face in 0..<faces {
                         var value: UInt8 = 0
-                        if let hRoles, let role = RoundNormalH.role(in: hRoles, at: face) { value = role.rawValue + 1 }
+                        if crystal != nil { value = object.crystalRole(for: face).rawValue + 1 }
+                        else if let hRoles, let role = RoundNormalH.role(in: hRoles, at: face) { value = role.rawValue + 1 }
                         if opaqueRoll && object.isOpaqueFace(face) { value |= 4 }
                         roles[face] = value
                     }
@@ -724,7 +745,7 @@ extension PhotoGPU {
                 builds.append(PendingBuild(descriptor: descriptor, source: nil, destination: structure,
                                            scratch: max(sizes.buildScratchBufferSize, 1)))
                 scratchSize += Self.aligned(max(sizes.buildScratchBufferSize, 1))
-                geometry = PhotoGPUGeometry(object: object, requested: requested, positions: positions, indices: indexBuffer,
+                geometry = PhotoGPUGeometry(object: geometryObject, requested: requested, positions: positions, indices: indexBuffer,
                                             normals: normals, texcoords: texcoords, colors: colors, faceRoles: faceRoles,
                                             tangents: tangents, structure: structure, faceCount: faces, refits: 0,
                                             bounds: world.bounds)
@@ -756,7 +777,8 @@ extension PhotoGPU {
                     params: SIMD4(Float(resolved.filmThickness ?? -1), resolved.lightLobe.map(Float.init) ?? -1,
                                   Float(resolved.roughnessAlpha), resolved.isCustom ? 1 : 0),
                     extra: SIMD4(resolved.absorbsBetweenWalls ? 1 : 0, resolved.absorptionPerMetre != .zero ? 1 : 0,
-                                 Float(PhotoMembraneOptics.referenceWallThickness), 0)))
+                                 Float(PhotoMembraneOptics.referenceWallThickness), crystal == nil ? 0 : 1),
+                    rolledLip: float4(crystal?.roll ?? .zero, Float(object.mesh.latexFaces?.estimatedWallThickness ?? 0))))
             } else if let material = object.material {
                 surface.kind = 1
                 surface.material = UInt32(materials.count)
@@ -1428,8 +1450,7 @@ extension PhotoGPU {
             }
             if let matte = occlusionMatte {
                 let pixels = matte.changedPixels
-                var open: [Int: SIMD4<Float>] = [:]
-                var openLayers: [Int: [PhotoLayerContribution]] = [:]
+                var open: [Int: PhotoOcclusionMatte.Unoccluded] = [:]
                 if !pixels.isEmpty, scene.instances != nil {
                     var list = [GPUPixelRequest]()
                     list.reserveCapacity(pixels.count)
@@ -1447,21 +1468,26 @@ extension PhotoGPU {
                                                        plateWhenUntouched: false, colors: colors, depths: depths, pooled: true)
                     try Task.checkCancellation()
                     let values = colors.contents().bindMemory(to: SIMD4<Float>.self, capacity: pixels.count)
-                    for (index, pixel) in pixels.enumerated() { open[pixel] = values[index] }
+                    let unoccludedDepth = depths.contents().bindMemory(to: Float.self, capacity: pixels.count)
+                    for (index, pixel) in pixels.enumerated() {
+                        open[pixel] = .init(color: values[index], depth: unoccludedDepth[index])
+                    }
                     if let outputs = traced.layers {
                         let codes = outputs.codes.contents().bindMemory(to: Int32.self, capacity: pixels.count)
                         let pool = outputs.entries.contents().bindMemory(
                             to: GPULayerEntry.self, capacity: outputs.entries.length / MemoryLayout<GPULayerEntry>.stride)
                         for (index, pixel) in pixels.enumerated() where codes[index] < -1 {
-                            openLayers[pixel] = PhotoLayerPixels.mixture(code: codes[index], pool: pool)
+                            open[pixel]?.contributions = PhotoLayerPixels.mixture(code: codes[index], pool: pool)
                         }
                     }
                 }
                 let plate = background
                 let unoccluded = open
-                let unoccludedLayers = openLayers
-                matte.apply(to: &result, plate: background, layers: &layers) { pixel in
-                    if let color = unoccluded[pixel] { return .init(color: color, contributions: unoccludedLayers[pixel] ?? []) }
+                let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
+                                                                     depthScale: depthScale)
+                matte.apply(to: &result, plate: background, layers: &layers, depth: &virtualDepth,
+                            photograph: photograph) { pixel in
+                    if let sample = unoccluded[pixel] { return sample }
                     // Without geometry the unoccluded sample is the plate itself.
                     let value = plate[pixel]
                     return .init(color: SIMD4(LinearPhotoImage.fromLinearSRGB(LinearPhotoImage.toLinearSRGB(

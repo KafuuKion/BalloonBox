@@ -72,6 +72,8 @@ final class DonutAirChamber: Sendable {
 
     private let positions: [SIMD3<Float>]
     let expansionCenter: SIMD3<Double>
+    let patchRadius: Double
+    var amplitudeLimit: Double { patchRadius / 2 }
     private let gradients: [VolumeGradient]
     private let sourceIndices: [UInt32]
     private let innerFaceIndices: [Int32]
@@ -88,7 +90,7 @@ final class DonutAirChamber: Sendable {
     private let restMeasurementClosure: [Point]
     private let restMeasurementTerms: [SIMD2<Double>]
 
-    init?(mesh: PhotoMesh, collectPairedSource: Bool = false) {
+    init?(mesh: PhotoMesh, collectPairedSource: Bool = false, scale: Double = 1) {
         guard mesh.positions.count == 455_618, mesh.indices.count == 911_240 * 3, !mesh.reversesWinding else {
             return nil
         }
@@ -100,7 +102,9 @@ final class DonutAirChamber: Sendable {
         var points = mesh.positions.map { Point($0) }
         let sourceCount = points.count
         guard let leftmost = points.min(by: { $0.x < $1.x }) else { return nil }
-        let above = points.map { $0.y > Self.mouthY }
+        let mouthY = Self.mouthY * scale
+        let above = points.map { $0.y > mouthY }
+        let patchRadius = Self.expansionRadius * scale
 
         func face(_ ordinal: Int) -> Triangle {
             let offset = ordinal * 3
@@ -177,9 +181,9 @@ final class DonutAirChamber: Sendable {
                     polygon.append(crossing)
                 } else {
                     let crossing = points.count
-                    let fraction = (Self.mouthY - points[lower].y) / (points[upper].y - points[lower].y)
+                    let fraction = (mouthY - points[lower].y) / (points[upper].y - points[lower].y)
                     var point = points[lower] + fraction * (points[upper] - points[lower])
-                    point.y = Self.mouthY
+                    point.y = mouthY
                     points.append(point)
                     crossings[key] = crossing
                     cutVertices.append(CutVertex(lower: lower, upper: upper, fraction: fraction))
@@ -208,7 +212,7 @@ final class DonutAirChamber: Sendable {
         }
         guard triangles.count == 427_006 else { return nil }
 
-        let samples = mesh.positions.map { Self.expansion(at: Point($0), center: leftmost).weight }
+        let samples = mesh.positions.map { Self.expansion(at: Point($0), center: leftmost, radius: patchRadius).weight }
         let active = samples.indices.filter { samples[$0] > 0 }
         guard !active.isEmpty else { return nil }
         var expansion = samples.map { $0 * Self.expansionAxis }
@@ -241,10 +245,12 @@ final class DonutAirChamber: Sendable {
             gradients[cut.upper].add(gradient, factor: cut.fraction)
         }
         gradients.removeLast(cutVertices.count + 1)
-        guard abs(volume - 0.000045573562691) < 1e-10,
+        let volumeScale = scale * scale * scale
+        guard abs(volume / volumeScale - 0.000045573562691) < 1e-10,
               expansionDerivative.isFinite, expansionDerivative > 0 else { return nil }
         self.positions = mesh.positions
         expansionCenter = leftmost
+        self.patchRadius = patchRadius
         self.gradients = gradients
         sourceIndices = mesh.indices
         self.innerFaceIndices = innerFaceIndices
@@ -398,14 +404,14 @@ final class DonutAirChamber: Sendable {
     }
 
     func expansionWeightAndGradient(at index: Int) -> (weight: Double, gradient: SIMD3<Double>) {
-        Self.expansion(at: Point(positions[index]), center: expansionCenter)
+        Self.expansion(at: Point(positions[index]), center: expansionCenter, radius: patchRadius)
     }
 
-    private static func expansion(at point: Point, center: Point) -> (weight: Double, gradient: Point) {
-        let relative = (point - center) / expansionRadius
+    private static func expansion(at point: Point, center: Point, radius: Double) -> (weight: Double, gradient: Point) {
+        let relative = (point - center) / radius
         let remaining = 1 - simd_length_squared(relative)
         guard remaining > 0 else { return (0, .zero) }
-        return (remaining * remaining, (-4 * remaining / expansionRadius) * relative)
+        return (remaining * remaining, (-4 * remaining / radius) * relative)
     }
 
     private static func formsSingleLoop(_ edges: [(first: Int, next: Int)]) -> Bool {

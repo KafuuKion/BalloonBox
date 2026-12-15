@@ -26,7 +26,7 @@ struct ImportedModel: Equatable {
     }
 
     struct PhotoPart {
-        let mesh: PhotoMesh
+        var mesh: PhotoMesh
         let color: SIMD4<UInt8>
         var material: PhotoMaterial? = nil
         var opaqueFaceRanges: [Range<Int>] = []
@@ -37,9 +37,7 @@ struct ImportedModel: Equatable {
 
         /// A uniform scale moves the vertices only; normals, winding, UVs and materials stay.
         func scaled(by factor: Float) -> Self {
-            let scaledMesh = PhotoMesh(positions: mesh.positions.map { $0 * factor }, indices: mesh.indices,
-                                       normals: mesh.normals, texcoords: mesh.texcoords, vertexColors: mesh.vertexColors,
-                                       reversesWinding: mesh.reversesWinding, tangents: mesh.tangents)
+            let scaledMesh = mesh.scaled(by: factor)
             return Self(mesh: scaledMesh, color: color, material: material, opaqueFaceRanges: opaqueFaceRanges,
                         roundNormalHRoles: roundNormalHRoles, materialSlot: materialSlot, viewportUVs: viewportUVs)
         }
@@ -209,7 +207,7 @@ struct ImportedModel: Equatable {
             photoPartsCache.airChamber = shared
             return shared
         }
-        guard let chamber = DonutAirChamber(mesh: mesh) else { return nil }
+        guard let chamber = DonutAirChamber(mesh: mesh, scale: Double(scale)) else { return nil }
         Self.sharedAirChamber = chamber
         photoPartsCache.airChamber = chamber
         return chamber
@@ -561,6 +559,10 @@ struct ImportedModel: Equatable {
             let fingerprint = digest.map { String(format: "%02x", $0) }.joined()
             if fingerprint == Self.roundPOpenIndicesSHA256 {
                 parts[0].opaqueFaceRanges = Self.roundPOpaqueRollFaces
+                // The confirmed carrier stores the second wall after the first one. Preserve the original geometry
+                // and use its measured mouth section to approximate the slack wall's optical thickness.
+                parts[0].mesh.latexFaces = .init(innerWall: 139_300..<252_488, rolledLip: Self.roundPOpaqueRollFaces,
+                                                estimatedWallThickness: 0.0002706)
             }
         }
         if !isIncomplete, sourceSHA256 == RoundNormalH.carrierSHA256, parts.count == 1 {

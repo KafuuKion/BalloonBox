@@ -503,7 +503,9 @@ struct ImportedDoublePressMembrane {
             guard let pad = pads[id], let witness = finiteFaceContacts[id] else { return false }
             return pad.rotatedFrom(witness)
         })
-        guard pads.count == toolIDs.count, let predictor = makeSurface(presses: updated, chamber: nil),
+        // A pad taken out of physics supplies no geometry. Its pressure relaxes while the
+        // other pad and the sealed air continue. Reject an invalid supplied collider as before.
+        guard pads.count == tools.count, let predictor = makeSurface(presses: updated, chamber: nil),
               let corrected = correctFiniteFaces(predictor, pads: pads, presses: updated,
                                                  edgeReleaseTime: seconds, turning: turning)
         else { return false }
@@ -516,7 +518,7 @@ struct ImportedDoublePressMembrane {
         var snapshot = applyingExpansion(to: local, in: next)
         var witnesses = corrected.witnesses
         let expansionPatch = ImportedRigidContact.LoadedPressPatch(anchor: geometry.expansionCenter,
-            axis: -DonutAirChamber.expansionAxis, radius: DonutAirChamber.expansionRadius)
+            axis: -DonutAirChamber.expansionAxis, radius: geometry.patchRadius)
         var limited = false
         if air.amplitude > 0 {
             let limits = pads.compactMapValues { $0.expansionLimit(index: index, mesh: mesh, chamber: geometry,
@@ -746,7 +748,7 @@ struct ImportedDoublePressMembrane {
     private static func expansionAmplitudeLimit(in chamber: DonutAirChamber,
                                                 presses: [UUID: ImportedLocalMembrane]) -> Double {
         // Each source vertex belongs to at most one local press field.
-        presses.values.map { $0.amplitudeLimit(in: chamber) }.min() ?? DonutAirChamber.expansionAmplitudeLimit
+        presses.values.map { $0.amplitudeLimit(in: chamber) }.min() ?? chamber.amplitudeLimit
     }
 
     private func makeSurface(presses: [UUID: ImportedLocalMembrane], chamber: SealedChamber?) -> SurfaceSnapshot? {

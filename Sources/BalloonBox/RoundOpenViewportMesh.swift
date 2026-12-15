@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import RealityKit
 import simd
@@ -14,6 +15,11 @@ final class RoundOpenViewportMesh {
     let entity: ModelEntity
     private let mesh: LowLevelMesh
     private let indexCount: Int
+    private let latexFaces: PhotoMesh.LatexFaces?
+    private let originalMaterial: any Material
+    private var crystal: PhotoCrystalLatex?
+    private var previewThickness: Double?
+    private var bounds = BoundingBox(min: .zero, max: .zero)
     /// The gas the shown vertices were built for, and the balloon's dent count then (BB-D36).
     private(set) var air: Double
     private var dentRevision = 0
@@ -54,6 +60,9 @@ final class RoundOpenViewportMesh {
                                                  vertexLayouts: [layout], indexCapacity: source.indices.count)
         mesh = try LowLevelMesh(descriptor: descriptor)
         indexCount = source.indices.count
+        latexFaces = source.latexFaces
+        originalMaterial = material
+        previewThickness = source.representativeWallThickness
         mesh.withUnsafeMutableIndices { raw in source.indices.withUnsafeBytes { raw.copyMemory(from: $0) } }
         self.air = air
         entity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [material])
@@ -74,6 +83,11 @@ final class RoundOpenViewportMesh {
         ease?.cancel()
         ease = nil
         self.air = air
+        let thickness = source.representativeWallThickness
+        if previewThickness != thickness {
+            previewThickness = thickness
+            if crystal != nil { updateMaterials() }
+        }
         let target = Self.vertices(of: source)
         guard easing, shown.count == target.count else {
             show(target)
@@ -121,11 +135,61 @@ final class RoundOpenViewportMesh {
                 upper = simd_max(upper, source[index].position)
             }
         }
-        let bounds = BoundingBox(min: lower, max: upper)
-        mesh.parts.replaceAll([.init(indexOffset: 0, indexCount: indexCount, materialIndex: 0, bounds: bounds)])
+        bounds = BoundingBox(min: lower, max: upper)
+        updateParts()
         // Picking follows the balloon's current size.
         var collision = CollisionComponent(shapes: [ShapeResource.generateBox(size: bounds.extents).offsetBy(translation: bounds.center)])
         collision.filter = .pickingOnly
         entity.components.set(collision)
+    }
+
+    func setCrystal(_ latex: PhotoCrystalLatex?) {
+        guard crystal != latex else { return }
+        crystal = latex
+        updateMaterials()
+        updateParts()
+    }
+
+    private func updateMaterials() {
+        if let crystal {
+            entity.model?.materials = [crystal.workspaceMaterial(thickness: previewThickness), crystal.workspaceMaterial(isRoll: true)]
+        } else {
+            entity.model?.materials = [originalMaterial]
+        }
+    }
+
+    private func updateParts() {
+        guard crystal != nil, let latexFaces else {
+            mesh.parts.replaceAll([.init(indexOffset: 0, indexCount: indexCount, materialIndex: 0, bounds: bounds)])
+            return
+        }
+        let ranges = latexFaces.rolledLip + [latexFaces.innerWall]
+        let cuts = Set([0, indexCount / 3] + ranges.flatMap { [$0.lowerBound, $0.upperBound] }).sorted()
+        let parts: [LowLevelMesh.Part] = zip(cuts, cuts.dropFirst()).compactMap { first, end in
+            let role = latexFaces.role(at: first)
+            guard role != .innerControl else { return nil }
+            return .init(indexOffset: 3 * first * MemoryLayout<UInt32>.stride, indexCount: 3 * (end - first),
+                         materialIndex: role == .roll ? 1 : 0, bounds: bounds)
+        }
+        mesh.parts.replaceAll(parts)
+    }
+}
+
+extension PhotoCrystalLatex {
+    @MainActor
+    func workspaceMaterial(thickness: Double? = nil, isRoll: Bool = false) -> PhysicallyBasedMaterial {
+        let tint = isRoll ? roll : body
+        var result = PhysicallyBasedMaterial()
+        result.baseColor = .init(tint: NSColor(srgbRed: PhotoLighting.srgb(tint.x), green: PhotoLighting.srgb(tint.y),
+                                              blue: PhotoLighting.srgb(tint.z), alpha: 1))
+        result.roughness = .init(floatLiteral: Float(Self.roughness))
+        result.clearcoat = 0.24
+        result.clearcoatRoughness = 0.24
+        result.faceCulling = .none
+        if !isRoll {
+            result.blending = .transparent(opacity: .init(scale: previewOpacity(thickness: thickness)))
+            result.writesDepth = false
+        }
+        return result
     }
 }

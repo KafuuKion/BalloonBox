@@ -196,8 +196,10 @@ final class PhotoGPUPreview: @unchecked Sendable {
                 PhotoGPU.log("preview CPU: depth-writing material that does not blend")
                 return nil
             }
+            let uvMask = material.uvDisplacement == .zero ? nil : material.toon?.uvAnimation?.mask
             for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture,
-                            material.toon?.rim?.texture, material.normalMap?.texture, material.toon?.shiftTexture].compactMap({ $0 })
+                            material.toon?.rim?.texture, material.normalMap?.texture, material.toon?.shadingMap?.texture,
+                            uvMask].compactMap({ $0 })
             where !(0..<4).contains(texture.texCoord) {
                 PhotoGPU.log("preview CPU: texture coordinate set \(texture.texCoord)")
                 return nil
@@ -1023,7 +1025,8 @@ extension PhotoGPUPreview {
             }
             let mattes = try encodeMatte(commands, region: region, reach: reach, cap: cap, guide: guide, occlusion: occlusion,
                                          map: map, scale: scale, width: width, height: height, plate: plate, mapBuffer: mapBuffer,
-                                         composite: composite, output: output, virtualDepth: virtualDepth, color: colorTarget,
+                                         composite: composite, output: output, virtualDepth: virtualDepth, visibleDepth: visibleDepth,
+                                         color: colorTarget,
                                          depth: depthTarget, objectDepths: objectDepths, lists: lists.map { ($0.heads, $0.nodes) },
                                          applies: !matteOnly, layers: matteLayers, buffer: buffer)
             encodeLayers = nil
@@ -1320,7 +1323,7 @@ extension PhotoGPUPreview {
     private func encodeMatte(_ commands: MTLCommandBuffer, region: PhotoPixelBounds, reach: Int, cap: Float,
                              guide: PhotoOcclusionEdgeGuide?, occlusion: PhotoOcclusionRefinement, map: ScreenDepth, scale: Float,
                              width: Int, height: Int, plate: MTLBuffer, mapBuffer: MTLBuffer, composite: CompositeUniforms,
-                             output: MTLBuffer, virtualDepth: MTLBuffer, color: MTLTexture, depth: MTLTexture,
+                             output: MTLBuffer, virtualDepth: MTLBuffer, visibleDepth: MTLBuffer, color: MTLTexture, depth: MTLTexture,
                              objectDepths: [MTLTexture], lists: (heads: MTLBuffer, nodes: MTLBuffer)?, applies: Bool = true,
                              layers: ((MTLComputeCommandEncoder, LayerMatte) -> Void)? = nil,
                              buffer: (Int, Bool) throws -> MTLBuffer)
@@ -1605,6 +1608,9 @@ extension PhotoGPUPreview {
                 encoder.setBytes(&hasFragments, length: 4, index: 8)
                 encoder.setBuffer(automatic, offset: 0, index: 9)
                 encoder.setBuffer(foregroundLanes ?? automatic, offset: 0, index: 10)
+                encoder.setBuffer(mapDepth, offset: 0, index: 11)
+                encoder.setBuffer(visibleDepth, offset: 0, index: 12)
+                encoder.setBytes(&compositeUniforms, length: MemoryLayout<CompositeUniforms>.stride, index: 13)
                 encoder.setTexture(color, index: 0)
                 encoder.setTexture(depth, index: 1)
             }
