@@ -89,6 +89,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let fromAir: Double
         let obstacles: [ShellDent.Obstacle]
         let tools: [UUID]
+        let supportedInside: [Int]
         let floor: ShellDent.Floor?
         let budget: Double
         let interactive: Bool
@@ -443,11 +444,12 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// newest dent solved. Asking again with the same key does nothing; a new key while a solve runs waits for it, and
     /// only the newest request is solved next. The outcome waits in `dentOutcome(for:)`. `budget` bounds the solve's time.
     func requestDent(air: Double, fromAir: Double, obstacles: [ShellDent.Obstacle], tools: [UUID] = [],
-                     floor: ShellDent.Floor? = nil, key: [Double],
+                     supportedInside: [Int] = [], floor: ShellDent.Floor? = nil, key: [Double],
                      budget: Double = OpenBalloon.dentBudget, interactive: Bool = false, continuing: Bool = false) {
         let starts = lock.withLock { () -> Bool in
             guard dentModel != nil, dentRequest?.key != key || (continuing && dentRequest?.outcome != nil) else { return false }
-            dentRequest = DentRequest(key: key, air: air, fromAir: fromAir, obstacles: obstacles, tools: tools, floor: floor,
+            dentRequest = DentRequest(key: key, air: air, fromAir: fromAir, obstacles: obstacles, tools: tools,
+                                      supportedInside: supportedInside, floor: floor,
                                       budget: budget, interactive: interactive)
             guard !dentSolving else { return false }
             dentSolving = true
@@ -668,7 +670,19 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let rising = lock.withLock { shownDent.map { air > $0.air } ?? false }
         let unwrapShifts = rising ? wrap.flatMap { dentModel.unwrapShifts(obstacles, of: $0.wall, drawn: base.drawn) } : nil
         let unwrapped = unwrapShifts != nil
-        if unwrapped {
+        // A free enclosed prop can stand clear of the reference shape because the shown dent supports it.
+        // Start from that loaded wall only while the same prop still has a supporting contact with it.
+        let shownSupport = lock.withLock { () -> ShellDent.Dent? in
+            guard !request.supportedInside.isEmpty, let shownDent, !shownDent.draped, !shownDent.usesProjectedContact,
+                  shownDent.air == request.fromAir, shownTools == request.tools else { return nil }
+            return shownDent.result
+        }
+        let continuesSupport = shownSupport.map {
+            dentModel.supportsLoadedProps(request.supportedInside, on: $0, at: base, obstacles: obstacles)
+        } ?? false
+        if continuesSupport {
+            start = shownSupport
+        } else if unwrapped {
             start = nil
         }
         func draped() -> DentOutcome? {
@@ -688,7 +702,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 reachedToolPose = false
             } else {
                 result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: budget,
-                                             driving: driving, stop: superseded)
+                                             driving: driving, continuesSupport: continuesSupport, stop: superseded)
             }
         } catch {
             guard !superseded() else { return .failed(air: air, key: key) }

@@ -520,6 +520,8 @@ final class SceneState {
         var pendingKey: [Double]?
         /// The props `pendingKey` asked for, in its order, as they were then (BB-D39).
         var pendingProps: [PendingProp] = []
+        /// The props that produced the accepted wall, before any subsequent rigid step.
+        var shownProps: [PendingProp] = []
         var pendingFrame: MembranePose?
         var pendingManipulation: UUID?
         var pendingManipulationSequence = 0 as UInt64
@@ -1104,7 +1106,9 @@ final class SceneState {
             step.pendingKey = nil
             step.pending = nil
             switch outcome {
-            case .dent: balloon.show(outcome)
+            case .dent:
+                balloon.show(outcome)
+                step.shownProps = step.pendingProps
             case .failed:
                 balloon.cancelDentRequest()
                 return requestDentRetry(at: outcome.air, from: air, object: object, balloon: balloon,
@@ -1123,7 +1127,10 @@ final class SceneState {
             case .clear:
                 let before = balloon.shownWall
                 balloon.show(outcome)
-                guard step.pendingProps.contains(where: { $0.mode == .inside || $0.mode == .wrapped }) else { break }
+                guard step.pendingProps.contains(where: { $0.mode == .inside || $0.mode == .wrapped }) else {
+                    step.shownProps.removeAll()
+                    break
+                }
                 guard let surface = balloon.contactSurface(air: outcome.air) else {
                     balloon.restore(before)
                     return requestDentRetry(at: outcome.air, from: air, object: object, balloon: balloon,
@@ -1168,6 +1175,7 @@ final class SceneState {
                                             frame: frame, pressing: pressing, step: &step)
                 }
                 insidePlaces = places
+                step.shownProps.removeAll()
             }
             // A body the wall gave way under (it would fold, BB-D36) presses it with its weight from now on.
             for (o, request) in step.pendingProps.enumerated() where request.mode == .body {
@@ -1281,7 +1289,15 @@ final class SceneState {
         // whole time limit.
         let interactive = !object.fixed || object.id == manipulatedID || pressing.contains(where: { $0.prop.id == manipulatedID })
         let budget = interactive || pressing.allSatisfy({ $0.mode == .held }) ? OpenBalloon.motionBudget : OpenBalloon.dentBudget
+        let supportedInside = asked.props.indices.filter { index in
+            let prop = asked.props[index]
+            return prop.mode == .inside && step.shownProps.contains {
+                $0.id == prop.id && ($0.mode == .inside || $0.mode == .wrapped)
+                    && $0.placement.kind == prop.placement.kind && $0.placement.size == prop.placement.size
+            }
+        }
         balloon.requestDent(air: air, fromAir: current, obstacles: asked.obstacles, tools: asked.props.map(\.id),
+                            supportedInside: supportedInside,
                             floor: balloon.dentFloor(at: frame), key: key, budget: budget,
                             interactive: interactive, continuing: continuing)
     }

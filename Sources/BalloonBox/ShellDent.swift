@@ -1016,11 +1016,26 @@ struct ShellDent: Sendable {
         return nodes
     }
 
-    /// The dented equilibrium for `obstacles` at `base`, starting from `start`'s dent if given. Nil when the props are
-    /// clear of the contact-free wall: the dent is then zero, with no memory of an earlier one. `budget` bounds the time,
-    /// seconds, for this and the retries together; the result is then the last iterate, clear of the props but not
-    /// converged. A start that fails (one from another gas leading the wall through itself here) is dropped once for the
-    /// contact-free wall.
+    /// A confirmed loaded inner contact to keep solving from instead of resetting to a clear reference wall.
+    func supportsLoadedProps(_ indices: [Int], on dent: Dent, at base: Base, obstacles: [Obstacle]) -> Bool {
+        guard dent.forces.count == obstacles.count,
+              indices.contains(where: { simd_dot(dent.forces[$0], obstacles[$0].load) > 0 }) else { return false }
+        let context = DentContext(model: self, base: base, obstacles: obstacles)
+        let places = context.placements(context.zero)
+        let inside = enclosed(obstacles, by: dent.wall)
+        return indices.contains { index in
+            let load = obstacles[index].load
+            guard inside[index], simd_dot(dent.forces[index], load) > 0,
+                  let pairs = context.pairs(dent.wall, at: places, limit: Self.reach, only: index),
+                  !context.hasCrossing(dent.wall, at: places, only: index) else { return false }
+            return pairs.contains { simd_dot($0.g0 + $0.g1 + $0.g2, load) > 0 }
+        }
+    }
+
+    /// The dented equilibrium for `obstacles` at `base`, starting from `start`'s dent if given. Clear props let the
+    /// wall return to its reference shape unless it still supports an enclosed prop. `budget` bounds the solve and its
+    /// retries in seconds. At that limit the solver returns its last contact-safe iterate. A start that fails (one from
+    /// another gas leading the wall through itself here) is dropped once for the contact-free wall.
     ///
     /// Only the rolled lip is held (BX-53): the neck is solved with the rest of the wall, and the balloon bends over on it
     /// into the props and `floor`, all barriers in the same energy, as gas and latex hold it. Pressed square on its top a
@@ -1032,7 +1047,8 @@ struct ShellDent: Sendable {
     /// keeps it from folding through itself; the only wall refused is one a start still brings through itself (BX-55).
     /// `leaning` starts the first try leant (a reference solve for a dent that was).
     func solve(base: Base, obstacles: [Obstacle], floor: Floor? = nil, start: Dent? = nil, budget: Double = .infinity,
-               driving: Double? = nil, tolerance: Double = 1e-6, leaning: Bool = false, stop: (() -> Bool)? = nil) throws -> Dent? {
+               driving: Double? = nil, tolerance: Double = 1e-6, leaning: Bool = false,
+               continuesSupport: Bool = false, stop: (() -> Bool)? = nil) throws -> Dent? {
         // The tries share the time limit. One that drives a prop in from outside the wall (none of the wall last solved
         // reaches it) may take up to `driving` instead: a short limit would stop it each time on the way in, and the next
         // solve would back the prop out again. `stop` ends the solve at its next step with the iterate it has (a newer
@@ -1048,6 +1064,7 @@ struct ShellDent: Sendable {
             if leaning && left <= 0 { return nil }
             guard var dent = try solveOnce(base: base, obstacles: obstacles, floor: floor, start: start, budget: left,
                                            driving: driveLeft, tolerance: tolerance, leanDeadline: leaning ? deadline : nil,
+                                           continuesSupport: continuesSupport,
                                            stop: stop) else {
                 return nil
             }
@@ -1078,7 +1095,8 @@ struct ShellDent: Sendable {
     }
 
     private func solveOnce(base: Base, obstacles: [Obstacle], floor: Floor?, start: Dent?, budget: Double, driving: Double,
-                           tolerance: Double, leanDeadline: Date?, stop: (() -> Bool)?) throws -> Dent? {
+                           tolerance: Double, leanDeadline: Date?, continuesSupport: Bool,
+                           stop: (() -> Bool)?) throws -> Dent? {
         guard !obstacles.isEmpty else { return nil }
         let damping = start?.damping ?? 0
         let plain = DentContext(model: self, base: base, obstacles: obstacles, floor: floor)
@@ -1088,7 +1106,7 @@ struct ShellDent: Sendable {
         func keepsSides(_ s: DentContext.State, in context: DentContext) -> Bool {
             sides.isEmpty || enclosed(obstacles, by: context.positions(s).y, placed: context.placements(s)) == sides
         }
-        guard !plain.clearWithoutDent() || !keepsSides(plain.zero, in: plain) else { return nil }
+        guard continuesSupport || !plain.clearWithoutDent() || !keepsSides(plain.zero, in: plain) else { return nil }
         // A loaded prop presses only where the wall is under it: one that meets the contact-free wall more from the side
         // than from below (leaning on it from the floor) would slide down it, and is left to the rigid step at once. One
         // inside the wall (BB-D52) is met from every side as the wall closes on it, and stays in.
