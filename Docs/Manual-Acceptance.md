@@ -1,18 +1,12 @@
 # 人工验收
 
-本页是唯一人工验收入口。继续完成物理与发行工作，全部结束后再集中进行人工和设备验收。
-
-当前本机发行版：[BalloonBox.app](</tmp/bbx15-lifecheck/output/20261215-135754-44752/BalloonBox.app>)　[发行ZIP](</tmp/bbx15-lifecheck/output/20261215-135754-44752/BalloonBox-0.1.0-macOS-arm64-20261215-135754-44752.zip>)。回执已核严格签名和ZIP回读；产品App尚未启动。此版含BX-62至BX-65和水晶材质主树改动；本机物理仍停在交接点。水晶渲染、恢复流程和快捷键分别已有离屏或模拟窗口证据，实际窗口、原生菜单和设备表现以下面步骤验收。
+发行入口：[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/BalloonBox-0.1.0-macOS-arm64-20261219-161735.IXD8pS.zip>)。适用于macOS 26及以上的Apple silicon设备，本机ad hoc签名。
 
 ## 1. 水晶乳胶选择与三族观感
 
-先看[Round、Donut、Treble三款同场成片](</tmp/bbx15-crystal-proof/showcase/revision2/output/crystal-three-families.png>)，再用当前发行版打开[可重开的同场项目](</tmp/bbx15-crystal-proof/showcase/revision2/output/crystal-three-families.bbprojgz>)。项目背景已内嵌。如提示重新关联气球原件，使用保留的[Round v11](</tmp/bbx12-verify/originals/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip>)、[Donut D20 v5](</tmp/bbx12-verify/originals/BalloonBox-Donut-D20-v5-OPEN-Physics-Supplement-20261204.zip>)和[Treble](</tmp/bbx12-verify/originals/BalloonBox-Treble-OPEN-Physics-Supplement-20261204.zip>)交接包。
+先看[三族同场成片](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/acceptance/crystal/output3/crystal-three-families.png>)，再打开[同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/preview/crystal-three-families.bbprojgz>)。背景为生成的窗框照片，气球为真实渲染。如需重新关联，使用[Round v11](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip>)、[Donut D20 v5](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Donut-D20-v5-OPEN-Physics-Supplement-20261204.zip>)和[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Treble-OPEN-Physics-Supplement-20261204.zip>)交接包。实物参考：[充气商品图](https://i.ebayimg.com/images/g/ZGAAAOSwLgZnxyce/s-l1600.webp)、[未充气商品图](https://i.ebayimg.com/images/g/YrwAAOSwZvhnxyWG/s-l1600.webp)。
 
-![Round、Donut和Treble同场成片](/tmp/bbx15-crystal-proof/showcase/revision2/output/crystal-three-families.png)
-
-另可对照Donut D84 Normal摄影图：[透粉](</tmp/bbx15-crystal-proof/revision3/donut/D84/donut-N-pink.png>)、[透蓝](</tmp/bbx15-crystal-proof/revision3/donut/D84/donut-N-blue.png>)、[透黄](</tmp/bbx15-crystal-proof/revision3/donut/D84/donut-N-yellow.png>)。
-
-原实物观感参照：[充气商品图](https://i.ebayimg.com/images/g/ZGAAAOSwLgZnxyce/s-l1600.webp)、[未充气商品图](https://i.ebayimg.com/images/g/YrwAAOSwZvhnxyWG/s-l1600.webp)。图片来源和原GLB归档见[材质参考记录](</tmp/bbx15-crystal-refs/README.md>)。
+四态图：[排空](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-deflated.png>)、[松弛](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-puffed.png>)、[正常](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-normal.png>)、[最大](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-max.png>)。
 
 1. 选中一只气球，在顶部「摄影」菜单的「选中物体的摄影材质」依次选择「水晶乳胶（透粉）」「水晶乳胶（透黄）」和「水晶乳胶（透蓝）」。再选其他气球重复操作，确认每次变化只作用于当前选中的气球。
 2. 在3D场景和轻量摄影预览中查看三种颜色，再打开「写实静帧」检查水晶乳胶在场景摄影中的透光、反射和颜色。
@@ -21,7 +15,7 @@
 
 ## 2. HEIC、HDR、景深锁屏和Photoshop
 
-使用[HDR与深度HEIC](</tmp/bbx15-photo/current/latex/exif-on.heic>)及[分层PSD](</tmp/bbx15-photo/current/latex/composition.psd>)。这组是红色乳胶旧样例，用来验锁屏、HDR和Photoshop，不用于判定水晶乳胶颜色。
+使用[D84全尺寸HEIC](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/evidence/photo/d84-r2/d84-full-resolution.heic>)和[四层PSD](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/evidence/photo/d84-r2/d84-layered.psd>)进行设备验收。
 
 1. 在支持HDR的显示器上从BalloonBox打开HEIC摄影，切换「HDR渲染」，确认高光显示随开关变化。
 2. 将HEIC传到iPhone，在「照片」中设为锁屏并开启景深效果；确认前景能遮住部分时间，气球位于预期景深层。

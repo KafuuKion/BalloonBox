@@ -1,0 +1,40 @@
+# 2026-12-19接续状态
+
+更新时间：2026-12-19。产品源码提交`09808264c2477dbbdca9f6fe941fb791e4c29dcd`，上次远端基点`d676b993c05d5c6911d2b7bb540b17c8903aafa1`。
+
+## 本机发行
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/BalloonBox-0.1.0-macOS-arm64-20261219-161735.IXD8pS.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/build-receipt.txt>)。Apple silicon、macOS 26及以上，本机ad hoc签名。208项输入核验、源码与冻结版本一致，App和Quick Look严格验签及ZIP回读通过。ZIP SHA-256：`0f686e8d049ac8c3ad8a72fdb33566670204686af752df5cd1ee87b1313507b4`。人工及设备验收见[人工验收](Manual-Acceptance.md)。
+
+## 实现与材料
+
+- `SceneState`恢复暖墙时会按对象核对显示墙的revision，避免同姿势、同气量下旧缓存误挡；恢复和复核均通过离屏检查。`ShellDent`已修复求解预算前置耗尽及取消时机。
+- 12月15日临时目录已失效。三族原件位于持续目录[/原始气球交接包目录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals>)，`/tmp/bbx12-verify/originals`只是临时软链，已全量校验：Round SHA-256 `d4964d3c507c7f9a9ed36f3e9b36def2d088348cff69bc34f5fbab9fc04642a1`，Donut `21b1adc9cf6199be81af5ac1cace729574971c051111b9fdec0f4158b5fc9aaf`，Treble `3c60a969ac1eca77fc9233c86acae955d604d8dbee6742e0ecba95f569f9de84`。
+
+## 已核实
+
+- V20实测JSON为422319字节，压缩重存后内容精确一致。错件被拒绝，同字节重关联副本通过；范围仅为文档编解码和glTF资源身份，不代表完整项目打开流程。合成V22样例通过回读，历史V22原件缺失。
+- 原生首步预算100ms，首轮准备后的实测时点为125ms，未取消时接受1次，移动70.634µm，尚未收敛；组装和CCD两处取消均零接受。
+- Round v11 #11真实Mac窗口渲染：281帧、59.99 FPS，最长帧16.667 ms；3次膜更新后收敛，非零反力持续受载4.684秒；求解请求在途总计0.450秒，两者起止时间并非严格一致。暂停/撤回通过SceneState路径检查，持续拖动另经真实窗口测试。
+- D84原始iPhone照片读回3024×4032、10-bit HDR与辅助深度；PSD已生成四层。原判定使用跨焦内焦外区域全框RGB相同，因而不成立。186个RGB变化中146个失焦、40个合焦；3600点σ复算一致，2338个合焦点覆盖差异为0，见[逐点结果](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/acceptance/matte/joined.json>)。iPhone与Photoshop实机验收仍待完成。
+
+- SwiftUI主窗已修复AppKit末窗自动退出导致⌘W/⌘H结束进程，改为保留隐藏窗口；文件、编辑和工作区操作按实际key窗口及忙碌、附属面板状态转发。
+- 诊断程序真实前台通过本进程AppKit事件核验：⌘W与⌘H后视口和时钟均按1→0→1恢复，选择与对象保留；普通及隐藏状态⌘Q、红色关闭按钮仍退出。文件菜单、⌘Z、⌘⇧Z、原生输入撤回和F6通过；⌘N取消、不保存，以及进入保存后取消均保留预期状态。
+- 系统保存面板测试直接调用NSSavePanel.ok触发NSGenericException，真实点击待人工核验。测试仅注入选取URL的返回值，其余生产保存落盘188383字节，新建后经真实打开入口复原对象、位置和选择通过。各修复阶段的诊断版[窗口回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/window/README.md>)已持久保存。
+- 三族无压具下以真实生产advance逐步执行D→P→N→MAX→D，均达到目标且气量方向一致，首尾排空最大顶点差为0m；预设经项目读回，切色后状态撤回和重做读回一致。四态图显示D/P偏不透、N/MAX透色，MAX时Treble上孔变窄；材质和卷口细节仍需人工验收。实测范围不含复杂带压具全行程及每一中间帧的视觉稳定。回执：[Round](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/cycle-0.txt>)、[Donut](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/cycle-1.txt>)、[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/cycle-2.txt>)。
+- 偏轴固定工况已通过。连续运动时实时求解及复杂带压具的全行程尚未获得全面结论。
+
+## 依据与复跑入口
+
+- Drive资料：[BalloonBox资料索引](https://drive.google.com/file/d/1_NOGZlExjMJgYZB2LjWqJw59CKgV-Q3Y/view)。三族OPEN原始交接包分别为[Round v11](https://drive.google.com/file/d/1SghVKyBfgP9KMDch819uvJaW0OBiwWqV/view)、[Donut D20 v5](https://drive.google.com/file/d/1pyuEQ7o5wd5s7WU2shpGm__9Z_n0qDMp/view)、[Treble](https://drive.google.com/file/d/1XPnlr6Blp_MDOx9xugaz1xFCEocc_VKw/view)。另有[D84 iPhone 15实拍原片](https://drive.google.com/file/d/1Cl88pPRD9AFHJroI4n-NiQhILKXuk844/view)、[V20项目](https://drive.google.com/file/d/1aEa6hizSzR_oml2tPz0Tjoobh5M3eiB4/view)、[Round物理证明](https://drive.google.com/file/d/1h4aYmc6izZx-PNmpFdM6bhtkoi0sYrCI/view)及[兼容性包](https://drive.google.com/file/d/1aIocc_qdr9KXt5dPt6mSb9ENEAcLdHWk/view)。
+- Round偏轴真接触交接见`/tmp/bbx19/contact/HANDOFF.md`与`MAC-VERIFY.md`。现有诊断复跑入口和边界以HANDOFF为准。
+- 持续证据目录：[2026-12-19](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/>)，其中acceptance、evidence、inputs各有SHA清单。
+- 真窗口AppKit发送侧向鼠标拖动、暂停、退净及撤回复核：两次移入54.53/59.24 FPS，退净59.73/59.90 FPS；首次主线程485ms、尾声0.46秒无新呈现，复测最长帧间66.67ms。
+- 已修复手势过期，并将同一结果只读取一次后再进行内物和投影验证。
+- 原生两次启动使用同一独立目录，第二次保留第一次的球体和位置，且仅有一份Current.json。
+- [同场预览项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/preview/crystal-three-families.bbprojgz>)保留同场景和内嵌照片的原字节，增加实际产品预览编码的960×640快照；[报告](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/preview/report.txt>)记录有无预览两种回复均构造成功。系统`qlmanage -p -o`在ExtensionFoundation异常退出，Finder待实查。
+- Openize人像首次重开帧有差异，后续同配置三组逐像素一致，首次问题保留。
+
+## 待验
+
+人工及设备检查见[人工验收](Manual-Acceptance.md)；连续运动求解和复杂带压具的全行程仍需核验。

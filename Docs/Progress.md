@@ -1,9 +1,13 @@
 # 开发进展
 
+## 当前接续
+
+最新状态与入口见[12月19日接续状态](Continuation-2026-12-19.md)。
+
 ## 2026-12-15本轮工作
 
 - 用户要求持续完成全部工作：本机发版后继续物理；不因人工验收中断，所有人工与设备验收留到最后集中进行。
-- **当前本机发行版：**[BalloonBox.app](</tmp/bbx15-lifecheck/output/20261215-135754-44752/BalloonBox.app>)与[发行ZIP](</tmp/bbx15-lifecheck/output/20261215-135754-44752/BalloonBox-0.1.0-macOS-arm64-20261215-135754-44752.zip>)。12月15日13:57回执`/tmp/bbx15-lifecheck/logs/release-receipt-9aba287a037b.json`记录版本0.1.0、arm64、最低macOS 26、严格签名校验与ZIP回读通过，ZIP SHA-256：`daa27c4799aa60f237d5572b5800dbcc395cfd9197d932084be82a12bd6f732c`。回执未启动产品App。
+- **12月15日本机发行版：**[BalloonBox.app](</tmp/bbx15-lifecheck/output/20261215-135754-44752/BalloonBox.app>)与[发行ZIP](</tmp/bbx15-lifecheck/output/20261215-135754-44752/BalloonBox-0.1.0-macOS-arm64-20261215-135754-44752.zip>)。12月15日13:57回执`/tmp/bbx15-lifecheck/logs/release-receipt-9aba287a037b.json`记录版本0.1.0、arm64、最低macOS 26、严格签名校验与ZIP回读通过，ZIP SHA-256：`daa27c4799aa60f237d5572b5800dbcc395cfd9197d932084be82a12bd6f732c`。回执未启动产品App。
 - **已核实范围：**水晶三族同场、D84颜色与旧项目回读及CPU/Metal同帧输出沿用12:19水晶基线；窗口、快捷键与恢复证据见[12月15日接续状态](Continuation-2026-12-15.md)。窗口拖动目标命中、⌘W/⌘H本进程监听、隐藏时渲染停用及视口时钟卸载重挂、sheet关系保持均有本机证据。具名／未命名恢复、单份最新附件和旧项目原件不变通过新进程恢复流程检查。快捷键保留、焦点和旧自定义绑定优先经独立模拟键窗口核对，未验证真实前台键盘分发。
 - **待集中验收：**从当前发行App实际打开后检查上屏窗口拖动、⌘W／⌘H、原生新建确认弹窗「保存／不保存／取消」、实际菜单和焦点，以及HDR显示、iPhone锁屏、Photoshop、Finder／Quick Look、外接文件系统、VoiceOver与触控板。唯一入口为[人工验收](Manual-Acceptance.md)。HEIC和PSD设备样例是红色乳胶旧样例。
 - **物理交接：**本机仍停在12:53安全交接点，等待云端分工结果，不在本机并跑。v3诊断候选、200mm平行棱局部收敛与零穿入检查见接续文档；0.02N局部力补丁仍未验证、未合入主树。整体物理尚未完成。
