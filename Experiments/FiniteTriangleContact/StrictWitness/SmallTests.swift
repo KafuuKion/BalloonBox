@@ -38,7 +38,9 @@ import Foundation
         var bad = first; bad[0].x = .nan
         do { _ = try FineWallIndex(faces:faces,affected:[true,true],queries:[SweptBoxQuery(centres:bad,radii:zero)]); preconditionFailure("nan") } catch WitnessError.invalidInput {}
         bad = first; bad[0].x = 1
-        do { _ = try FineWallIndex(faces:faces,affected:[true,true],queries:[SweptBoxQuery(centres:bad,radii:zero)]); preconditionFailure("domain") } catch WitnessError.outsideWitnessDomain {}
+        let wide = SweptBoxQuery(centres: bad, radii: zero)
+        precondition(FineWallProof.check(faces: faces, affected: [true, true], boxes: [wide],
+                                         start: bad, samples: [bad]) == .proven)
         print("small input and batch binding checks passed")
     }
 }
