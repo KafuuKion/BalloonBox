@@ -813,6 +813,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         var reachedToolPose = true
         // Check one step in an idle, same-gas refinement. The coarse solve gets its usual interactive budget;
         // this short, separately cancellable slice also serves any prefix checks after a witnessed crossing.
+        var sawFineWallCrossing = false
         let fineWall: ShellDent.FineWallCheck?
         if case .shell(let shell) = model, case .shell(let taut) = drawing, sameHeldTools,
            air == request.fromAir, !request.interactive {
@@ -826,6 +827,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 checkUntil = deadline
                 let decision = shell.checkFineWallStep(step, from: taut, outside: held, floor: floor, offset: offset,
                                                        scale: scale, stopped: { clock.now >= deadline || superseded() })
+                if decision == .newCrossing { sawFineWallCrossing = true }
                 countProfiled("fine wall: \(decision)", 1)
                 return decision
             }
@@ -895,6 +897,16 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 lastWrap = nil
             }
             return .clear(air: air, key: key, dropped: obstacles.count < asked)
+        }
+        // A stationary local load with no admissible progress keeps the wall already on screen. A same-gas
+        // failure stops the current refinement in SceneState until the force, inflation or placement changes.
+        if sawFineWallCrossing, asked == 0, let force = request.surfaceForce, !result.converged,
+           lock.withLock({
+               guard let shownDent, shownDent.air == air, shownDent.surfaceForce == force,
+                     !shownDent.draped, !shownDent.usesProjectedContact else { return false }
+               return shownDent.result.wall == result.wall
+           }) {
+            return .failed(air: air, key: key)
         }
         let motions = obstacles.count == asked ? result.motions : [ShellDent.Motion?](repeating: nil, count: asked)
         // A time-sliced drive can leave a held tool short of its place. Use the existing drawing projection to keep the

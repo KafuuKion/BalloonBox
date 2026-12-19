@@ -4023,8 +4023,15 @@ private struct DentContext {
                                         continue
                                     }
                                     // A shorter ray may still pass through the same crossing. Once witnessed, only
-                                    // accept a prefix proved clear. Otherwise return the unchanged current iterate.
-                                    if shortenedFineWallStep && decision != .proven { break }
+                                    // accept a prefix proved clear. With just a local load, try a shorter prefix
+                                    // when the continuous bounds for this one are inconclusive.
+                                    if shortenedFineWallStep && decision != .proven {
+                                        if obstacles.isEmpty, !base.localForces.isEmpty, decision == .unproven {
+                                            factor /= 2
+                                            continue
+                                        }
+                                        break
+                                    }
                                 }
                                 if stop?() == true { break }
                                 swap(&state, &scratch.trial)
