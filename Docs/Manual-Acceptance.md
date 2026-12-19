@@ -1,12 +1,12 @@
 # 人工验收
 
-发行入口：[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-172805.T075SL/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-172805.T075SL/BalloonBox-0.1.0-macOS-arm64-20261219-172805.T075SL.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-172805.T075SL/build-receipt.txt>)。适用于macOS 26及以上的Apple silicon设备，本机ad hoc签名，包含自由内物稳态修复。
+发行入口：[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-192615.BRfq1U/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-192615.BRfq1U/BalloonBox-0.1.0-macOS-arm64-20261219-192615.BRfq1U.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-192615.BRfq1U/build-receipt.txt>)。适用于macOS 26及以上的Apple silicon设备，本机ad hoc签名，包含自由内物稳态修复。
 
 ## 1. 水晶乳胶选择与三族观感
 
-先看[三族同场成片](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/acceptance/crystal/output3/crystal-three-families.png>)，再打开[同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/preview/crystal-three-families.bbprojgz>)。背景为生成的窗框照片，气球为真实渲染。如需重新关联，使用[Round v11](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip>)、[Donut D20 v5](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Donut-D20-v5-OPEN-Physics-Supplement-20261204.zip>)和[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Treble-OPEN-Physics-Supplement-20261204.zip>)交接包。实物参考：[充气商品图](https://i.ebayimg.com/images/g/ZGAAAOSwLgZnxyce/s-l1600.webp)、[未充气商品图](https://i.ebayimg.com/images/g/YrwAAOSwZvhnxyWG/s-l1600.webp)。
+推荐先看调过高光的[同场成片](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/key3fill1_3/crystal-three-families.png>)及[带预览示例项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/key3fill1_3/crystal-three-families-with-preview.bbprojgz>)。这组示例使用主光相对强度3、补光强度倍率1.3，补光配比不变；用户可调整或还原初估。原背景附件未修改，SDR导出映射有变化，全局默认未改变。
 
-首选[同场成片](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/key3fill1_3/crystal-three-families.png>)及[带预览示例项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/key3fill1_3/crystal-three-families-with-preview.bbprojgz>)使用主光相对强度3、补光强度倍率1.3，补光配比不变；用户可调整或还原初估。原背景附件未修改，SDR导出映射有变化，全局默认未改变。
+初估对照：[三族同场成片](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/acceptance/crystal/output3/crystal-three-families.png>)及[同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/preview/crystal-three-families.bbprojgz>)。背景为生成的窗框照片，气球为真实渲染。如需重新关联，使用[Round v11](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip>)、[Donut D20 v5](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Donut-D20-v5-OPEN-Physics-Supplement-20261204.zip>)和[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Treble-OPEN-Physics-Supplement-20261204.zip>)交接包。实物参考：[充气商品图](https://i.ebayimg.com/images/g/ZGAAAOSwLgZnxyce/s-l1600.webp)、[未充气商品图](https://i.ebayimg.com/images/g/YrwAAOSwZvhnxyWG/s-l1600.webp)。
 
 四态图：[排空](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-deflated.png>)、[松弛](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-puffed.png>)、[正常](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-normal.png>)、[最大](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-max.png>)。
 
@@ -26,7 +26,9 @@
 
 ## 3. 充放气、接触和形状
 
-物理候选完成并更新最终发行版后，用三族交接包从「添加对象」选择「导入充放气气球（Round v11、Donut、Treble）…」。逐族运行「排空」至「最大」再放气，观察各阶段的整体轮廓、颈部、卷口与眼部；再用固定物体挡住气球继续充气，移动物体观察接触、倒开和恢复过程。D到P、P到正常、正常到最大各段连贯，无突跳或异常形态；实际操作与画面跟手自然。
+用三族交接包从「添加对象」选择「导入充放气气球（Round v11、Donut、Treble）…」。逐族运行「排空」至「最大」再放气，观察各阶段的整体轮廓、颈部、卷口与眼部；再用固定物体挡住气球继续充气，移动物体观察接触、倒开和恢复过程。D到P、P到正常、正常到最大各段连贯，无突跳或异常形态；实际操作与画面跟手自然。
+
+分别在三族OPEN气球上选点施力，观察持续受力时形变和静置表现；调整参数后分别取消和应用，撤回、重做并保存重开，再清除施力；旋转气球后重新选点，观察选点位置、反馈和操作是否直观。
 
 ## 4. VRM人物观感
 
