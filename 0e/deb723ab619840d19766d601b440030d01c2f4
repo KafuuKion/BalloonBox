@@ -1,0 +1,24 @@
+Docs/BalloonBox-Requirements.md
+  s_1c599c96d6d3d8::t_998896df171f5c 81
+Docs/Continuation-2026-12-19.md
+  s_1c599c96d6d3d8::t_998896df171f5c 3-7,10,12-13
+  s_1c599c96d6d3d8::t_15e88dde7e8051 8-9,11
+Docs/Progress.md
+  s_1c599c96d6d3d8::t_998896df171f5c 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "0edeb723ab619840d19766d601b440030d01c2f4",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
