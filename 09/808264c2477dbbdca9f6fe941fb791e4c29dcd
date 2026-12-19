@@ -1,0 +1,37 @@
+Sources/BalloonBox/WorkspaceView.swift
+  s_1c599c96d6d3d8::t_b3971657d3507f 393-406,465,484-486,614-619
+Sources/BalloonBox/WorkspaceDroppedFile.swift
+  s_1c599c96d6d3d8::t_b3971657d3507f 294-297,341,350-351,394-398
+Sources/BalloonBox/WorkspacePanels.swift
+  s_1c599c96d6d3d8::t_b3971657d3507f 744,748,750,755,757
+Sources/BalloonBox/ShellDent.swift
+  s_1c599c96d6d3d8::t_dddc340b584352 3704-3706,3797,3803,3807,3812,3815-3816,3826,3828,3830,3836,3857,3901,3919,3926,3935
+Sources/BalloonBox/WorkspaceUndoCommands.swift
+  s_1c599c96d6d3d8::t_b3971657d3507f 76-78
+Sources/BalloonBox/WorkspaceDocumentOpenEvents.swift
+  s_1c599c96d6d3d8::t_b3971657d3507f 4-26,30,34,37-90
+  s_1c599c96d6d3d8::t_4621de47584b41 92-98
+Sources/BalloonBox/SceneState.swift
+  s_1c599c96d6d3d8::t_98202f9f8b44d5 1082,1084-1103,1308-1314
+  s_1c599c96d6d3d8::t_378f1372c0c8dd 468-474,581,702,1912,1923-1924,1985,1987-1988,1994-1995
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_1c599c96d6d3d8::t_b3971657d3507f 26-28
+Sources/BalloonBox/SceneDocumentPanels.swift
+  s_1c599c96d6d3d8::t_b3971657d3507f 464,475,479,482,484,486,488,492,494,498
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "09808264c2477dbbdca9f6fe941fb791e4c29dcd",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
