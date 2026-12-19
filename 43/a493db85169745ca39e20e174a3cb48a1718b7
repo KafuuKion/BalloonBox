@@ -1,0 +1,23 @@
+Sources/BalloonBox/ShellDent.swift
+  s_1c599c96d6d3d8::t_6e94a99259dc61 1019-1038,1050-1051,1067,1098-1099,1109
+Sources/BalloonBox/SceneState.swift
+  s_1c599c96d6d3d8::t_6e94a99259dc61 523-524,1109-1111,1130-1133,1178,1292-1298,1300
+Sources/BalloonBox/OpenBalloon.swift
+  s_1c599c96d6d3d8::t_6e94a99259dc61 92,447,451-452,673-685,705
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "43a493db85169745ca39e20e174a3cb48a1718b7",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
