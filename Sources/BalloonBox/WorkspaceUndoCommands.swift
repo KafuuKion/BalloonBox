@@ -1,17 +1,6 @@
 import AppKit
 import SwiftUI
 
-private struct WorkspaceEditSceneKey: FocusedValueKey {
-    typealias Value = SceneState
-}
-
-extension FocusedValues {
-    var workspaceEditScene: SceneState? {
-        get { self[WorkspaceEditSceneKey.self] }
-        set { self[WorkspaceEditSceneKey.self] = newValue }
-    }
-}
-
 @MainActor
 enum WorkspaceUndoCommand: String {
     case undo, redo
@@ -84,7 +73,9 @@ private enum WorkspaceKeyboardFocus {
 }
 
 struct WorkspaceUndoCommands: Commands {
-    @FocusedValue(\.workspaceEditScene) private var scene
+    let documentOpenEvents: WorkspaceDocumentOpenEvents
+
+    private var scene: SceneState? { documentOpenEvents.keyWorkspace?.editScene }
 
     var body: some Commands {
         CommandGroup(replacing: .undoRedo) {

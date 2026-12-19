@@ -291,6 +291,10 @@ final class WorkspaceFileDrop {
     @ObservationIgnored private var keyMonitor: Any?
     @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
     @ObservationIgnored private weak var windowReader: NSView?
+    private(set) var isWorkspaceKey = false
+    var projectFileActions: WorkspaceProjectSaveActions?
+    var editScene: SceneState?
+    var focusPanels: WorkspacePanelActions?
 
     private func setSuspended(_ suspended: Bool) {
         guard isRenderingSuspended != suspended else { return }
@@ -334,6 +338,7 @@ final class WorkspaceFileDrop {
         }
         self.window = window
         hasWindow = window != nil
+        isWorkspaceKey = window?.isKeyWindow == true
         closeDelegate = window.map { window in
             let delegate = WorkspaceCloseDelegate(workspace: self, downstream: window.delegate)
             window.delegate = delegate
@@ -342,7 +347,8 @@ final class WorkspaceFileDrop {
         guard let window else { return }
         let center = NotificationCenter.default
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-                     NSWindow.didBecomeKeyNotification, NSWindow.willCloseNotification, NSApplication.willHideNotification,
+                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.willCloseNotification, NSApplication.willHideNotification,
                      NSApplication.didUnhideNotification] {
             let object: Any? = name == NSApplication.willHideNotification || name == NSApplication.didUnhideNotification ? nil : window
             windowObservers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] note in
@@ -385,6 +391,11 @@ final class WorkspaceFileDrop {
     }
 
     private func visibilityChanged(_ name: Notification.Name) {
+        if name == NSWindow.didResignKeyNotification {
+            isWorkspaceKey = false
+            return
+        }
+        if name == NSWindow.didBecomeKeyNotification { isWorkspaceKey = true }
         if name == NSWindow.willCloseNotification {
             windowReader = nil
             updateWindow(nil)

@@ -465,6 +465,13 @@ final class SceneState {
         }
     }
 
+    /// Placement validation also depends on the currently displayed Round wall. Keep this separate
+    /// from RigidPlacement, whose pose/gas semantics are shared with physics request matching.
+    private struct PlacementValidationInput: Equatable {
+        let placement: RigidPlacement
+        let shownWallRevision: Int?
+    }
+
     /// How a prop presses an inflatable balloon's wall that dents.
     private enum PressMode: Int {
         /// Fixed or dragged: held where it is (BB-D36).
@@ -571,6 +578,7 @@ final class SceneState {
         var props: [UUID: (placement: RigidPlacement, penetrates: Bool)] = [:]
         /// A generic press's displayed shell with refit bounds, built once for every prop it meets.
         var deformation: ImportedRigidContact.Deformation?
+        let shownWallRevision: Int?
     }
 
     fileprivate struct RoundPadSupport: Equatable {
@@ -691,7 +699,7 @@ final class SceneState {
     @ObservationIgnored private var pendingRoundAnchorPlacement: Set<UUID> = []
     @ObservationIgnored private var roundPadSupports: [UUID: RoundPadSupport] = [:]
     private var unresolvedRoundHeldPads: [UUID: RoundHeldPadState] = [:]
-    @ObservationIgnored private var validatedRigidPlacement: [RigidPlacement]?
+    @ObservationIgnored private var validatedRigidPlacement: [PlacementValidationInput]?
     @ObservationIgnored private var runningRoundPlacements: [UUID: RunningRoundPlacement] = [:]
     @ObservationIgnored private var documentOperationDepth = 0
     @ObservationIgnored private var preservesRestoredStep = false
@@ -1070,28 +1078,29 @@ final class SceneState {
         // for one is dropped, not shown, as a request for a gas set meanwhile is, and the next request asks for the props
         // where they are. The gas keeps its rate: the time goes into that request.
         var insidePlaces: [(index: Int, pose: MembranePose)] = []
-        if let key = step.pendingKey, step.pending != nil, case .dent(let dent)? = balloon.dentOutcome(for: key) {
-            if dent.usesProjectedContact, !projectedDentClearsTools(dent, step: step, in: objects) {
-                // Take another solver round from the last iterate if the temporary projection still crosses a tool.
-                // Keeping the requested gas here avoids sending the drive back out while it is still going in.
-                let latest = [dent.air] + dentKey(of: pressing, on: frame)
-                requestDent(at: dent.air, from: air, key: latest, refining: false, continuing: true,
-                            balloon: balloon, object: object, frame: frame, pressing: pressing, step: &step)
-                return (nil, false, false)
-            }
-            if let places = placesInside(dent, of: balloon, asked: step.pendingProps, frame: frame, in: objects) {
-                insidePlaces = places
-            } else {
-                // Keep the wall and retry this gas from the shown state, with the prop where it is now.
-                step.pendingKey = nil
-                step.pending = nil
-                balloon.cancelDentRequest()
-                return requestDentRetry(at: dent.air, from: air, object: object, balloon: balloon,
-                                        frame: frame, pressing: pressing, step: &step)
-            }
-        }
         if let key = step.pendingKey, step.pending != nil {
+            // The worker can finish between two reads. Validate and publish the same snapshot.
             guard let outcome = balloon.dentOutcome(for: key) else { return (nil, false, false) }
+            if case .dent(let dent) = outcome {
+                if dent.usesProjectedContact, !projectedDentClearsTools(dent, step: step, in: objects) {
+                    // Take another solver round from the last iterate if the temporary projection still crosses a tool.
+                    // Keeping the requested gas here avoids sending the drive back out while it is still going in.
+                    let latest = [dent.air] + dentKey(of: pressing, on: frame)
+                    requestDent(at: dent.air, from: air, key: latest, refining: false, continuing: true,
+                                balloon: balloon, object: object, frame: frame, pressing: pressing, step: &step)
+                    return (nil, false, false)
+                }
+                if let places = placesInside(dent, of: balloon, asked: step.pendingProps, frame: frame, in: objects) {
+                    insidePlaces = places
+                } else {
+                    // Keep the wall and retry this gas from the shown state, with the prop where it is now.
+                    step.pendingKey = nil
+                    step.pending = nil
+                    balloon.cancelDentRequest()
+                    return requestDentRetry(at: dent.air, from: air, object: object, balloon: balloon,
+                                            frame: frame, pressing: pressing, step: &step)
+                }
+            }
             step.pendingKey = nil
             step.pending = nil
             switch outcome {
@@ -1296,8 +1305,13 @@ final class SceneState {
                                     pressing: [(prop: SceneObject, mode: PressMode)]) -> Bool {
         let sameGesture = manipulatedID != nil && step.pendingManipulation == manipulatedID &&
             step.pendingManipulationSequence == manipulationSequence
-        let wallWasReleased = step.pendingManipulation == balloon.id && !sameGesture
-        let wallCanMove = (!balloon.fixed && !wallWasReleased) ||
+        // An equal placement does not make an old held sample part of a later gesture.
+        // This also frees the same key for a new request after release or re-grab.
+        if !sameGesture, let previous = step.pendingManipulation,
+           previous == balloon.id || step.pendingProps.contains(where: { $0.id == previous }) {
+            return false
+        }
+        let wallCanMove = !balloon.fixed ||
             (sameGesture && manipulatedID == balloon.id && step.pendingProps.allSatisfy({ $0.mode == .held }))
         guard step.pendingFrame == frame || wallCanMove
         else { return false }
@@ -1895,7 +1909,7 @@ final class SceneState {
         let previewIDs = Set(previewBalloons.map(\.id))
         if balloons == nil && importedMembranes.isEmpty && importedDoublePresses.isEmpty && !showsForce && !showsAnchor {
             // A newly linked mesh has a new model identity even at the same pose.
-            let inputs = physical.compactMap { object -> RigidPlacement? in
+            let inputs = physical.compactMap { object -> PlacementValidationInput? in
                 let importedCollider: Bool
                 if case .imported(let model) = object.kind {
                     importedCollider = model.rigidContact != nil
@@ -1906,7 +1920,8 @@ final class SceneState {
                         (checksImportedBalloons && (object.kind == .box || object.kind == .sphere)) ||
                         (checksRigidProps && !object.isBalloon && object.supportsFixing)
                 else { return nil }
-                return RigidPlacement(object)
+                return PlacementValidationInput(placement: RigidPlacement(object),
+                    shownWallRevision: object.kind.roundOpenBalloon?.shown.revision)
             }
             guard inputs != validatedRigidPlacement else { return }
             validatedRigidPlacement = inputs
@@ -1967,14 +1982,17 @@ final class SceneState {
                         for edit in displayed.edits { positions[edit.index] = edit.position }
                     }
                 }
+                let shownWallRevision = balloon.kind.roundOpenBalloon?.shown.revision
                 var tested = RunningRoundPlacement(shell: placement, basePositions: basePositions, display: display,
-                                                   appliesDisplay: appliesDisplay)
+                                                   appliesDisplay: appliesDisplay,
+                                                   shownWallRevision: shownWallRevision)
                 // Dragging one object, paused or running, can leave other tools in expensive
                 // steady contact. A model, pose or deformation change makes the old pair result inapplicable.
                 let previousProps: [UUID: (placement: RigidPlacement, penetrates: Bool)]
                 if let previous = previousRoundPlacements[balloon.id], previous.shell == placement,
                    previous.basePositions == basePositions, previous.display == display,
-                   previous.appliesDisplay == appliesDisplay {
+                   previous.appliesDisplay == appliesDisplay,
+                   previous.shownWallRevision == shownWallRevision {
                     previousProps = previous.props
                     tested.deformation = previous.deformation
                 } else {

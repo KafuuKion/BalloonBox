@@ -119,7 +119,6 @@ struct BalloonWorkspaceView: View {
 
     private var fileDropWindow: some View {
         WorkspaceDropWindow(drop: fileDrop)
-            .focusedSceneValue(\.workspaceProjectSave, projectSaveActions)
             .onReceive(Self.systemOpenReadiness) { _ in
                 Task { @MainActor in updateFileReadiness() }
             }
@@ -391,8 +390,20 @@ struct BalloonWorkspaceView: View {
         .onChange(of: objectExportTask == nil && !editingBusy, initial: true) { _, canExport in
             panelAvailability.canExport = canExport
         }
-        .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
-        .focusedSceneValue(\.workspaceFocusPanels, editingBusy || filePickerVisible ? nil : panelActions)
+        .onChange(of: !workspaceCommandsBusy && !filePickerVisible, initial: true) { _, available in
+            fileDrop.editScene = available ? state : nil
+        }
+        .onChange(of: !editingBusy && !filePickerVisible, initial: true) { _, available in
+            fileDrop.focusPanels = available ? panelActions : nil
+            documentOpenEvents.refreshWorkspaceMenus()
+        }
+        .onChange(of: canPerformProjectCommands, initial: true) { _, available in
+            fileDrop.projectFileActions = available ? projectSaveActions : nil
+            documentOpenEvents.refreshWorkspaceMenus()
+        }
+        .onChange(of: fileDrop.isWorkspaceKey, initial: true) { _, _ in
+            documentOpenEvents.refreshWorkspaceMenus()
+        }
         .disabled(editingBusy)
         .background(fileDropWindow)
         .onDrop(of: [.fileURL], isTargeted: $fileDropTargeted, perform: receiveDroppedFiles)
@@ -451,6 +462,7 @@ struct BalloonWorkspaceView: View {
             fileDrop.prepareDeparture = prepareWorkspaceDeparture
             fileDrop.onWorkspaceHide = checkpointOnHide
             documentOpenEvents.workspace = fileDrop
+            Task { @MainActor in documentOpenEvents.refreshWorkspaceMenus() }
             if recovery.beginStartup() {
                 Task { @MainActor in await restoreWorkspaceAtStartup() }
             }
@@ -469,6 +481,9 @@ struct BalloonWorkspaceView: View {
         .onDisappear {
             if documentOpenEvents.workspace === fileDrop { documentOpenEvents.workspace = nil }
             fileDrop.prepareDeparture = nil
+            fileDrop.projectFileActions = nil
+            fileDrop.editScene = nil
+            fileDrop.focusPanels = nil
             fileDrop.onWorkspaceHide = nil
             recovery.cancelScheduled()
             fileDrop.task?.cancel()
@@ -596,10 +611,12 @@ struct BalloonWorkspaceView: View {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    private var projectSaveActions: WorkspaceProjectSaveActions? {
-        guard !editingBusy, !filePickerVisible, !staticAssetCatalogVisible,
-              fileDrop.window?.attachedSheet == nil else { return nil }
-        return WorkspaceProjectSaveActions(new: { Task { await newScene() } },
+    private var canPerformProjectCommands: Bool {
+        !editingBusy && !filePickerVisible && !staticAssetCatalogVisible && fileDrop.window?.attachedSheet == nil
+    }
+
+    private var projectSaveActions: WorkspaceProjectSaveActions {
+        WorkspaceProjectSaveActions(new: { Task { await newScene() } },
                                            open: { Task { await openScene() } },
                                            save: { Task { await saveScene() } },
                                            saveAs: { Task { await saveScene(choosingFile: true) } },

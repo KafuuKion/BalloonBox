@@ -739,38 +739,23 @@ struct WorkspaceWindowDragArea: NSViewRepresentable {
     }
 }
 
-private struct WorkspaceFocusPanelsKey: FocusedValueKey {
-    typealias Value = WorkspacePanelActions
-}
-
-extension FocusedValues {
-    var workspaceFocusPanels: WorkspacePanelActions? {
-        get { self[WorkspaceFocusPanelsKey.self] }
-        set { self[WorkspaceFocusPanelsKey.self] = newValue }
-    }
-}
-
 struct WorkspaceFocusCommands: Commands {
     private static let f6 = KeyEquivalent("\u{F709}")
-    @FocusedValue(\.workspaceFocusPanels) private var panels
+    let documentOpenEvents: WorkspaceDocumentOpenEvents
 
     var body: some Commands {
         CommandMenu("工作区") {
-            Button("聚焦下一工作区区域") { panels?.moveKeyboardFocus(in: NSApp.keyWindow, forward: true) }
+            Button(WorkspaceMenuCommand.focusNext.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.focusNext) }
                 .keyboardShortcut(Self.f6, modifiers: [])
-                .disabled(panels == nil)
-            Button("聚焦上一工作区区域") { panels?.moveKeyboardFocus(in: NSApp.keyWindow, forward: false) }
+            Button(WorkspaceMenuCommand.focusPrevious.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.focusPrevious) }
                 .keyboardShortcut(Self.f6, modifiers: .shift)
-                .disabled(panels == nil)
             Divider()
             // The floating panels have no split view, so the system's sidebar item may not appear; these keep
             // the documented ⌥⌘S and add ⌥⌘I, the inspector key of Pages and Keynote.
-            Button("显示或隐藏场景层级") { panels?.toggle(.scene) }
+            Button(WorkspaceMenuCommand.toggleScene.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.toggleScene) }
                 .keyboardShortcut("s", modifiers: [.command, .option])
-                .disabled(panels == nil)
-            Button("显示或隐藏检查器") { panels?.toggle(.inspector) }
+            Button(WorkspaceMenuCommand.toggleInspector.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.toggleInspector) }
                 .keyboardShortcut("i", modifiers: [.command, .option])
-                .disabled(panels == nil)
         }
     }
 }

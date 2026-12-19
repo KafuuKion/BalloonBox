@@ -460,19 +460,8 @@ struct WorkspaceProjectSaveActions {
     let togglePhotography: @MainActor () -> Void
 }
 
-private struct WorkspaceProjectSaveKey: FocusedValueKey {
-    typealias Value = WorkspaceProjectSaveActions
-}
-
-extension FocusedValues {
-    var workspaceProjectSave: WorkspaceProjectSaveActions? {
-        get { self[WorkspaceProjectSaveKey.self] }
-        set { self[WorkspaceProjectSaveKey.self] = newValue }
-    }
-}
-
 struct WorkspaceProjectFileCommands: Commands {
-    @FocusedValue(\.workspaceProjectSave) private var actions
+    let documentOpenEvents: WorkspaceDocumentOpenEvents
 
     private func shortcut(_ key: String, modifiers: NSEvent.ModifierFlags,
                           swiftModifiers: EventModifiers) -> KeyboardShortcut? {
@@ -483,40 +472,31 @@ struct WorkspaceProjectFileCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("新建项目") { actions?.new() }
+            Button(WorkspaceMenuCommand.new.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.new) }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(actions == nil)
         }
         CommandGroup(after: .newItem) {
-            Button("打开项目…") { actions?.open() }
+            Button(WorkspaceMenuCommand.open.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.open) }
                 .keyboardShortcut(shortcut("o", modifiers: .command, swiftModifiers: .command))
-                .disabled(actions == nil)
             Divider()
-            Button("导入充放气气球（Round v11、Donut、Treble）…") { actions?.importOpenBalloon() }
+            Button(WorkspaceMenuCommand.openBalloon.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.openBalloon) }
                 .keyboardShortcut(shortcut("o", modifiers: [.command, .shift], swiftModifiers: [.command, .shift]))
-                .disabled(actions == nil)
-            Button("导入照片背景…") { actions?.importPhoto() }
+            Button(WorkspaceMenuCommand.photo.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.photo) }
                 .keyboardShortcut(shortcut("o", modifiers: [.command, .option], swiftModifiers: [.command, .option]))
-                .disabled(actions == nil)
-            Button("导入3D物体…") { actions?.importModel() }
+            Button(WorkspaceMenuCommand.model.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.model) }
                 .keyboardShortcut(shortcut("m", modifiers: [.command, .shift], swiftModifiers: [.command, .shift]))
-                .disabled(actions == nil)
-            Button("添加气球") { actions?.addBalloon() }
+            Button(WorkspaceMenuCommand.addBalloon.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.addBalloon) }
                 .keyboardShortcut(shortcut("b", modifiers: [.command, .shift], swiftModifiers: [.command, .shift]))
-                .disabled(actions == nil)
         }
         CommandGroup(replacing: .saveItem) {
-            Button("保存项目") { actions?.save() }
+            Button(WorkspaceMenuCommand.save.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.save) }
                 .keyboardShortcut("s", modifiers: .command)
-                .disabled(actions == nil)
-            Button("另存项目…") { actions?.saveAs() }
+            Button(WorkspaceMenuCommand.saveAs.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.saveAs) }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(actions == nil)
         }
         CommandMenu("摄影") {
-            Button("显示或隐藏摄影预览") { actions?.togglePhotography() }
+            Button(WorkspaceMenuCommand.photography.rawValue) { documentOpenEvents.performWorkspaceMenuCommand(.photography) }
                 .keyboardShortcut(shortcut("p", modifiers: [.command, .option], swiftModifiers: [.command, .option]))
-                .disabled(actions == nil)
         }
     }
 }

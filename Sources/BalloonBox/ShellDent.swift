@@ -3701,7 +3701,9 @@ private struct DentContext {
         var done = converged(scratch.system, scratch.current)
         let factorizer = topology.factorizer
         let nnz = pattern.rowIndices.count
-        while !done && iterations < 100 && Date().timeIntervalSince(began) < budget && !(stop?() ?? false) {
+        // Prep and initial assemblies share the solve budget but cannot replace its first Newton trial. A current,
+        // uncancelled request gets one step even when that setup used the whole slice; all following steps remain timed.
+        while !done && iterations < 100 && (iterations == 0 || Date().timeIntervalSince(began) < budget) && !(stop?() ?? false) {
             iterations += 1
             let p = atmosphere * (air / scratch.system.volume - 1)
             var diagonal = 0.0
@@ -3792,26 +3794,26 @@ private struct DentContext {
             // else no damping and bisection below it. `refused` is the highest rung known refused, -1 if none.
             func climb(from d: Double, hint: Double, refused known: Int) -> (damping: Double, step: [Double])? {
                 var rungs = [d]
-                while raised(rungs[rungs.count - 1]) < 1e9 { rungs.append(raised(rungs[rungs.count - 1])) }
+                while raised(rungs[rungs.count - 1]) < 1e9 && !(stop?() ?? false) { rungs.append(raised(rungs[rungs.count - 1])) }
                 var refused = known, taken = rungs.count, steps: [Int: [Double]] = [:]
                 func probe(_ i: Int) {
                     if tried(rungs[i]) { steps[i] = scratch.step; taken = Swift.min(taken, i) } else { refused = Swift.max(refused, i) }
                 }
                 let h = Swift.max(hint > 0 ? rungs.firstIndex { $0 >= hint } ?? rungs.count - 1 : 0, refused + 1)
-                if h - 1 > refused { probe(h - 1) }
+                if h - 1 > refused && !(stop?() ?? false) { probe(h - 1) }
                 if taken == rungs.count {
                     // Up from the hint 1, 2, 4… rungs at a time, the top rung last.
                     var i = h, gap = 1
-                    while taken == rungs.count && refused < rungs.count - 1 {
+                    while taken == rungs.count && refused < rungs.count - 1 && !(stop?() ?? false) {
                         probe(Swift.min(i, rungs.count - 1))
                         i += gap
                         gap *= 2
                     }
-                } else if refused < 0 && taken > 0 {
+                } else if !(stop?() ?? false) && refused < 0 && taken > 0 {
                     probe(0)
                 }
-                while taken < rungs.count && taken - refused > 1 { probe((refused + taken) / 2) }
-                guard taken < rungs.count else { return nil }
+                while taken < rungs.count && taken - refused > 1 && !(stop?() ?? false) { probe((refused + taken) / 2) }
+                guard !(stop?() ?? false), taken < rungs.count else { return nil }
                 topology.climbed = rungs[taken]
                 return (rungs[taken], steps[taken]!)
             }
@@ -3821,17 +3823,17 @@ private struct DentContext {
             // (IPOPT; BB-D37), else where the last climb ended.
             var known: (damping: Double, step: [Double])?
             if iterations == 1 {
-                if tried(0) {
+                if !(stop?() ?? false), tried(0) {
                     known = (0, scratch.step)
-                } else if filter(), tried(0) {
+                } else if !(stop?() ?? false), filter(), !(stop?() ?? false), tried(0) {
                     known = (0, scratch.step)
-                } else {
+                } else if !(stop?() ?? false) {
                     known = climb(from: 0, hint: guess > 0 ? guess : topology.climbed, refused: 0)
                 }
                 damping = known?.damping ?? 1e9
             }
             var accepted = false, settled = false
-            while damping < 1e9 {
+            while damping < 1e9 && !(stop?() ?? false) {
                 if let known, known.damping == damping {
                     scratch.step.withUnsafeMutableBytes { d in
                         known.step.withUnsafeBytes { s in
@@ -3852,6 +3854,7 @@ private struct DentContext {
                     }
                 }
                 known = nil
+                if stop?() == true { break }
                 let slope = dot(scratch.step, scratch.current)
                 let rCount = region.count, sRows = pattern.shiftRows
                 scratch.step.withUnsafeBufferPointer { sBuf in
@@ -3895,7 +3898,7 @@ private struct DentContext {
                 }
                 var factor = profiled("ccd") { context.safeFraction(state, scratch.move, scratch: scratch) }
                 let first = factor
-                while factor >= first / 64 && factor > 1e-14 {
+                while factor >= first / 64 && factor > 1e-14 && !(stop?() ?? false) {
                     state.dent.withUnsafeBufferPointer { sdBuf in
                         scratch.move.dent.withUnsafeBufferPointer { mdBuf in
                             scratch.trial.dent.withUnsafeMutableBufferPointer { tdBuf in
@@ -3913,12 +3916,14 @@ private struct DentContext {
                         }
                     }
                     if profiled("assemble", { context.assembleInto(scratch.trial, hessian: true, system: &scratch.trialSystem, scratch: scratch) }) {
+                        if stop?() == true { break }
                         let gas = atmosphere * ((scratch.trialSystem.volume - scratch.system.volume)
                             - air * Foundation.log1p((scratch.trialSystem.volume - scratch.system.volume) / scratch.system.volume))
                         let change = scratch.trialSystem.energy - scratch.system.energy + gas
                         let roundoff = 1e-13 * (abs(scratch.system.energy) + atmosphere * scratch.system.volume)
                         if change <= 1e-4 * factor * cap * slope {
                             writeResidual(from: scratch.trialSystem, into: &scratch.trialResidual)
+                            if stop?() == true { break }
                             swap(&state, &scratch.trial)
                             swap(&scratch.system, &scratch.trialSystem)
                             swap(&scratch.current, &scratch.trialResidual)
@@ -3927,6 +3932,7 @@ private struct DentContext {
                         } else if abs(change) <= roundoff {
                             writeResidual(from: scratch.trialSystem, into: &scratch.trialResidual)
                             if norm(scratch.trialResidual) < norm(scratch.current) {
+                                if stop?() == true { break }
                                 swap(&state, &scratch.trial)
                                 swap(&scratch.system, &scratch.trialSystem)
                                 swap(&scratch.current, &scratch.trialResidual)
