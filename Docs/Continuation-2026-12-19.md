@@ -1,5 +1,16 @@
 # 2026-12-19接续状态
 
+## 20:04物理重构暂停
+
+用户最新指示：为其他项目留额度，暂停物理重构，等待明确恢复。Git生产基线`4a98e77`，文档基线`a53118b`，本轮试验未合入，旧发行保留。候选原件及校验清单位于[暂停资料](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/physics/paused-2004/>)，各线入口：[Round](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/physics/paused-2004/bbx20/round/README.md>)、[Donut和Treble内膜](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/physics/paused-2004/bbx20/shell/HANDOFF.md>)、[Treble压板](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/physics/paused-2004/bbx20/join/HANDOFF.md>)、[独立去恒力试验](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/physics/equilibrium/README.md>)。
+
+- Round Gamma零穿壁和脱腔，但D实际粗腔11.246L，静置后9.686L，未充分包裹；Normal后粗腔16.328L、物理气体15.441L，尚未实现气压抬升。`shared`联立求解源码及探针尚未编译；恢复后先按Round交接修探针并做最小验证。
+- Donut和Treble卷口接缝调整后识别到内膜相交，活动内膜0.02N试验14秒仍未收敛，`candidate-inner-live.log.summary.txt`退出码1反映两族未收敛；拾点、重开和卸载单项通过。卷口与活动内膜为不同部分。恢复后先按内膜交接复核归档、长时观察和精确接触。
+- Treble组合压板试验32秒未达MAX即超时撤板，未完成持压验收，撤板后求解器返回crossing，不能视为已发布穿墙，并出现跳变；先修触发并查原因。独立去恒力试验两族达到MAX并持压4秒，求解仍未收敛，撤板墙面单次大幅更新；其结论与组合试验分别记录。
+
+持久根中`bbx20/`对应`/tmp/bbx20`，`bbx19-support/`保存`/tmp/bbx19`的必要脚本和入口，各自有`SHA256SUMS`。恢复时如`/tmp`已清除，从`4a98e77`以`git archive`干净重建隔离树，覆盖持久资料中的候选源码和诊断，勿复用不存在的旧对象；有效拟合缓存在[fit-cache](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/fit-cache>)，三族原件在[originals](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals>)。恢复后单次单项、2核低优先级、4-6GiB限载；诊断不编入产品。
+
+
 更新时间：2026-12-19。产品源码本地提交`4a98e778938229b6bef9e73e4e6735db036e4756`，上次远端基点`d676b993c05d5c6911d2b7bb540b17c8903aafa1`。
 
 ## 本轮接续
