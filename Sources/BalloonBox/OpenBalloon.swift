@@ -228,6 +228,12 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         return undentedMesh(air: air)
     }
 
+    /// A viewport can use a dent immediately. If it needs to build an undented mesh, this revision
+    /// belongs to the same selection of the display source and can be checked after that work.
+    func viewportSample(air: Double) -> (revision: Int, dentMesh: PhotoMesh?) {
+        lock.withLock { (dentRevision, shownDent?.air == air ? shownDent?.mesh : nil) }
+    }
+
     /// Both walls at `air` without a dent.
     func undentedMesh(air: Double) -> PhotoMesh? {
         undentedMeshes(air: air)?.scene

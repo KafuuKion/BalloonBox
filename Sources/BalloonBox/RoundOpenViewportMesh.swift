@@ -14,7 +14,8 @@ final class RoundOpenViewportMesh {
 
     let entity: ModelEntity
     private let mesh: LowLevelMesh
-    private let indexCount: Int
+    private let indices: [UInt32]
+    private let vertexCount: Int
     private let latexFaces: PhotoMesh.LatexFaces?
     private let originalMaterial: any Material
     private var crystal: PhotoCrystalLatex?
@@ -22,35 +23,47 @@ final class RoundOpenViewportMesh {
     private var bounds = BoundingBox(min: .zero, max: .zero)
     /// The gas the shown vertices were built for, and the balloon's dent count then (BB-D36).
     private(set) var air: Double
-    private var dentRevision = 0
+    private var dentRevision: Int
+    private weak var balloonSource: OpenBalloon?
     private var building = false
     private var wanted: (air: Double, balloon: OpenBalloon)?
 
-    /// Builds the mesh for `air` away from the main actor and shows it when done. While a build runs,
-    /// only the newest request waits; older ones are dropped, so the display trails the gas by one build.
-    /// A new dent shown at the same gas is built too.
+    /// Build an undented mesh away from the main actor. At one revision the display may lag the
+    /// changing gas by one build. A dent already has a display mesh and can supersede that work.
     func request(air: Double, from balloon: OpenBalloon) {
-        let current = air == self.air && balloon.shown.revision == dentRevision
-        wanted = current && !building ? nil : (air, balloon)
-        guard !building, let next = wanted else { return }
-        wanted = nil
+        let sample = balloon.viewportSample(air: air)
+        let current = balloonSource === balloon && air == self.air && sample.revision == dentRevision
+        wanted = building ? (air, balloon) : nil
+        guard !current else { return }
+        if let dent = sample.dentMesh {
+            apply(dent, air: air, revision: sample.revision, from: balloon)
+            return
+        }
+        guard !building else { return }
         building = true
         Task { [weak self] in
-            let (mesh, revision) = await Task.detached(priority: .userInitiated) {
-                let revision = next.balloon.shown.revision
-                return (next.balloon.mesh(air: next.air), revision)
-            }.value
+            let mesh = await Task.detached(priority: .userInitiated) { balloon.undentedMesh(air: air) }.value
             guard let self else { return }
+            let latest = self.wanted
+            self.wanted = nil
             self.building = false
-            if let mesh {
-                self.update(mesh, air: next.air, easing: revision != self.dentRevision)
-                self.dentRevision = revision
+            let sameSource = latest.map { $0.balloon === balloon } ?? true
+            let returnedToCurrent = latest?.air == self.air && self.balloonSource === balloon &&
+                self.dentRevision == sample.revision && air != self.air
+            if let mesh, sameSource, !returnedToCurrent, balloon.viewportSample(air: air).revision == sample.revision {
+                self.apply(mesh, air: air, revision: sample.revision, from: balloon)
             }
-            if let again = self.wanted { self.request(air: again.air, from: again.balloon) }
+            if let latest { self.request(air: latest.air, from: latest.balloon) }
         }
     }
 
-    init(_ source: PhotoMesh, air: Double, material: any Material) throws {
+    private func apply(_ mesh: PhotoMesh, air: Double, revision: Int, from balloon: OpenBalloon) {
+        guard update(mesh, air: air, easing: revision != dentRevision && balloonSource === balloon) else { return }
+        balloonSource = balloon
+        dentRevision = revision
+    }
+
+    init(_ source: PhotoMesh, air: Double, revision: Int, from balloon: OpenBalloon, material: any Material) throws {
         let layout = LowLevelMesh.Layout(bufferIndex: 0, bufferStride: MemoryLayout<Vertex>.stride)
         let attributes: [LowLevelMesh.Attribute] = [
             .init(semantic: .position, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.position) ?? 0),
@@ -59,7 +72,10 @@ final class RoundOpenViewportMesh {
         let descriptor = LowLevelMesh.Descriptor(vertexCapacity: source.positions.count, vertexAttributes: attributes,
                                                  vertexLayouts: [layout], indexCapacity: source.indices.count)
         mesh = try LowLevelMesh(descriptor: descriptor)
-        indexCount = source.indices.count
+        indices = source.indices
+        vertexCount = source.positions.count
+        dentRevision = revision
+        balloonSource = balloon
         latexFaces = source.latexFaces
         originalMaterial = material
         previewThickness = source.representativeWallThickness
@@ -78,8 +94,8 @@ final class RoundOpenViewportMesh {
     /// rather than jump at each. A new gas without a new dent (pumping in the open, a paused target) is shown at once.
     static let easeTime = 0.2
 
-    func update(_ source: PhotoMesh, air: Double, easing: Bool = false) {
-        guard source.indices.count == indexCount else { return }
+    private func update(_ source: PhotoMesh, air: Double, easing: Bool) -> Bool {
+        guard source.positions.count == vertexCount, source.indices == indices else { return false }
         ease?.cancel()
         ease = nil
         self.air = air
@@ -91,7 +107,7 @@ final class RoundOpenViewportMesh {
         let target = Self.vertices(of: source)
         guard easing, shown.count == target.count else {
             show(target)
-            return
+            return true
         }
         // From where the wall is shown now, so a dent landing mid-way carries on without a step.
         let from = shown, began = Date()
@@ -106,6 +122,7 @@ final class RoundOpenViewportMesh {
                 try? await Task.sleep(for: .milliseconds(8))
             }
         }
+        return true
     }
 
     private static func vertices(of source: PhotoMesh) -> [Vertex] {
@@ -160,11 +177,11 @@ final class RoundOpenViewportMesh {
 
     private func updateParts() {
         guard crystal != nil, let latexFaces else {
-            mesh.parts.replaceAll([.init(indexOffset: 0, indexCount: indexCount, materialIndex: 0, bounds: bounds)])
+            mesh.parts.replaceAll([.init(indexOffset: 0, indexCount: indices.count, materialIndex: 0, bounds: bounds)])
             return
         }
         let ranges = latexFaces.rolledLip + [latexFaces.innerWall]
-        let cuts = Set([0, indexCount / 3] + ranges.flatMap { [$0.lowerBound, $0.upperBound] }).sorted()
+        let cuts = Set([0, indices.count / 3] + ranges.flatMap { [$0.lowerBound, $0.upperBound] }).sorted()
         let parts: [LowLevelMesh.Part] = zip(cuts, cuts.dropFirst()).compactMap { first, end in
             let role = latexFaces.role(at: first)
             guard role != .innerControl else { return nil }

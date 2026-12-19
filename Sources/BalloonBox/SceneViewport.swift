@@ -1205,10 +1205,14 @@ final class WorkspaceARView: ARView {
             root.addChild(model.makeEntity())
         case .roundOpen(let balloon):
             // Its picking box follows the gas; see RoundOpenViewportMesh.
-            if let air = object.inflation?.air, let mesh = balloon.mesh(air: air),
-               let visual = try? RoundOpenViewportMesh(mesh, air: air, material: balloonMaterial()) {
-                root.addChild(visual.entity)
-                roundOpenVisuals[object.id] = visual
+            if let air = object.inflation?.air {
+                let sample = balloon.viewportSample(air: air)
+                if let mesh = sample.dentMesh ?? balloon.undentedMesh(air: air),
+                   let visual = try? RoundOpenViewportMesh(mesh, air: air, revision: sample.revision, from: balloon,
+                                                           material: balloonMaterial()) {
+                    root.addChild(visual.entity)
+                    roundOpenVisuals[object.id] = visual
+                }
             }
         case .vrm:
             return root  // The avatar frame bridge manages its entity and picking shapes.
