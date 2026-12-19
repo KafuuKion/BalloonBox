@@ -1,0 +1,22 @@
+Docs/Continuation-2026-12-19.md
+  s_1c599c96d6d3d8::t_3e0098b2144aea 3,7,29
+  s_1c599c96d6d3d8::t_6fcfb31c627283 33
+Docs/Manual-Acceptance.md
+  s_1c599c96d6d3d8::t_3e0098b2144aea 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "4b011759c9e959313f45a35632c4416796aee679",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
