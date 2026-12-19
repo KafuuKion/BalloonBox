@@ -1,0 +1,23 @@
+Sources/BalloonBox/RoundOpenViewportMesh.swift
+  s_1c599c96d6d3d8::t_d466ea5856e4de 17-18,26-27,31-32,34-42,45,47-48,50-54,56,60-66,75-78,97-98,110,125,180,184
+Sources/BalloonBox/SceneViewport.swift
+  s_1c599c96d6d3d8::t_d466ea5856e4de 1208-1215
+Sources/BalloonBox/OpenBalloon.swift
+  s_1c599c96d6d3d8::t_d466ea5856e4de 231-236
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "11f8bdff453055b3ed67c71a3a11394970140e58",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
