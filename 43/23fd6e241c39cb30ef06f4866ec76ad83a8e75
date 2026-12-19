@@ -1,0 +1,83 @@
+Docs/Scene-Document.md
+  s_1c599c96d6d3d8::t_572508dd367f86 27
+Sources/BalloonBox/PropRigidDynamics.swift
+  s_1c599c96d6d3d8::t_601e6e20e5395f 664-676
+  s_1c599c96d6d3d8::t_67b427b79f865f 379-380,393-395,405-411,437-443
+Sources/BalloonBox/ProjectActionHistory.swift
+  s_1c599c96d6d3d8::t_f25aac049e45f4 396-399
+Sources/BalloonBox/OpenBalloon.swift
+  s_1c599c96d6d3d8::t_601e6e20e5395f 110-111,527-531,536-538,543-544,791-799
+  s_1c599c96d6d3d8::t_486d31a0e8ff58 203-206
+  s_1c599c96d6d3d8::t_ba71ebb5eb5e4e 381-382
+  s_1c599c96d6d3d8::t_316e8ae52a02f8 746
+  s_1c599c96d6d3d8::t_505ab1160729fe 758-759
+  s_1c599c96d6d3d8::t_7f4b47b0c1e33c 85-101,459-463,486-500,760-767,929-930
+  s_1c599c96d6d3d8::t_929915b45d5f9b 456-458,477,747-755
+Sources/BalloonBox/SceneViewport.swift
+  s_1c599c96d6d3d8::t_f25aac049e45f4 2589-2591
+Sources/BalloonBox/SceneDocument.swift
+  s_1c599c96d6d3d8::t_b2d34765bbcaa7 634
+  s_1c599c96d6d3d8::t_cd545f838880c2 516-520,531-532,548,633
+  s_1c599c96d6d3d8::t_8cbda7d08a002b 40,889-890,1029
+Sources/BalloonBox/FineWallIndex.swift
+  s_1c599c96d6d3d8::t_1cff0b5ea6b0a1 294-295,367,371,374-378,382,392-393,399,420-430,432-441
+  s_1c599c96d6d3d8::t_4d5db3ce3dd0ea 368,411-413
+  s_1c599c96d6d3d8::t_16379e1bc56605 4,362-366,369-370,372-373,379-381,383-391,394-398,400-410,414-419,443-452
+  s_1c599c96d6d3d8::t_18d553875aec3b 48,51-52,431,442
+Sources/BalloonBox/SceneState.swift
+  s_1c599c96d6d3d8::t_f25aac049e45f4 3444-3447
+  s_1c599c96d6d3d8::t_36ffb8fdc6125d 1253-1254
+  s_1c599c96d6d3d8::t_6d412aaf63ef90 990-991,996,1005
+  s_1c599c96d6d3d8::t_d08922af28b279 3988-3994,4019
+  s_1c599c96d6d3d8::t_601e6e20e5395f 393-395,530,539,545,547-557,563-565,1137,1263-1264,1290,1298-1299,1304,1322,1325,1330-1347,1349,3927-3930
+README.md
+  s_1c599c96d6d3d8::t_09afbafb3f739d 63-65
+Sources/BalloonBox/ShellOpenMotionBounds.swift
+  s_1c599c96d6d3d8::t_3384449db51fa5 1-225
+Sources/BalloonBox/WorkspaceView.swift
+  s_1c599c96d6d3d8::t_f25aac049e45f4 2420
+Sources/BalloonBox/ShellOpenDisplay.swift
+  s_1c599c96d6d3d8::t_084c6728b6bdd2 641-645,647
+  s_1c599c96d6d3d8::t_7451ba74a09466 626-640,646,650-681
+  s_1c599c96d6d3d8::t_1cff0b5ea6b0a1 648
+  s_1c599c96d6d3d8::t_cd9617d57f5cec 649
+Sources/BalloonBox/OpenBalloonDrawingFloor.swift
+  s_1c599c96d6d3d8::t_3384449db51fa5 5-6,11
+Sources/BalloonBox/OpenSurfaceForceEditor.swift
+  s_1c599c96d6d3d8::t_8c20ef5000bf64 73,96-108,116-117,129
+  s_1c599c96d6d3d8::t_cda9592cc86935 36-38
+  s_1c599c96d6d3d8::t_6fe37091e56d4d 63-67
+  s_1c599c96d6d3d8::t_050bd3de4d8ac1 7,42-56,78-95,109-115,118-128,130-145
+Sources/BalloonBox/ShellDent.swift
+  s_1c599c96d6d3d8::t_601e6e20e5395f 1046-1073
+Sources/BalloonBox/OpenBalloonSurfaceForce.swift
+  s_1c599c96d6d3d8::t_960fbe1b3eed3d 67-177
+  s_688da84cec0cca::t_907bdba4762072 1-66,178-179
+Sources/BalloonBox/ShellOpenInflation.swift
+  s_1c599c96d6d3d8::t_3384449db51fa5 492-498
+  s_1c599c96d6d3d8::t_df1d97252ca35d 488-491
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "4323fd6e241c39cb30ef06f4866ec76ad83a8e75",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_688da84cec0cca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25a60-0361-7803-9f83-66fecc750128",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
