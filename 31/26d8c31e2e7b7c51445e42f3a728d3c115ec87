@@ -1,0 +1,37 @@
+Experiments/FiniteTriangleContact/StrictWitness/SmallTests.swift
+  s_1c599c96d6d3d8::t_e93dfe81a530c2 41-43
+Sources/BalloonBox/FineWallExactGeometry.swift
+  s_1c599c96d6d3d8::t_d66f80a261d76c 203-215
+  s_1c599c96d6d3d8::t_31bb3e88864e09 1-202,216-369
+Experiments/FiniteTriangleContact/StrictWitness/README.md
+  s_1c599c96d6d3d8::t_292b68f6036521 7
+  s_1c599c96d6d3d8::t_e93dfe81a530c2 3,5,12
+Sources/BalloonBox/FineWallProof.swift
+  s_1c599c96d6d3d8::t_e93dfe81a530c2 1-11,14-37,40-44,47,49-54,56,58-62,67-70,75-81
+  s_1c599c96d6d3d8::t_06092f09608d0a 12-13,38-39,45-46,48,55,57,63-66,71
+  s_1c599c96d6d3d8::t_d0cb49f640ffa9 72-74
+Sources/BalloonBox/FineWallIndex.swift
+  s_1c599c96d6d3d8::t_700b308ffb038c 209-210
+  s_1c599c96d6d3d8::t_ef6ae0aca3dbdb 93-105,107
+  s_1c599c96d6d3d8::t_7dfc219f379360 34,38,41-42,176-177,194,196,272-273
+  s_1c599c96d6d3d8::t_06092f09608d0a 168-171,195,197-199,211,217,251,257
+  s_1c599c96d6d3d8::t_c470ebd358dabf 356
+  s_1c599c96d6d3d8::t_22054d2471e968 70,124-128,133,180,262,323,342,344,347-348
+  s_1c599c96d6d3d8::t_fc0b4d1cfa3852 1-2,20,68-69,72-74,76,79-81,85,89,111,113-114,119-123,129-132,135-139,142-143,145-149,158-164,167,172,175,178-179,188-189,200-202,207,255-256,258-261,263-271,274-322,324-341,343,345-346,349-355
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "3126d8c31e2e7b7c51445e42f3a728d3c115ec87",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
