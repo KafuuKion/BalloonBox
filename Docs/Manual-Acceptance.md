@@ -1,6 +1,6 @@
 # 人工验收
 
-发行入口：[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/BalloonBox-0.1.0-macOS-arm64-20261219-170550.fabCT7.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/build-receipt.txt>)。适用于macOS 26及以上的Apple silicon设备，本机ad hoc签名。
+发行入口：[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-172805.T075SL/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-172805.T075SL/BalloonBox-0.1.0-macOS-arm64-20261219-172805.T075SL.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-172805.T075SL/build-receipt.txt>)。适用于macOS 26及以上的Apple silicon设备，本机ad hoc签名，包含自由内物稳态修复。
 
 ## 1. 水晶乳胶选择与三族观感
 
