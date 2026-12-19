@@ -1,0 +1,31 @@
+Docs/Continuation-2026-12-19.md
+  s_1c599c96d6d3d8::t_ae864b017a2295 32-33
+Experiments/FiniteTriangleContact/StrictWitness/README.md
+  s_1c599c96d6d3d8::t_d051fc2e3763b1 2,4-6,8-11,13-16
+  s_1c599c96d6d3d8::t_408a4e9d5c02d9 1,3,7,12
+Experiments/FiniteTriangleContact/StrictWitness/FineWallIndex.swift
+  s_1c599c96d6d3d8::t_c4e3d95ce21f1a 35,41-42,61-65
+  s_1c599c96d6d3d8::t_bc668c818118d9 82-88,91-99,194-197
+  s_1c599c96d6d3d8::t_b55db9c456172c 1-34,36-40,43-60,66-81,89-90,100-193,198-220
+Experiments/FiniteTriangleContact/StrictWitness/StrictFloatWitness.swift
+  s_1c599c96d6d3d8::t_3c21efa0d48e1f 1-187
+Experiments/FiniteTriangleContact/StrictWitness/SmallTests.swift
+  s_1c599c96d6d3d8::t_4fc6bc3978927f 1-20,36-44
+  s_1c599c96d6d3d8::t_c8fde31cb1c540 21-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "926c310d35d235f84eb4cb3f46e614fa24bd0d00",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
