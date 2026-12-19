@@ -565,6 +565,8 @@ struct ShellDent: Sendable {
         let freeAir: Double
         /// What solves at this base reuse.
         let cache = DentCache()
+        /// Fixed traction resolved to nodal forces in the membrane frame, in solver newtons.
+        var localForces: [Int: SIMD3<Double>] = [:]
     }
 
     /// The base at a table pose. A physics move shows on the drawn wall as it is, at every node (BB-D63, BB-D65).
@@ -572,6 +574,16 @@ struct ShellDent: Sendable {
     func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double) -> Base {
         Base(physics: physics, drawn: drawn, freeAir: freeAir)
     }
+
+    /// The exact primal line search, in region order, before the solver swaps in its trial.
+    struct FineWallStep {
+        let region: [Int]
+        let displacement: [SIMD3<Double>]
+        let direction: [SIMD3<Double>]
+        let fraction: Double
+    }
+
+    typealias FineWallCheck = (FineWallStep, Bool) -> FineWallDecision
 
     struct Dent: Sendable {
         /// Per node, how far its drawn position moves, metres.
@@ -608,7 +620,6 @@ struct ShellDent: Sendable {
         /// the wall is then solved against the prop where the drive left it, `obstacles`, short of its place, and is no
         /// wall to show with the prop where it is; a solve starting from it drives the prop on from there.
         var reached = true
-
         /// The largest move, metres.
         var depth: Double { displacement.reduce(0) { Swift.max($0, simd_length($1)) } }
     }
@@ -1032,6 +1043,34 @@ struct ShellDent: Sendable {
         }
     }
 
+    /// Check the span between an enclosed prop's requested pose and the lower load-bearing pose of a wall just
+    /// published. The rigid step can be waiting to fall through this span. Seed the next solve from the supported
+    /// wall only if moving the unchanged current shape down can meet the same side of that wall safely.
+    func canResumeRecedingSupport(_ indices: [Int], on dent: Dent, at base: Base, obstacles: [Obstacle]) -> Bool {
+        guard dent.converged, dent.reached, dent.obstacles.count == obstacles.count,
+              dent.shifts.count == obstacles.count, dent.forces.count == obstacles.count else { return false }
+        let context = DentContext(model: self, base: base, obstacles: obstacles)
+        let sides = enclosed(obstacles, by: dent.wall)
+        let placements = context.placements(context.zero)
+        return indices.contains { index in
+            let load = obstacles[index].load
+            let recession = dent.shifts[index]
+            guard sides[index], recession > 0, simd_dot(dent.forces[index], load) > 0,
+                  !context.hasCrossing(dent.wall, at: placements, only: index) else { return false }
+            let down = simd_normalize(load)
+            let yFromRequest = simd_dot(obstacles[index].probe - dent.obstacles[index].probe, down)
+            let distance = recession - yFromRequest
+            guard distance > 0, distance <= recession + Self.rest else { return false }
+            var lower = placements
+            lower[index] = .init(shift: distance * down)
+            let seated = obstacles[index].placed(lower[index])
+            guard enclosed([seated], by: dent.wall).first == true,
+                  let pairs = context.pairs(dent.wall, at: lower, limit: Self.reach, only: index),
+                  !context.hasCrossing(dent.wall, at: lower, only: index) else { return false }
+            return pairs.contains { simd_dot($0.g0 + $0.g1 + $0.g2, load) > 0 }
+        }
+    }
+
     /// The dented equilibrium for `obstacles` at `base`, starting from `start`'s dent if given. Clear props let the
     /// wall return to its reference shape unless it still supports an enclosed prop. `budget` bounds the solve and its
     /// retries in seconds. At that limit the solver returns its last contact-safe iterate. A start that fails (one from
@@ -1049,6 +1088,13 @@ struct ShellDent: Sendable {
     func solve(base: Base, obstacles: [Obstacle], floor: Floor? = nil, start: Dent? = nil, budget: Double = .infinity,
                driving: Double? = nil, tolerance: Double = 1e-6, leaning: Bool = false,
                continuesSupport: Bool = false, stop: (() -> Bool)? = nil) throws -> Dent? {
+        try solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: budget, driving: driving,
+                  tolerance: tolerance, leaning: leaning, continuesSupport: continuesSupport, stop: stop, fineWall: nil)
+    }
+
+    func solve(base: Base, obstacles: [Obstacle], floor: Floor? = nil, start: Dent? = nil, budget: Double = .infinity,
+               driving: Double? = nil, tolerance: Double = 1e-6, leaning: Bool = false,
+               continuesSupport: Bool = false, stop: (() -> Bool)? = nil, fineWall: FineWallCheck?) throws -> Dent? {
         // The tries share the time limit. One that drives a prop in from outside the wall (none of the wall last solved
         // reaches it) may take up to `driving` instead: a short limit would stop it each time on the way in, and the next
         // solve would back the prop out again. `stop` ends the solve at its next step with the iterate it has (a newer
@@ -1058,6 +1104,14 @@ struct ShellDent: Sendable {
         // A wall around a prop (BX-50) is not tried afresh from the undented wall, which would have the prop outside; it
         // holds the prop from within, with nothing to bend over on.
         let wraps = start.map { enclosed(obstacles, by: $0.wall).contains(true) } ?? false
+        var shortenedFineWallStep = false
+        let checking: FineWallCheck? = fineWall.map { check in
+            { step, afterCrossing in
+                let decision = check(step, afterCrossing)
+                if decision == .newCrossing { shortenedFineWallStep = true }
+                return decision
+            }
+        }
         func checked(_ start: Dent?, leaning: Bool) throws -> Dent? {
             let left = deadline.timeIntervalSinceNow, driveLeft = driveDeadline.timeIntervalSinceNow
             guard driveLeft > 0 else { throw Failure.noEquilibrium }
@@ -1065,7 +1119,7 @@ struct ShellDent: Sendable {
             guard var dent = try solveOnce(base: base, obstacles: obstacles, floor: floor, start: start, budget: left,
                                            driving: driveLeft, tolerance: tolerance, leanDeadline: leaning ? deadline : nil,
                                            continuesSupport: continuesSupport,
-                                           stop: stop) else {
+                                           stop: stop, fineWall: checking) else {
                 return nil
             }
             if !enclosed(dent.obstacles, by: dent.wall).contains(true) && crossesItself(dent, base: base) {
@@ -1080,7 +1134,8 @@ struct ShellDent: Sendable {
         }
         do {
             guard let dent = try checked(start, leaning: false) else { return nil }
-            guard !wraps, !dent.loose, !(stop?() ?? false), dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack else {
+            guard base.localForces.isEmpty, !wraps, !dent.loose, !shortenedFineWallStep, !(stop?() ?? false),
+                  dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack else {
                 return dent
             }
             // Bending over: leant from where it got, kept as it was if the leant try fails.
@@ -1089,15 +1144,15 @@ struct ShellDent: Sendable {
         } catch Failure.slides {
             throw Failure.slides
         } catch {
-            if wraps || start == nil || stop?() == true { throw error }
+            if wraps || start == nil || shortenedFineWallStep || stop?() == true { throw error }
             return try checked(nil, leaning: false)
         }
     }
 
     private func solveOnce(base: Base, obstacles: [Obstacle], floor: Floor?, start: Dent?, budget: Double, driving: Double,
                            tolerance: Double, leanDeadline: Date?, continuesSupport: Bool,
-                           stop: (() -> Bool)?) throws -> Dent? {
-        guard !obstacles.isEmpty else { return nil }
+                           stop: (() -> Bool)?, fineWall: FineWallCheck?) throws -> Dent? {
+        guard !obstacles.isEmpty || !base.localForces.isEmpty else { return nil }
         let damping = start?.damping ?? 0
         let plain = DentContext(model: self, base: base, obstacles: obstacles, floor: floor)
         // Which props the wall last shown encloses (BX-50): a start must keep each on its side. A start that only keeps
@@ -1106,7 +1161,8 @@ struct ShellDent: Sendable {
         func keepsSides(_ s: DentContext.State, in context: DentContext) -> Bool {
             sides.isEmpty || enclosed(obstacles, by: context.positions(s).y, placed: context.placements(s)) == sides
         }
-        guard continuesSupport || !plain.clearWithoutDent() || !keepsSides(plain.zero, in: plain) else { return nil }
+        guard !base.localForces.isEmpty || continuesSupport || !plain.clearWithoutDent()
+                || !keepsSides(plain.zero, in: plain) else { return nil }
         // A loaded prop presses only where the wall is under it: one that meets the contact-free wall more from the side
         // than from below (leaning on it from the floor) would slide down it, and is left to the rigid step at once. One
         // inside the wall (BB-D52) is met from every side as the wall closes on it, and stays in.
@@ -1137,7 +1193,9 @@ struct ShellDent: Sendable {
         }
         if plain.admits(state), keepsSides(state, in: plain) {
             countProfiled("start: same dent", 1)
-            return try plain.run(from: state, budget: budget, tolerance: tolerance, damping: damping, stop: stop)
+            let sameWall = fineWall != nil && start.map { $0.reached && plain.drawnPositions(state) == $0.wall } == true
+            return try plain.run(from: state, budget: budget, tolerance: tolerance, damping: damping,
+                                 stop: stop, fineWall: sameWall ? fineWall : nil)
         }
         // At a new gas the same dent may reach into the props (the wall grew into them), and a prop moved since may
         // reach into the last wall. The predicted start keeps the wall where it stood near the props, moved along with
@@ -3201,6 +3259,16 @@ private struct DentContext {
             constrain(&system, hessian: wantHessian)
             return true
         }
+        // External work is linear in wall displacement. Excluding it from the contact-free assembly above
+        // keeps the table-pose balance independent of the load and leaves the symmetric Hessian unchanged.
+        for (node, force) in base.localForces {
+            let k = Int(local[node])
+            guard k >= 0 else { continue }
+            system.energy -= simd_dot(force, s.dent[k])
+            system.gradient[3 * k] -= force.x
+            system.gradient[3 * k + 1] -= force.y
+            system.gradient[3 * k + 2] -= force.z
+        }
 
         // Slides do work against the loads; a fixed prop's spring pulls it to its place.
         writePlacements(of: s, into: &scratch.places)
@@ -3655,10 +3723,11 @@ private struct DentContext {
 
     /// Newton from `state`, which must be admissible. `guess` is the damping the last solve's first step took, where
     /// this one's first step looks first (BB-D37).
-    func run(from start: State, budget: Double, tolerance: Double, damping guess: Double = 0, stop: (() -> Bool)? = nil) throws
-        -> ShellDent.Dent {
+    func run(from start: State, budget: Double, tolerance: Double, damping guess: Double = 0,
+             stop: (() -> Bool)? = nil, fineWall: ShellDent.FineWallCheck? = nil) throws -> ShellDent.Dent {
         let raised = Self.raised
         let began = Date()
+        var shortenedFineWallStep = false
         var context = self
         let atmosphere = InflationShell.atmosphere, air = base.freeAir
         let scratch = RunScratch(context, start: start)
@@ -3939,17 +4008,24 @@ private struct DentContext {
                             - air * Foundation.log1p((scratch.trialSystem.volume - scratch.system.volume) / scratch.system.volume))
                         let change = scratch.trialSystem.energy - scratch.system.energy + gas
                         let roundoff = 1e-13 * (abs(scratch.system.energy) + atmosphere * scratch.system.volume)
-                        if change <= 1e-4 * factor * cap * slope {
+                        let decreasesEnergy = change <= 1e-4 * factor * cap * slope
+                        if decreasesEnergy || abs(change) <= roundoff {
                             writeResidual(from: scratch.trialSystem, into: &scratch.trialResidual)
-                            if stop?() == true { break }
-                            swap(&state, &scratch.trial)
-                            swap(&scratch.system, &scratch.trialSystem)
-                            swap(&scratch.current, &scratch.trialResidual)
-                            accepted = true
-                            break
-                        } else if abs(change) <= roundoff {
-                            writeResidual(from: scratch.trialSystem, into: &scratch.trialResidual)
-                            if norm(scratch.trialResidual) < norm(scratch.current) {
+                            if decreasesEnergy || norm(scratch.trialResidual) < norm(scratch.current) {
+                                if stop?() == true { break }
+                                if let fineWall {
+                                    let decision = fineWall(.init(region: region, displacement: state.dent,
+                                                                  direction: scratch.move.dent, fraction: factor),
+                                                            shortenedFineWallStep)
+                                    if decision == .newCrossing {
+                                        shortenedFineWallStep = true
+                                        factor /= 2
+                                        continue
+                                    }
+                                    // A shorter ray may still pass through the same crossing. Once witnessed, only
+                                    // accept a prefix proved clear. Otherwise return the unchanged current iterate.
+                                    if shortenedFineWallStep && decision != .proven { break }
+                                }
                                 if stop?() == true { break }
                                 swap(&state, &scratch.trial)
                                 swap(&scratch.system, &scratch.trialSystem)
@@ -3968,6 +4044,7 @@ private struct DentContext {
                     damping = damping < 1e-7 ? 0 : damping / 2
                     break
                 }
+                if shortenedFineWallStep { break }
                 countProfiled("retries", 1)
                 damping = raised(damping)
             }
@@ -3982,6 +4059,7 @@ private struct DentContext {
                 throw ShellDent.Failure.slides
             }
             done = converged(scratch.system, scratch.current)
+            if shortenedFineWallStep { break }
         }
         countProfiled("runs", 1)
         countProfiled("iterations", Double(iterations))

@@ -2415,6 +2415,10 @@ private struct ObjectInspector: View {
                     ImportedSurfaceSculptEditor(scene: state, objectID: object.id)
                         .id(InspectorDraftID.sculpt(object.id))
                 }
+                if object.kind.roundOpenBalloon != nil {
+                    Section("局部持续施力（试验）") { OpenSurfaceForceEditor(scene: state, objectID: object.id) }
+                        .id(InspectorDraftID.force(object.id))
+                }
                 if state.canEditImportedSurfaceForce(on: object.id) {
                     Section("局部持续施力（试验）") {
                         ImportedSurfaceForceEditor(scene: state, objectID: object.id)

@@ -298,6 +298,8 @@ final class SceneState {
     var membraneDisplaySurfacesIgnoringChanges: [UUID: MembraneSnapshot.Display] { membraneDisplayStorage }
     var importedMembraneSurfacesIgnoringChanges: [UUID: ImportedMembraneSurface] { importedMembraneStorage }
     private(set) var importedSurfaceForceRevision = UUID()
+    private(set) var openSurfaceForces: [UUID: OpenBalloonSurfaceForce] = [:]
+    private(set) var pendingOpenSurfaceForcePick: OpenSurfaceForcePick?
     struct VRMForceDraft {
         let actor: UUID
         var force: VRMLocalSpringForce
@@ -364,6 +366,7 @@ final class SceneState {
             if oldValue != selection {
                 if let selection { vrm.selectSubject(selection) }
                 pendingSurfaceForcePick = nil
+                pendingOpenSurfaceForcePick = nil
                 vrmForceDraft = nil
                 vrmSpringPosePick = nil
                 pendingSurfaceSculptPick = nil
@@ -387,7 +390,9 @@ final class SceneState {
         if !newValue { validatedRigidPlacement = nil }
         paused = newValue
         if newValue {
-            for object in objects where object.inflation != nil { cancelInflationRequest(for: object) }
+            for object in objects where object.inflation != nil {
+                cancelInflationRequest(for: object, keepingPublishedContacts: true)
+            }
             schedulePlacementValidation()
         }
         else { releaseClearRoundPadSupports(toolID: nil) }
@@ -522,6 +527,7 @@ final class SceneState {
         var pendingProps: [PendingProp] = []
         /// The props that produced the accepted wall, before any subsequent rigid step.
         var shownProps: [PendingProp] = []
+        var shownRevision: Int?
         var pendingFrame: MembranePose?
         var pendingManipulation: UUID?
         var pendingManipulationSequence = 0 as UInt64
@@ -530,20 +536,33 @@ final class SceneState {
         /// An exhausted step belongs to this particular command and geometry, not to the
         /// displayed wall. Pausing discards this record, so an explicit resume retries.
         var pendingInflation: SceneObject.Inflation?
+        var pendingSurfaceForce: OpenBalloonSurfaceForce?
         var requestedGeometry: ArraySlice<Double> = []
         var stoppedAt: RigidPlacement?
     }
     @ObservationIgnored private var inflationSteps: [UUID: InflationStep] = [:]
 
-    private func cancelInflationRequest(for object: SceneObject) {
+    private func cancelInflationRequest(for object: SceneObject, keepingPublishedContacts: Bool = false) {
         object.kind.roundOpenBalloon?.cancelDentRequest()
-        inflationSteps[object.id] = nil
+        if keepingPublishedContacts, let old = inflationSteps[object.id], !old.shownProps.isEmpty,
+           old.shownRevision == object.kind.roundOpenBalloon?.shown.revision {
+            // An ordinary pause drops the pending solve and its timing. The same displayed wall can still support
+            // the same prop after resume, provided no placement edit invalidates it and the contact still tests true.
+            var pausedStep = InflationStep()
+            pausedStep.shownProps = old.shownProps
+            pausedStep.shownRevision = old.shownRevision
+            inflationSteps[object.id] = pausedStep
+        } else {
+            inflationSteps[object.id] = nil
+        }
     }
 
     private func invalidateInflationRequests(involving id: UUID) {
         discardInflatableSupport(for: id)
         for object in objects where object.inflation != nil {
-            if object.id == id || inflationSteps[object.id]?.pendingProps.contains(where: { $0.id == id }) == true {
+            let step = inflationSteps[object.id]
+            if object.id == id || step?.pendingProps.contains(where: { $0.id == id }) == true
+                || step?.shownProps.contains(where: { $0.id == id }) == true {
                 cancelInflationRequest(for: object)
             }
         }
@@ -968,11 +987,13 @@ final class SceneState {
             // waiting on a solve still running, and the gas moves as with no dent.
             if balloon.dents {
                 let pressing = propsPressing(updated[index], among: updated)
+                let force = activeOpenSurfaceForce(for: id)
+                let hasForceWork = force != nil && balloon.supportsSurfaceForce(at: max(inflation.air, inflation.target))
                 for entry in pressing where entry.mode != .held {
                     free[entry.prop.id] = id
                     if entry.mode == .body { bodies[entry.prop.id] = id }
                 }
-                if pressing.isEmpty {
+                if pressing.isEmpty, !hasForceWork {
                     if inflationSteps[id]?.pendingKey != nil || inflationSteps[id]?.stoppedAt != nil {
                         cancelInflationRequest(for: updated[index])
                     }
@@ -981,8 +1002,8 @@ final class SceneState {
                         dentShown = true
                     }
                 }
-                if !pressing.isEmpty {
-                    let (air, shown, moved) = stepDentedInflation(of: updated[index], balloon, pressing: pressing,
+                if !pressing.isEmpty || hasForceWork {
+                    let (air, shown, moved) = stepDentedInflation(of: updated[index], balloon, pressing: pressing, force: force,
                                                                   interval: interval, objects: &updated)
                     if shown { dentShown = true }
                     if moved { changed = true }
@@ -1046,11 +1067,13 @@ final class SceneState {
     /// the dent). The frame that shows a dent already asks for the next one (BX-34), so the solver is not left idle until
     /// the next frame.
     private func stepDentedInflation(of object: SceneObject, _ balloon: OpenBalloon, pressing: [(prop: SceneObject, mode: PressMode)],
+                                     force: OpenBalloonSurfaceForce?,
                                      interval: Double, objects: inout [SceneObject]) -> (air: Double?, shown: Bool, moved: Bool) {
         guard let inflation = object.inflation else { return (nil, false, false) }
         var pressing = pressing
         let id = object.id
         let frame = MembranePose(object)
+        let forceKey = force?.requestKey ?? []
         var step = inflationSteps[id] ?? InflationStep()
         defer { inflationSteps[id] = step }
         var air = inflation.air
@@ -1059,7 +1082,8 @@ final class SceneState {
             let sameGesture = step.pendingManipulation == manipulatedID &&
                 (manipulatedID == nil || step.pendingManipulationSequence == manipulationSequence)
             if sameGesture, stopped == RigidPlacement(object), step.pendingInflation == inflation,
-               step.requestedGeometry.elementsEqual(dentKey(of: pressing, on: frame)) {
+               step.pendingSurfaceForce == force,
+               step.requestedGeometry.elementsEqual(dentKey(of: pressing, on: frame) + forceKey) {
                 return (nil, false, false)
             }
             step.stoppedAt = nil
@@ -1069,7 +1093,8 @@ final class SceneState {
         // The work in flight is a sample of the current drag, so a long drag keeps getting results. Discrete edits and
         // release require the requested pose again. In particular a released free prop belongs to the rigid step.
         if let pendingAir = step.pending, step.pendingKey != nil,
-           !Self.isBetween(pendingAir, air, target) || !matchesDentRequest(step, frame: frame, balloon: object, pressing: pressing) {
+           !Self.isBetween(pendingAir, air, target) || step.pendingSurfaceForce != force ||
+                !matchesDentRequest(step, frame: frame, balloon: object, pressing: pressing) {
             balloon.cancelDentRequest()
             step.pending = nil
             step.pendingKey = nil
@@ -1087,7 +1112,7 @@ final class SceneState {
                 if dent.usesProjectedContact, !projectedDentClearsTools(dent, step: step, in: objects) {
                     // Take another solver round from the last iterate if the temporary projection still crosses a tool.
                     // Keeping the requested gas here avoids sending the drive back out while it is still going in.
-                    let latest = [dent.air] + dentKey(of: pressing, on: frame)
+                    let latest = [dent.air] + dentKey(of: pressing, on: frame) + forceKey
                     requestDent(at: dent.air, from: air, key: latest, refining: false, continuing: true,
                                 balloon: balloon, object: object, frame: frame, pressing: pressing, step: &step)
                     return (nil, false, false)
@@ -1109,6 +1134,7 @@ final class SceneState {
             case .dent:
                 balloon.show(outcome)
                 step.shownProps = step.pendingProps
+                step.shownRevision = balloon.shown.revision
             case .failed:
                 balloon.cancelDentRequest()
                 return requestDentRetry(at: outcome.air, from: air, object: object, balloon: balloon,
@@ -1215,7 +1241,7 @@ final class SceneState {
         if air != target, let pose = balloon.advance(air: air, toward: target, rate: inflation.rate, by: step.elapsed) {
             next = pose.freeAir
         }
-        let inputs = [next] + props
+        let inputs = [next] + props + forceKey
         var key = inputs
         // A dent shown short of settling (the time limit cut it; a balloon bending over on its neck takes a few, BB-D49),
         // for these same props, all held in place, and gas is solved on from where it got, up to `dentRounds` more times, the round counted after the inputs. (A carried
@@ -1224,7 +1250,8 @@ final class SceneState {
             key = shownKey
             let round = shownKey.count > inputs.count ? shownKey[inputs.count] : 0
             if round < Self.dentRounds, pressing.allSatisfy({ $0.mode == .held }), let dent = balloon.shown.dent,
-               !dent.result.converged || dent.usesProjectedContact {
+               !dent.result.converged || dent.usesProjectedContact ||
+                (force != nil && balloon.supportsSurfaceForce(at: next) && dent.surfaceForce != force) {
                 key = inputs + [round + 1]
             }
         }
@@ -1233,7 +1260,8 @@ final class SceneState {
             return (published, shown, moved)
         }
         requestDent(at: next, from: air, key: key, refining: key.count > inputs.count,
-                    balloon: balloon, object: object, frame: frame, pressing: pressing, step: &step)
+                    balloon: balloon, object: object, frame: frame, pressing: pressing, step: &step,
+                    afterWallPublication: shown)
         return (published, shown, moved)
     }
 
@@ -1259,7 +1287,7 @@ final class SceneState {
         guard next != current, next != air else {
             return stopDentRetry(on: object, balloon: balloon, step: &step)
         }
-        let key = [next] + dentKey(of: pressing, on: frame)
+        let key = [next] + dentKey(of: pressing, on: frame) + (activeOpenSurfaceForce(for: object.id)?.requestKey ?? [])
         requestDent(at: next, from: current, key: key, refining: false, continuing: true, balloon: balloon, object: object,
                     frame: frame, pressing: pressing, step: &step)
         return (nil, false, false)
@@ -1267,11 +1295,13 @@ final class SceneState {
 
     private func requestDent(at air: Double, from current: Double, key: [Double], refining: Bool, continuing: Bool = false,
                              balloon: OpenBalloon, object: SceneObject, frame: MembranePose,
-                             pressing: [(prop: SceneObject, mode: PressMode)], step: inout InflationStep) {
+                             pressing: [(prop: SceneObject, mode: PressMode)], step: inout InflationStep,
+                             afterWallPublication: Bool = false) {
         if !continuing { step.elapsed = 0 }
         step.pending = air
         step.pendingKey = key
         step.pendingInflation = object.inflation
+        step.pendingSurfaceForce = activeOpenSurfaceForce(for: object.id)
         // A just-published wall can already be ahead of the object's frame-start copy.
         step.pendingInflation?.air = current
         // The key is [requested air] + original geometry + [optional refinement round].
@@ -1289,17 +1319,41 @@ final class SceneState {
         // whole time limit.
         let interactive = !object.fixed || object.id == manipulatedID || pressing.contains(where: { $0.prop.id == manipulatedID })
         let budget = interactive || pressing.allSatisfy({ $0.mode == .held }) ? OpenBalloon.motionBudget : OpenBalloon.dentBudget
+        let shownProps = step.shownRevision == balloon.shown.revision ? step.shownProps : []
         let supportedInside = asked.props.indices.filter { index in
             let prop = asked.props[index]
-            return prop.mode == .inside && step.shownProps.contains {
+            return prop.mode == .inside && shownProps.contains {
                 $0.id == prop.id && ($0.mode == .inside || $0.mode == .wrapped)
                     && $0.placement.kind == prop.placement.kind && $0.placement.size == prop.placement.size
             }
         }
+        // The new wall may have lowered its bearing point while the rigid step was carrying the prop above it.
+        // Try continuing that bearing solution before freeing the wall if gravity takes the prop back toward it.
+        let recedingInside = afterWallPublication && air >= current ? supportedInside.filter { index in
+            pressing.contains { $0.prop.id == asked.props[index].id && $0.prop.velocity.y <= 9.81 * Self.step }
+        } : []
+        let rigidInside: [Int]
+        if balloon.hasRoundMembrane, object.fixed, !supportedInside.isEmpty {
+            var shownObject = object
+            shownObject.inflation?.air = current
+            rigidInside = supportedInside.filter { index in
+                pressing.contains { entry in
+                    entry.prop.id == asked.props[index].id &&
+                        PropRigidDynamics.hasInnerBearing(entry.prop, on: shownObject, step: Double(Self.step))
+                }
+            }
+        } else {
+            rigidInside = []
+        }
         balloon.requestDent(air: air, fromAir: current, obstacles: asked.obstacles, tools: asked.props.map(\.id),
-                            supportedInside: supportedInside,
-                            floor: balloon.dentFloor(at: frame), key: key, budget: budget,
+                            supportedInside: supportedInside, recedingInside: recedingInside, rigidInside: rigidInside,
+                            floor: balloon.dentFloor(at: frame), surfaceForce: step.pendingSurfaceForce, key: key, budget: budget,
                             interactive: interactive, continuing: continuing)
+    }
+
+    private func activeOpenSurfaceForce(for id: UUID) -> OpenBalloonSurfaceForce? {
+        guard let control = openSurfaceForceControl(for: id), control.load.value > 0 else { return nil }
+        return control
     }
 
     private func projectedDentClearsTools(_ dent: OpenBalloon.Dent, step: InflationStep, in objects: [SceneObject]) -> Bool {
@@ -1760,6 +1814,7 @@ final class SceneState {
             documentOrder.removeAll { $0 == id }
             unavailableBodies.removeValue(forKey: id)
             unavailableOpenWalls.removeValue(forKey: id)
+            openSurfaceForces.removeValue(forKey: id)
             unavailableImportedMembranes.removeValue(forKey: id)
             unavailableImportedDoublePresses.removeValue(forKey: id)
             unavailableImportedMembraneProps.remove(id)
@@ -3364,6 +3419,51 @@ final class SceneState {
         if importedMembranes[id]?.surface != nil { schedulePlacementValidation() }
     }
 
+    struct OpenSurfaceForcePick: Equatable {
+        let objectID: UUID
+        let anchor: OpenBalloonSurfaceForce.Anchor
+        let frame: ImportedSurfaceForce.AnchorFrame
+    }
+
+    func canStageOpenSurfaceForcePick(_ hit: WorkspaceSurfacePicker.Hit) -> Bool {
+        guard selection == hit.objectID, let object = workspaceObject(hit.objectID),
+              let balloon = object.kind.roundOpenBalloon, let air = object.inflation?.air else { return false }
+        return balloon.surfaceForceAnchor(for: hit.triangle, air: air) != nil
+    }
+
+    @discardableResult
+    func stageOpenSurfaceForcePick(_ hit: WorkspaceSurfacePicker.Hit) -> Bool {
+        guard canStageOpenSurfaceForcePick(hit), let object = workspaceObject(hit.objectID),
+              let balloon = object.kind.roundOpenBalloon, let air = object.inflation?.air,
+              let anchor = balloon.surfaceForceAnchor(for: hit.triangle, air: air),
+              let frame = balloon.surfaceForceFrame(for: anchor, air: air) else { return false }
+        pendingOpenSurfaceForcePick = .init(objectID: hit.objectID, anchor: anchor, frame: frame)
+        return true
+    }
+
+    func clearOpenSurfaceForcePick(on id: UUID) {
+        if pendingOpenSurfaceForcePick?.objectID == id { pendingOpenSurfaceForcePick = nil }
+    }
+
+    func openSurfaceForceControl(for id: UUID) -> OpenBalloonSurfaceForce? {
+        _ = importedSurfaceForceRevision
+        return openSurfaceForces[id]
+    }
+
+    @discardableResult
+    func setOpenSurfaceForce(_ force: OpenBalloonSurfaceForce?, on id: UUID) -> Bool {
+        guard let object = workspaceObject(id), object.kind.roundOpenBalloon != nil else { return false }
+        if let force {
+            guard force.isValid, let balloon = object.kind.roundOpenBalloon, let air = object.inflation?.air,
+                  balloon.surfaceForceFrame(for: force.anchor, air: air) != nil else { return false }
+        }
+        cancelInflationRequest(for: object)
+        openSurfaceForces[id] = force
+        pendingOpenSurfaceForcePick = nil
+        importedSurfaceForceRevision = UUID()
+        return true
+    }
+
     struct SurfaceForcePick: Equatable {
         let objectID: UUID
         let anchor: ImportedSurfaceForce.Anchor
@@ -3824,7 +3924,10 @@ final class SceneState {
         if placementValidationDeferred { runScheduledPlacementValidation() }
         // Drag frames reuse unchanged pair results. Judge a released, actually moved pose once
         // without them; a plain click or a cancelled drag leaves the placement as it was judged.
-        if paused, let object = workspaceObject(id), start != RigidPlacement(object) { recheckPlacementWithoutReuse() }
+        if paused, let object = workspaceObject(id), start != RigidPlacement(object) {
+            invalidateInflationRequests(involving: id)
+            recheckPlacementWithoutReuse()
+        }
     }
 
     func recheckPlacementWithoutReuse() {
@@ -3882,6 +3985,13 @@ final class SceneState {
         var membraneChanged = false
         var pairedExperimentNeedsPause = false
         let drives = freeBalloonDrives(activeBalloons.map { objects[$0] })
+        var wallForces: [UUID: OpenBalloonSurfaceForce.Resultant] = [:]
+        for index in activeBodies {
+            let object = updated[index]
+            guard let balloon = object.kind.roundOpenBalloon, let air = object.inflation?.air,
+                  let control = activeOpenSurfaceForce(for: object.id) else { continue }
+            wallForces[object.id] = balloon.surfaceForceResultant(for: control, air: air)
+        }
         metWalls = []
 
         while simulationRemainder >= Self.step && !pairedExperimentNeedsPause {
@@ -3906,7 +4016,7 @@ final class SceneState {
                 // Props a denting wall carries move with its solve (BB-D39); here they stand.
                 metWalls.formUnion(PropRigidDynamics.advance(&updated, step: Self.step, manipulatedID: manipulatedID,
                                                              compliantBalloonIDs: compliantBalloons,
-                                                             heldIDs: carried.union(wrappedProps)))
+                                                             heldIDs: carried.union(wrappedProps), wallForces: wallForces))
             }
             if !membranes.isEmpty {
                 let platforms = takeMembranePlatforms(at: updated.filter(\.participatesInPhysics))
@@ -4398,6 +4508,7 @@ extension SceneState {
         fileprivate let membranes: [UUID: ExperimentalMembrane]
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
         fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
+        fileprivate let openSurfaceForces: [UUID: OpenBalloonSurfaceForce]
         fileprivate let surfaceForces: [UUID: ImportedSurfaceForce]
         fileprivate let parkedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint]
         fileprivate let surfaceSculpts: [UUID: ImportedSurfaceSculpt]
@@ -4428,7 +4539,7 @@ extension SceneState {
                 missingSelection == other.missingSelection && tool == other.tool &&
                 avatars.hasSameRuntimeDisposition(as: other.avatars) && retainsStep == other.retainsStep &&
                 missingDoublePresses == other.missingDoublePresses &&
-                missingSurfaceForces == other.missingSurfaceForces && parkedSurfaceForces == other.parkedSurfaceForces &&
+                openSurfaceForces == other.openSurfaceForces && missingSurfaceForces == other.missingSurfaceForces && parkedSurfaceForces == other.parkedSurfaceForces &&
                 missingSurfaceSculpts == other.missingSurfaceSculpts &&
                 missingSurfaceAnchors == other.missingSurfaceAnchors &&
                 surfaceAnchors.mapValues { $0.map(\.checkpoint) } == other.surfaceAnchors.mapValues { $0.map(\.checkpoint) } &&
@@ -4452,7 +4563,7 @@ extension SceneState {
                      selection: selection, listSelectionIDs: listSelectionIDs, missingSelection: unavailableSelection,
                      tool: transformTool, cameraViews: cameraViews, selectedCameraViewID: selectedCameraViewID,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
-                     surfaceForces: importedSurfaceForces, parkedSurfaceForces: parkedImportedSurfaceForces,
+                     openSurfaceForces: openSurfaceForces, surfaceForces: importedSurfaceForces, parkedSurfaceForces: parkedImportedSurfaceForces,
                      surfaceSculpts: importedSurfaceSculpts,
                      surfaceAnchors: importedSurfaceAnchors, roundPadSupports: roundPadSupports,
                      unresolvedRoundHeldPads: unresolvedRoundHeldPads,
@@ -4517,6 +4628,8 @@ extension SceneState {
         importedMembranes = state.importedMembranes
         importedDoublePresses = state.doublePresses
         pendingSurfaceForcePick = nil
+        openSurfaceForces = state.openSurfaceForces
+        pendingOpenSurfaceForcePick = nil
         importedSurfaceForces = state.surfaceForces
         parkedImportedSurfaceForces = state.parkedSurfaceForces
         unavailableImportedSurfaceForces = state.missingSurfaceForces
@@ -4706,6 +4819,7 @@ extension SceneState {
             let floor = object.participatesInPhysics ? nil : balloon.shownWall.dent?.result.floor
             return .init(objectID: record.id, air: air, nodes: nodes, frozenFloor: floor)
         }
+        let savedOpenForces = records.compactMap { record in openSurfaceForces[record.id].map { SceneDocument.Checkpoint.OpenSurfaceForceState(objectID: record.id, force: $0) } }
         let heldPads = includesHeldPadPayload ? makeRoundHeldPadStates() : []
         let needsImportedProps = !imported.isEmpty || doublePresses.contains { $0.state.hasObliqueWall }
         let requiredProps: [UUID] = needsImportedProps ? records.filter { record in
@@ -4723,7 +4837,8 @@ extension SceneState {
             importedSurfaceSculpts: sculpts.isEmpty ? nil : sculpts,
             importedSurfaceAnchors: anchors.isEmpty ? nil : anchors,
             roundHeldPads: heldPads.isEmpty ? nil : heldPads,
-            parkedSurfaceForces: parked.isEmpty ? nil : parked, openWalls: openWalls.isEmpty ? nil : openWalls)
+            parkedSurfaceForces: parked.isEmpty ? nil : parked, openWalls: openWalls.isEmpty ? nil : openWalls,
+            openSurfaceForces: savedOpenForces.isEmpty ? nil : savedOpenForces)
     }
 
     private func makeRoundHeldPadStates() -> [RoundHeldPadState] {
@@ -4927,6 +5042,13 @@ extension SceneState {
             }
         }
         let restoredObjects = Dictionary(uniqueKeysWithValues: restored.map { ($0.id,$0) })
+        for entry in checkpoint?.openSurfaceForces ?? [] {
+            guard let object = restoredObjects[entry.objectID] else { continue }
+            guard let balloon = object.kind.roundOpenBalloon, let air = object.inflation?.air,
+                  balloon.surfaceForceFrame(for: entry.force.anchor, air: air) != nil else {
+                throw SceneDocument.DocumentError.invalidContents
+            }
+        }
         var restoredPads: [UUID: RoundPadSupport] = [:]
         var unresolvedPads: [UUID: RoundHeldPadState] = [:]
         for state in roundHeldPads {
@@ -4954,6 +5076,8 @@ extension SceneState {
         objects = restored
         for prepared in preparedBalloonFits { prepared.fit.publishCache() }
         unavailableResources = missing
+        openSurfaceForces = Dictionary(uniqueKeysWithValues: (checkpoint?.openSurfaceForces ?? []).map { ($0.objectID, $0.force) })
+        pendingOpenSurfaceForcePick = nil
         let missingIDs = Set(missing.map(\.id))
         unavailableBodies = bodies.filter { missingIDs.contains($0.key) }
         unavailableOpenWalls = Dictionary((checkpoint?.openWalls ?? []).filter { missingIDs.contains($0.objectID) }.map { ($0.objectID, $0) },
@@ -5431,7 +5555,13 @@ extension SceneState {
         let balloon = prepared.balloon
         let resized = balloon.scaled(to: record.scale ?? 1)
         let object = restoredObject(record, kind: .roundOpen(resized), size: resized.envelope,
-                                    body: unavailableBodies.removeValue(forKey: record.id))
+                                    body: unavailableBodies[record.id])
+        if let force = openSurfaceForces[record.id] {
+            guard let air = object.inflation?.air, resized.surfaceForceFrame(for: force.anchor, air: air) != nil else {
+                throw SceneDocument.DocumentError.invalidContents
+            }
+        }
+        unavailableBodies.removeValue(forKey: record.id)
         objects = inDocumentOrder(objects + [object], id: \.id)
         // The wall it was saved with comes back round its props, as when the project opens with the package found (BB-D52),
         // and the scene is judged with it.

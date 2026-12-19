@@ -393,6 +393,18 @@ final class ProjectActionHistory {
         return perform(title) { scene.setImportedSurfaceForce(control, on: id) } ?? false
     }
 
+    func showInspectorForSurfacePick() {
+        if panels.layout?.inspectorVisible == false { panels.toggle(.inspector) }
+    }
+
+    @discardableResult
+    func editOpenSurfaceForce(_ control: OpenBalloonSurfaceForce?, on id: UUID) -> Bool {
+        if scene.openSurfaceForceControl(for: id) == control { return scene.workspaceObject(id) != nil }
+        return perform(control == nil ? "清除局部施力" : "编辑局部施力") {
+            scene.setOpenSurfaceForce(control, on: id)
+        } ?? false
+    }
+
     /// Direct displacement is an authored shape, not a simulation or force action.
     @discardableResult
     func editImportedSurfaceSculpt(_ placement: ImportedSurfaceSculpt.Placement?, on id: UUID) -> Bool {

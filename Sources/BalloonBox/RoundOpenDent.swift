@@ -69,6 +69,33 @@ extension RoundOpenInflation {
         return vertices
     }
 
+    private static func dentSplineWeights(_ t: Double) -> SIMD4<Double> {
+        let t2 = t * t, t3 = t2 * t
+        return 0.5 * SIMD4(-t3 + 2 * t2 - t, 3 * t3 - 5 * t2 + 2, -3 * t3 + 4 * t2 + t, t3 - t2)
+    }
+
+    /// The transpose of the dent display interpolation transfers work from the drawn latex to its solver nodes.
+    func accumulateDentForceWeights(at vertex: Int, area: Double, into nodes: inout [Double]) {
+        let m = dentSegments, rings = membrane.nodeCount - 1, pole = rings * m
+        let n = columnCount, stride = Self.dentColumnStride
+        if vertex == ringCount * n {
+            nodes[pole] += area
+            return
+        }
+        let row = vertex / n - lipRingCount
+        guard (0..<Self.membraneRingCount).contains(row) else { return }
+        let i = row / Self.ringSubdivision, j = (vertex % n) / stride
+        let along = Self.dentSplineWeights(Double(row % Self.ringSubdivision) / Double(Self.ringSubdivision))
+        let around = Self.dentSplineWeights(Double((vertex % n) % stride) / Double(stride))
+        for a in 0..<4 where along[a] != 0 {
+            let r = Swift.min(rings, Swift.max(0, i + a - 1))
+            for b in 0..<4 where around[b] != 0 {
+                let column = (j + b + m - 1) % m
+                nodes[r == rings ? pole : r * m + column] += area * along[a] * around[b]
+            }
+        }
+    }
+
     /// `undented` (this model's `mesh` at the dent's gas, moved by `mouth`) with the dent nodes moved by `dent` (handoff
     /// axes), kept outside `obstacles` (handoff axes, mouth at the origin) and above `floor` (the same frame, BB-D49).
     /// Both walls move alike: the wall keeps its undented thickness, as Donut's and Treble's do. A drawn vertex the
@@ -81,16 +108,12 @@ extension RoundOpenInflation {
         let lipRings = lipRingCount, count = ringCount, wallSize = count * n + 1, pole = rings * m
         guard dent.count == pole + 1, undented.positions.count == 2 * wallSize, var normals = undented.normals else { return undented }
         func node(_ j: Int, _ k: Int) -> SIMD3<Double> { j >= rings ? dent[pole] : dent[j * m + (k % m + m) % m] }
-        func weights(_ t: Double) -> SIMD4<Double> {
-            let t2 = t * t, t3 = t2 * t
-            return 0.5 * SIMD4(-t3 + 2 * t2 - t, 3 * t3 - 5 * t2 + 2, -3 * t3 + 4 * t2 + t, t3 - t2)
-        }
         // Along the meridian, per segment: the display rings' Catmull–Rom points between nodes, ends clamped.
         let displayRings = Self.membraneRingCount
         var along = [SIMD3<Double>](repeating: .zero, count: displayRings * m)
         for r in 0..<displayRings {
             let i = r / Self.ringSubdivision
-            let w = weights(Double(r % Self.ringSubdivision) / Double(Self.ringSubdivision))
+            let w = Self.dentSplineWeights(Double(r % Self.ringSubdivision) / Double(Self.ringSubdivision))
             for k in 0..<m {
                 let previous: SIMD3<Double> = w[0] * node(Swift.max(i - 1, 0), k)
                 let current: SIMD3<Double> = w[1] * node(i, k)
@@ -102,7 +125,7 @@ extension RoundOpenInflation {
         // Around, per drawn column; app axes (Y up) from the handoff's (Z up).
         func app(_ v: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(Float(v.x), Float(v.z), Float(-v.y)) }
         func handoff(_ p: SIMD3<Float>) -> SIMD3<Double> { let q = SIMD3<Double>(p - mouth); return [q.x, -q.z, q.y] }
-        let around = (0..<s).map { weights(Double($0) / Double(s)) }
+        let around = (0..<s).map { Self.dentSplineWeights(Double($0) / Double(s)) }
         var positions = undented.positions
         var changed = [Bool](repeating: false, count: wallSize)
         let bounds = obstacles.map { $0.bounds }
@@ -179,6 +202,7 @@ extension RoundOpenInflation {
         mesh.reversesWinding = undented.reversesWinding
         // The dent's own stretch is a few per cent at most; the wall keeps the undented thickness.
         mesh.wallThickness = undented.wallThickness
+        mesh.latexFaces = undented.latexFaces
         return mesh
     }
 }

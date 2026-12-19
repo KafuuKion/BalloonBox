@@ -376,7 +376,8 @@ enum PropRigidDynamics {
     /// Returns the props that met an inflatable balloon's wall (BB-D39).
     @discardableResult
     static func advance(_ objects: inout [SceneObject], step: Float, manipulatedID: UUID?,
-                        compliantBalloonIDs: Set<UUID> = [], heldIDs: Set<UUID> = []) -> Set<UUID> {
+                        compliantBalloonIDs: Set<UUID> = [], heldIDs: Set<UUID> = [],
+                        wallForces: [UUID: OpenBalloonSurfaceForce.Resultant] = [:]) -> Set<UUID> {
         guard objects.contains(where: {
             !$0.fixed && (!$0.isBalloon || $0.kind.roundOpenBalloon != nil) && $0.participatesInPhysics &&
                 $0.id != manipulatedID && !heldIDs.contains($0.id)
@@ -389,6 +390,9 @@ enum PropRigidDynamics {
         let props = bodies.indices.filter { bodies[$0]?.isMovableProp == true }
         let movable = props + released
         guard !movable.isEmpty else { return [] }
+        let forces = released.reduce(into: [Int: OpenBalloonSurfaceForce.Resultant]()) {
+            $0[$1] = wallForces[objects[$1].id]
+        }
         // Always query a wall from the prop side, including fixed props when a balloon falls
         // onto them. A free prop and a released wall must exchange just one impulse per pass.
         let participants = released.isEmpty ? props : bodies.indices.filter { bodies[$0]?.isBalloon == false }
@@ -398,7 +402,13 @@ enum PropRigidDynamics {
             guard let body = bodies[index] else { return largest }
             let width = max(0.004, 2 * simd_reduce_min(body.bounds.half))
             let speed = simd_length(body.velocity) + simd_length(body.angularVelocity) * simd_length(body.bounds.half)
-            return max(largest, (speed + 9.81 * Double(step)) * Double(step) / (0.4 * width))
+            let acceleration = forces[index].map {
+                let push = body.rotation.act($0.localNewtons)
+                let lever = body.rotation.act($0.localPoint - body.bounds.center)
+                let turn = body.angularResponse(to: simd_cross(lever, push))
+                return simd_length(push) * body.inverseMass + simd_length(turn) * simd_length(body.bounds.half)
+            } ?? 0
+            return max(largest, (speed + (9.81 + acceleration) * Double(step)) * Double(step) / (0.4 * width))
         }
         let subdivisions = Int(min(8, max(1, ceil(travelRatio))))
         let dt = Double(step) / Double(subdivisions)
@@ -424,6 +434,13 @@ enum PropRigidDynamics {
         let currentAdvanceStep = insideMeshStepCounter
         for _ in 0..<subdivisions {
             for index in movable {
+                if let load = forces[index], var body = bodies[index] {
+                    let impulse = body.rotation.act(load.localNewtons) * dt
+                    let lever = body.rotation.act(load.localPoint - body.bounds.center)
+                    body.velocity += impulse * body.inverseMass
+                    body.angularVelocity += body.angularResponse(to: simd_cross(lever, impulse))
+                    bodies[index] = body
+                }
                 bodies[index]?.integrate(dt)
                 sceneBounds[index] = bodies[index]?.boundsInScene()
             }
@@ -642,6 +659,19 @@ enum PropRigidDynamics {
         body.rotation = pose.rotation
         let centre = frame.rotation.inverse.act(materialPoint(of: body) - frame.origin)
         return encloses(surface, mouth: Point(balloon.mouth), centre)
+    }
+
+    /// Whether the actual displayed wall supports this free prop from within at its current rigid pose.
+    static func hasInnerBearing(_ prop: SceneObject, on inflatable: SceneObject, step: Double) -> Bool {
+        guard let body = Body(prop, isManipulated: false, isCompliant: false), body.isMovableProp,
+              let wall = Body(inflatable, isManipulated: false, isCompliant: false),
+              let shape = finitePlacementMesh(for: prop), case .mesh(let surface) = wall.shape,
+              isInside(body, wall),
+              !surface.hasPlacementPenetration(with: shape,
+                                               obstacleOrigin: wall.rotation.inverse.act(body.position - wall.position),
+                                               obstacleRotation: wall.rotation.inverse * body.rotation) else { return false }
+        var cache: InsideMeshCache?
+        return insideContacts(body, surface, on: wall, step: step, cache: &cache).contains { $0.normal.y > 0 }
     }
 
     /// Whether a prop's centre lies inside an inflatable's wall (BB-D48): the ray from it straight away from the mouth

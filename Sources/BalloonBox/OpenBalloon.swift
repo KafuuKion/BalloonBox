@@ -82,6 +82,23 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// shown undented meanwhile, so the next solve still starts with the prop inside. It holds a prop only while that
     /// prop's centre is inside it.
     private var lastWrap: ShellDent.Dent?
+    /// Reuse a traction distribution for successive Newton slices at unchanged gas and settings.
+    private struct ResolvedSurfaceForce: Sendable {
+        let air: Double
+        let control: OpenBalloonSurfaceForce
+        let nodalForces: [Int: SIMD3<Double>]
+        let vertexAreas: [Int: Double]
+        let area: Double
+        let totalNewtons: SIMD3<Double>
+
+        func resultant(in mesh: PhotoMesh) -> OpenBalloonSurfaceForce.Resultant {
+            let point = vertexAreas.keys.sorted().reduce(SIMD3<Double>.zero) { sum, i in
+                sum + (vertexAreas[i]! / area) * SIMD3<Double>(mesh.positions[i])
+            }
+            return .init(localPoint: point, localNewtons: totalNewtons)
+        }
+    }
+    private var recentSurfaceForces: [ResolvedSurfaceForce] = []
     private struct DentRequest {
         let id = UUID()
         let key: [Double]
@@ -90,7 +107,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let obstacles: [ShellDent.Obstacle]
         let tools: [UUID]
         let supportedInside: [Int]
+        let recedingInside: [Int]
+        let rigidInside: [Int]
         let floor: ShellDent.Floor?
+        let surfaceForce: OpenBalloonSurfaceForce?
         let budget: Double
         let interactive: Bool
         var outcome: DentOutcome?
@@ -180,7 +200,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     }
 
     func gasReadout(air: Double) -> (volume: Double, pressure: Double)? {
-        pose(air: air).map { ($0.volume * volumeScale, $0.pressure) }
+        if let dent = lock.withLock({ shownDent }), dent.air == air, dent.surfaceForce != nil, !dent.draped {
+            return (dent.result.volume * volumeScale, dent.result.pressure)
+        }
+        return pose(air: air).map { ($0.volume * volumeScale, $0.pressure) }
     }
 
     /// One running step of the gas toward `target`; returns the new amount, or nil when no equilibrium was found.
@@ -355,6 +378,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     struct Dent: Sendable {
         var usesProjectedContact = false
         var continuesToolPath = false
+        var surfaceForce: OpenBalloonSurfaceForce? = nil
+        var forceResultant: OpenBalloonSurfaceForce.Resultant? = nil
         let air: Double
         /// What the scene asked for: the gas, the balloon's pose and its props' placements, flattened.
         let key: [Double]
@@ -417,6 +442,65 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// The membrane's frame back to object space, for directions (a proper rotation, so turns too).
     static func objectDirection(_ v: SIMD3<Double>) -> SIMD3<Double> { [v.x, v.z, -v.y] }
 
+    func surfaceForceAnchor(for triangle: WorkspaceSurfacePicker.Hit.Triangle, air: Double) -> OpenBalloonSurfaceForce.Anchor? {
+        guard triangle.partIndex == 0 else { return nil }
+        let anchor = OpenBalloonSurfaceForce.Anchor(face: triangle.sourceFace, corners: triangle.corners,
+                                                    barycentric: triangle.barycentric)
+        return surfaceForceFrame(for: anchor, air: air) == nil ? nil : anchor
+    }
+
+    func surfaceForceFrame(for anchor: OpenBalloonSurfaceForce.Anchor, air: Double) -> ImportedSurfaceForce.AnchorFrame? {
+        mesh(air: air).flatMap { anchor.frame(in: $0) }
+    }
+
+    /// P is the stress-free reference for the shell. Lower amounts only have an authored collapse surface.
+    func supportsSurfaceForce(at air: Double) -> Bool { air >= self.air(at: .puffed) }
+
+    private func resolvedSurfaceForce(_ control: OpenBalloonSurfaceForce, air: Double, nodeCount: Int,
+                                      stopped: () -> Bool) -> ResolvedSurfaceForce? {
+        if let cached = lock.withLock({ recentSurfaceForces.last(where: { $0.air == air && $0.control == control }) }) {
+            return cached
+        }
+        guard control.isValid, let mesh = undentedMesh(air: air), !stopped(),
+              let patch = control.patch(in: mesh, stopped: stopped),
+              let magnitude = control.load.totalNewtons(effectiveSquareMetres: patch.area),
+              let unit = ImportedSurfaceForce.Control.unit(control.localDirection) else { return nil }
+        var weights = [Double](repeating: 0, count: nodeCount)
+        for vertex in patch.vertexAreas.keys.sorted() {
+            let area = patch.vertexAreas[vertex]!
+            switch model {
+            case .shell(let shell): shell.accumulateDentForceWeights(at: vertex, area: area, into: &weights)
+            case .round(let round): round.accumulateDentForceWeights(at: vertex, area: area, into: &weights)
+            }
+        }
+        // The solver uses the reference-sized membrane with the same stress law at every scene scale.
+        // Virtual work therefore uses the world load divided by the scene-to-reference area ratio.
+        let intensity = magnitude / patch.area / (lengthScale * lengthScale)
+        guard intensity.isFinite else { return nil }
+        let direction = Self.membraneDirection(unit)
+        var forces: [Int: SIMD3<Double>] = [:]
+        for node in weights.indices where weights[node] != 0 {
+            let load = (intensity * weights[node]) * direction
+            guard simd_reduce_max(simd_abs(load)).isFinite else { return nil }
+            forces[node] = load
+        }
+        let resolved = ResolvedSurfaceForce(air: air, control: control, nodalForces: forces,
+                                            vertexAreas: patch.vertexAreas, area: patch.area,
+                                            totalNewtons: magnitude * unit)
+        lock.withLock {
+            recentSurfaceForces.append(resolved)
+            if recentSurfaceForces.count > 2 { recentSurfaceForces.removeFirst() }
+        }
+        return resolved
+    }
+
+    func surfaceForceResultant(for control: OpenBalloonSurfaceForce, air: Double) -> OpenBalloonSurfaceForce.Resultant? {
+        lock.withLock {
+            guard let shownDent, shownDent.air == air, shownDent.surfaceForce == control else { return nil }
+            return shownDent.forceResultant
+        }
+    }
+
     /// The scene's floor (world height zero, the rigid step's) under this balloon placed at `frame`, in the membrane's
     /// frame (BB-D49).
     func dentFloor(at frame: MembranePose) -> ShellDent.Floor {
@@ -440,16 +524,24 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         return ShellDent.Obstacle(.mesh(.init(vertices: placed, triangles: triangles)))
     }
 
+    var hasRoundMembrane: Bool {
+        if case .round = model { return true }
+        return false
+    }
+
     /// Solves off the main actor the dent at `air` pressed by `obstacles` (membrane frame) over `floor`, starting from the
     /// newest dent solved. Asking again with the same key does nothing; a new key while a solve runs waits for it, and
     /// only the newest request is solved next. The outcome waits in `dentOutcome(for:)`. `budget` bounds the solve's time.
     func requestDent(air: Double, fromAir: Double, obstacles: [ShellDent.Obstacle], tools: [UUID] = [],
-                     supportedInside: [Int] = [], floor: ShellDent.Floor? = nil, key: [Double],
+                     supportedInside: [Int] = [], recedingInside: [Int] = [], rigidInside: [Int] = [],
+                     floor: ShellDent.Floor? = nil,
+                     surfaceForce: OpenBalloonSurfaceForce? = nil, key: [Double],
                      budget: Double = OpenBalloon.dentBudget, interactive: Bool = false, continuing: Bool = false) {
         let starts = lock.withLock { () -> Bool in
             guard dentModel != nil, dentRequest?.key != key || (continuing && dentRequest?.outcome != nil) else { return false }
             dentRequest = DentRequest(key: key, air: air, fromAir: fromAir, obstacles: obstacles, tools: tools,
-                                      supportedInside: supportedInside, floor: floor,
+                                      supportedInside: supportedInside, recedingInside: recedingInside,
+                                      rigidInside: rigidInside, floor: floor, surfaceForce: surfaceForce,
                                       budget: budget, interactive: interactive)
             guard !dentSolving else { return false }
             dentSolving = true
@@ -651,10 +743,29 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             start = dentModel.resting(wall: wall, obstacles: obstacles)
         }
         guard !superseded() else { return .failed(air: air, key: key) }
-        guard let based = profiled("base", { self.dentBase(air: air, pose: pose) }) else {
+        let based: (base: ShellDent.Base, drawing: DentDrawing)? = profiled("base") {
+            if let taut = self.dentBase(air: air, pose: pose) { return taut }
+            // At P, the exact endpoint is kept as a collapsed-pose sentinel by the inflation table.
+            // Its stress-free shell is available independently and can carry a local load at zero gauge pressure.
+            guard request.surfaceForce != nil, air == self.air(at: .puffed),
+                  let (drawn, drawing) = slackDrawing(air: air, pose: pose) else { return nil }
+            let rest = dentModel.shell.rest
+            return (base: dentModel.base(physics: rest, drawn: drawn, freeAir: dentModel.shell.volume(rest)), drawing: drawing)
+        }
+        guard let based else {
             return slackOutcome(request, pose: pose, start: start, began: began)
         }
-        let (base, drawing) = based
+        var base = based.base
+        let drawing = based.drawing
+        let resolvedForce: ResolvedSurfaceForce?
+        if let control = request.surfaceForce {
+            guard let resolved = resolvedSurfaceForce(control, air: air, nodeCount: base.physics.count, stopped: superseded)
+            else { return .failed(air: air, key: key) }
+            base.localForces = resolved.nodalForces
+            resolvedForce = resolved
+        } else {
+            resolvedForce = nil
+        }
         // Nothing a prop does stops the gas (BX-49). Props held in place (fixed or dragged) press as far as the wall lets
         // them, the balloon bending over on its free neck (BX-53); one the time limit left short of a prop's place is
         // shown too, and the next solve carries on from it. Only when no state clear of them is found does the
@@ -677,8 +788,15 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                   shownDent.air == request.fromAir, shownTools == request.tools else { return nil }
             return shownDent.result
         }
-        let continuesSupport = shownSupport.map {
-            dentModel.supportsLoadedProps(request.supportedInside, on: $0, at: base, obstacles: obstacles)
+        let continuesSupport = shownSupport.map { dent in
+            if dentModel.supportsLoadedProps(request.supportedInside, on: dent, at: base, obstacles: obstacles) { return true }
+            guard case .round = model else { return false }
+            if dent.reached, dent.forces.count == obstacles.count,
+               request.rigidInside.contains(where: { simd_dot(dent.forces[$0], obstacles[$0].load) > 0 }) {
+                return true
+            }
+            guard !request.recedingInside.isEmpty else { return false }
+            return dentModel.canResumeRecedingSupport(request.recedingInside, on: dent, at: base, obstacles: obstacles)
         } ?? false
         if continuesSupport {
             start = shownSupport
@@ -693,6 +811,27 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let sameHeldTools = startingTools == request.tools && request.tools.count == obstacles.count && obstacles.allSatisfy(\.isHeld)
         let result: ShellDent.Dent?
         var reachedToolPose = true
+        // Check one step in an idle, same-gas refinement. The coarse solve gets its usual interactive budget;
+        // this short, separately cancellable slice also serves any prefix checks after a witnessed crossing.
+        let fineWall: ShellDent.FineWallCheck?
+        if case .shell(let shell) = model, case .shell(let taut) = drawing, sameHeldTools,
+           air == request.fromAir, !request.interactive {
+            let held = obstacles
+            let (offset, scale) = (sourceMouth, self.scale)
+            let clock = ContinuousClock()
+            var checkUntil: ContinuousClock.Instant?
+            fineWall = { step, afterCrossing in
+                guard checkUntil == nil || afterCrossing else { return .unsupported }
+                let deadline = checkUntil ?? clock.now + .milliseconds(150)
+                checkUntil = deadline
+                let decision = shell.checkFineWallStep(step, from: taut, outside: held, floor: floor, offset: offset,
+                                                       scale: scale, stopped: { clock.now >= deadline || superseded() })
+                countProfiled("fine wall: \(decision)", 1)
+                return decision
+            }
+        } else {
+            fineWall = nil
+        }
         do {
             if sameHeldTools, wrap == nil, let start,
                let waypoint = Self.driveHeldTools(dentModel, base: base, floor: floor, from: start,
@@ -702,7 +841,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 reachedToolPose = false
             } else {
                 result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: budget,
-                                             driving: driving, continuesSupport: continuesSupport, stop: superseded)
+                                             driving: driving, continuesSupport: continuesSupport, stop: superseded,
+                                             fineWall: fineWall)
             }
         } catch {
             guard !superseded() else { return .failed(air: air, key: key) }
@@ -711,7 +851,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                                                   to: obstacles, budget: driving, stop: superseded) {
                 result = waypoint
                 reachedToolPose = false
-            } else if let shifts = unwrapShifts, obstacles.allSatisfy({ !$0.isHeld }) {
+            } else if request.surfaceForce == nil, let shifts = unwrapShifts, obstacles.allSatisfy({ !$0.isHeld }) {
                 let shifted = obstacles.indices.map { obstacles[$0].placed(.init(shift: shifts[$0])) }
                 let resting = dentModel.resting(wall: base.drawn, obstacles: shifted)
                 lock.withLock {
@@ -731,7 +871,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 let held = obstacles.filter(\.isHeld)
                 // The solver returns nil for a clear wall. A failed held-tool step supplies no clear wall to show.
                 if held.count == obstacles.count { return .failed(air: air, key: key) }
-                guard held.count < obstacles.count, !held.isEmpty else {
+                guard held.count < obstacles.count, !held.isEmpty || request.surfaceForce != nil else {
                     lock.withLock { if dentRequest?.id == request.id { lastDent = nil } }
                     return .clear(air: air, key: key, dropped: held.count < asked)
                 }
@@ -786,6 +926,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                         seconds: Date().timeIntervalSince(began), solveSeconds: solveSeconds)
         dent.usesProjectedContact = projected
         dent.continuesToolPath = !reachedToolPose
+        dent.surfaceForce = request.surfaceForce
+        dent.forceResultant = resolvedForce?.resultant(in: mesh)
         return .dent(dent)
     }
 

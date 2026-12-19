@@ -37,6 +37,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // anchors (BX-33, BX-07). Earlier readers rejected these as invalid contents; they now see a newer
     // version. A scene without them keeps its earlier version and bytes.
     private static let freeBalloonDynamicsVersion = 22
+    private static let openSurfaceForceVersion = 23
 
     private struct ObliquePayloadPresence: Decodable {
         struct Press: Decodable {
@@ -512,6 +513,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         /// Local forces kept, not acting, while their balloon is free or its local membrane is off.
         /// Optional: older files have none, and older apps ignore the key.
         let parkedSurfaceForces: [ImportedSurfaceForceState]?
+        struct OpenSurfaceForceState: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let force: OpenBalloonSurfaceForce
+        }
+        let openSurfaceForces: [OpenSurfaceForceState]?
         let openWalls: [OpenWall]?
 
         init(remainder: Float, bodies: [Body], membranes: [Membrane], platforms: [Platform],
@@ -522,7 +528,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
              importedSurfaceSculpts: [ImportedSurfaceSculptState]? = nil,
              importedSurfaceAnchors: [ImportedSurfaceAnchor.Record]? = nil,
              roundHeldPads: [RoundHeldPadState]? = nil,
-             parkedSurfaceForces: [ImportedSurfaceForceState]? = nil, openWalls: [OpenWall]? = nil) {
+             parkedSurfaceForces: [ImportedSurfaceForceState]? = nil, openWalls: [OpenWall]? = nil,
+             openSurfaceForces: [OpenSurfaceForceState]? = nil) {
             self.remainder = remainder
             self.bodies = bodies
             self.membranes = membranes
@@ -538,6 +545,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.roundHeldPads = roundHeldPads
             self.parkedSurfaceForces = parkedSurfaceForces
             self.openWalls = openWalls
+            self.openSurfaceForces = openSurfaceForces
         }
 
         var requiredImportedPropIDs: Set<UUID> {
@@ -622,6 +630,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
                 Set((openWalls ?? []).map(\.objectID)).count == (openWalls ?? []).count &&
                 (openWalls ?? []).allSatisfy { kinds[$0.objectID] == .roundOpenBalloon && $0.isValid } &&
+                Set((openSurfaceForces ?? []).map(\.objectID)).count == (openSurfaceForces ?? []).count &&
+                (openSurfaceForces ?? []).allSatisfy { kinds[$0.objectID] == .roundOpenBalloon && $0.force.isValid } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&
                 (panelLayout?.isValid ?? true)
         }
@@ -876,7 +886,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
                 version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion ||
                 version == Self.avatarSurfaceAnchorsVersion || version == Self.combinedCheckpointVersion ||
-                version == Self.genericBalloonSurfaceVersion || version == Self.freeBalloonDynamicsVersion else {
+                version == Self.genericBalloonSurfaceVersion || version == Self.freeBalloonDynamicsVersion ||
+                version == Self.openSurfaceForceVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -1015,6 +1026,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
                                         checkpoint: Checkpoint?) -> Int {
+        if checkpoint?.openSurfaceForces?.isEmpty == false { return openSurfaceForceVersion }
         if usesFreeBalloonDynamics(objects: objects, checkpoint: checkpoint) { return freeBalloonDynamicsVersion }
         if usesGenericBalloonSurface(objects: objects, checkpoint: checkpoint) { return genericBalloonSurfaceVersion }
         let actor = actorVersion(for: avatars)

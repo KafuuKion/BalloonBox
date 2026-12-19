@@ -1,6 +1,7 @@
 // Batch-bound broad phase and fresh strict witnesses.
 // Compile without fast-math.
 import Darwin
+import simd
 
 public struct SweptBoxQuery {
     public let centres: [SIMD3<Float>]
@@ -44,10 +45,11 @@ public struct WitnessResult {
 private struct Box {
     var lo: SIMD3<Double>, hi: SIMD3<Double>
     func overlaps(_ b: Box) -> Bool {
-        (0..<3).allSatisfy { hi[$0] >= b.lo[$0] && b.hi[$0] >= lo[$0] }
+        hi.x >= b.lo.x && b.hi.x >= lo.x && hi.y >= b.lo.y && b.hi.y >= lo.y && hi.z >= b.lo.z && b.hi.z >= lo.z
     }
     mutating func include(_ b: Box) {
-        for k in 0..<3 { lo[k] = min(lo[k],b.lo[k]); hi[k] = max(hi[k],b.hi[k]) }
+        lo = simd_min(lo, b.lo)
+        hi = simd_max(hi, b.hi)
     }
 }
 private func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
@@ -289,8 +291,8 @@ private struct FineWallBoxTree {
 
     init() {}
 
-    init(_ boxes: [Box], region: Box, cancelled: () -> Bool) throws {
-        for i in boxes.indices {
+    init(_ boxes: [Box], region: Box, candidates: Range<Int>? = nil, cancelled: () -> Bool) throws {
+        for i in candidates ?? boxes.indices {
             if i & 1023 == 0, cancelled() { throw WitnessError.cancelled }
             if boxes[i].overlaps(region) { ids.append(i) }
         }
@@ -356,4 +358,96 @@ private struct FineWallBoxTree {
             }
         }
     }
+}
+
+extension FineWallProof {
+    /// A bounded search for an observed transverse crossing in the actual destination pose. A floating
+    /// segment test only proposes a pair for the exact comparison. Missing a pair supplies no certificate.
+    static func checkNewCrossing(faces: [IndexedFace], start: [SIMD3<Float>], end: [SIMD3<Float>],
+                                 innerFaces: Range<Int>, attachmentFaces: Range<Int>,
+                                 segmentCandidate: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) -> Bool,
+                                 cancelled: () -> Bool) -> FineWallDecision {
+        guard !faces.isEmpty, start.count == end.count else { return .unsupported }
+        var changed = [Bool](repeating: false, count: end.count)
+        for i in end.indices {
+            if i.isMultiple(of: 1024), cancelled() { return .cancelled }
+            let (a, b) = (start[i], end[i])
+            guard a.x.isFinite, a.y.isFinite, a.z.isFinite, b.x.isFinite, b.y.isFinite, b.z.isFinite else {
+                return .unsupported
+            }
+            changed[i] = a != b
+        }
+        var boxes: [Box] = []
+        boxes.reserveCapacity(faces.count)
+        var moving: [Int] = []
+        var region: Box?
+        for (i, face) in faces.enumerated() {
+            if i.isMultiple(of: 1024), cancelled() { return .cancelled }
+            let id = face.vertices
+            let (a, b, c) = (Int(id.x), Int(id.y), Int(id.z))
+            guard a < end.count, b < end.count, c < end.count else { return .unsupported }
+            let (p, q, r) = (SIMD3<Double>(end[a]), SIMD3<Double>(end[b]), SIMD3<Double>(end[c]))
+            let box = Box(lo: simd_min(p, simd_min(q, r)), hi: simd_max(p, simd_max(q, r)))
+            boxes.append(box)
+            if changed[a] || changed[b] || changed[c] {
+                moving.append(i)
+                if region == nil { region = box } else { region?.include(box) }
+            }
+        }
+        guard let region else { return .unproven }
+        do {
+            func inspect(_ a: Int, in tree: FineWallBoxTree) throws {
+                let first = faces[a].vertices
+                func point(_ id: UInt32) -> SIMD3<Double> { SIMD3<Double>(end[Int(id)]) }
+                let (p, q, r) = (point(first.x), point(first.y), point(first.z))
+                try tree.visit(overlapping: boxes[a], cancelled: cancelled) { b in
+                    guard a != b, boxes[a].overlaps(boxes[b]) else { return }
+                    let second = faces[b].vertices
+                    // Independent sheets come first. Indexed neighbours can still be handled by the continuous proof.
+                    guard first.x != second.x, first.x != second.y, first.x != second.z,
+                          first.y != second.x, first.y != second.y, first.y != second.z,
+                          first.z != second.x, first.z != second.y, first.z != second.z else { return }
+                    let (u, v, w) = (point(second.x), point(second.y), point(second.z))
+                    guard segmentCandidate(p, q, u, v, w) || segmentCandidate(q, r, u, v, w) ||
+                            segmentCandidate(r, p, u, v, w) || segmentCandidate(u, v, p, q, r) ||
+                            segmentCandidate(v, w, p, q, r) || segmentCandidate(w, u, p, q, r),
+                          FineWallExactGeometry.contact(faces[a], faces[b], at: end) == .crossing else { return }
+                    let before = FineWallExactGeometry.contact(faces[a], faces[b], at: start)
+                    if before == .separated || before == .touching { throw EndpointCrossing() }
+                }
+            }
+
+            // The bead and joins constrain the nearby membrane. Check the small attachment region
+            // before visiting the full mesh, where broad, largely coherent motion can dominate the work.
+            let attachment = attachmentFaces.clamped(to: boxes.indices)
+            if let first = attachment.first {
+                var bounds = boxes[first]
+                for i in attachment.dropFirst() { bounds.include(boxes[i]) }
+                if region.overlaps(bounds) {
+                    let local = try FineWallBoxTree(boxes, region: bounds, candidates: attachment, cancelled: cancelled)
+                    for a in moving {
+                        if a.isMultiple(of: 512), cancelled() { return .cancelled }
+                        if boxes[a].overlaps(bounds) { try inspect(a, in: local) }
+                    }
+                }
+            }
+
+            // The inner wall also moves with the exterior normals. Give that wall priority at every
+            // displacement magnitude, then continue with the other faces while there is time.
+            let tree = try FineWallBoxTree(boxes, region: region, cancelled: cancelled)
+            for inner in [true, false] {
+                for a in moving.reversed() where innerFaces.contains(a) == inner {
+                    if cancelled() { return .cancelled }
+                    try inspect(a, in: tree)
+                }
+            }
+            return .unproven
+        } catch is EndpointCrossing {
+            return .newCrossing
+        } catch {
+            return .cancelled
+        }
+    }
+
+    private struct EndpointCrossing: Error {}
 }

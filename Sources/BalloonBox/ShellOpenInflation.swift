@@ -485,6 +485,17 @@ struct ShellOpenInflation: Sendable {
         display.mesh(taut, dent: dent, outside: obstacles, floor: floor)
     }
 
+    func accumulateDentForceWeights(at vertex: Int, area: Double, into nodes: inout [Double]) {
+        display.accumulateDentForceWeights(at: vertex, area: area, into: &nodes)
+    }
+
+    func checkFineWallStep(_ step: ShellDent.FineWallStep, from taut: ShellOpenDisplay.Taut,
+                           outside obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?,
+                           offset: SIMD3<Float>, scale: Float, stopped: () -> Bool) -> FineWallDecision {
+        display.checkFineWallStep(step, from: taut, outside: obstacles, floor: floor, offset: offset,
+                                  scale: scale, stopped: stopped)
+    }
+
     /// A slack pose's drawn surface and rest thickness, which a wall wrapped on props starts from (BX-50); nil while taut.
     func slackTaut(_ pose: Pose, nodeCount: Int) -> ShellOpenDisplay.Taut? {
         guard positions(pose) == nil || pose.span == nil else { return nil }

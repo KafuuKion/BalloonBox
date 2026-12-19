@@ -2510,7 +2510,7 @@ final class WorkspaceARView: ARView {
                         self.addSurfaceEditMenuItem(title, action: #selector(placeVRMLocalSpringForce(_:)), target: target, to: menu)
                     }
                 }
-                if state.canStageImportedSurfaceForcePick(hit) {
+                if state.canStageImportedSurfaceForcePick(hit) || state.canStageOpenSurfaceForcePick(hit) {
                     self.addSurfaceEditMenuItem("在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
                                                 target: target, to: menu)
                 }
@@ -2586,7 +2586,9 @@ final class WorkspaceARView: ARView {
         guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
               let target = item.representedObject as? SurfaceEditMenuTarget,
               state.selectedObject == target.selected else { return }
-        state.stageImportedSurfaceForcePick(target.hit)
+        if state.stageOpenSurfaceForcePick(target.hit) {
+            state.sceneHistory?.showInspectorForSurfacePick()
+        } else { state.stageImportedSurfaceForcePick(target.hit) }
     }
 
     @objc private func useSurfaceSculptPoint(_ item: NSMenuItem) {

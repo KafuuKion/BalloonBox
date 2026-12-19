@@ -1,5 +1,6 @@
 import Accelerate
 import Foundation
+import Darwin
 import simd
 
 /// The drawn form of a mesh-based OPEN balloon (BX-43): the membrane subdivided twice and put on the approved
@@ -574,8 +575,20 @@ struct ShellOpenDisplay: Sendable {
 
     func mesh(_ taut: Taut, dent: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle],
               floor: ShellDent.Floor? = nil) -> PhotoMesh {
+        let surface = dentedSurface(taut, moved: stencil.apply(dent), outside: obstacles, floor: floor)
+        return mesh(surface, thickness: taut.thickness, floor: floor.map { ($0, taut.surface) })
+    }
+
+    func accumulateDentForceWeights(at vertex: Int, area: Double, into nodes: inout [Double]) {
+        guard vertex < stencil.vertexCount else { return }
+        for k in Int(stencil.starts[vertex])..<Int(stencil.starts[vertex + 1]) {
+            nodes[Int(stencil.indices[k])] += area * stencil.weights[k]
+        }
+    }
+
+    private func dentedSurface(_ taut: Taut, moved: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle],
+                               floor: ShellDent.Floor?) -> [SIMD3<Double>] {
         var surface = taut.surface
-        let moved = stencil.apply(dent)
         for v in surface.indices where moved[v] != .zero {
             surface[v] += moved[v]
             for obstacle in obstacles { surface[v] = obstacle.keepingOutside(surface[v]) }
@@ -584,8 +597,90 @@ struct ShellOpenDisplay: Sendable {
                 surface[v] += floor.drawingLift(at: surface[v]) * floor.normal
             }
         }
-        // The wall keeps the thickness of the undented surface: the dent's own stretch is a few per cent at most.
-        return mesh(surface, thickness: taut.thickness, floor: floor.map { ($0, taut.surface) })
+        return surface
+    }
+
+    /// Tests the same scene-space Float positions that the shell's displayed mesh will use.
+    func checkFineWallStep(_ step: ShellDent.FineWallStep, from taut: Taut, outside obstacles: [ShellDent.Obstacle],
+                           floor: ShellDent.Floor?, offset: SIMD3<Float>, scale: Float,
+                           stopped: () -> Bool) -> FineWallDecision {
+        guard !stopped() else { return .cancelled }
+        guard fegetround() == FE_TONEAREST, scale.isFinite, scale > 0 else { return .unsupported }
+        var start = [SIMD3<Double>](repeating: .zero, count: taut.nodeCount)
+        var finish = start
+        for (k, i) in step.region.enumerated() {
+            start[i] = step.displacement[k]
+            finish[i] = start[i] + step.fraction * step.direction[k]
+        }
+        let firstSurface = dentedSurface(taut, moved: stencil.apply(start), outside: obstacles, floor: floor)
+        guard !stopped() else { return .cancelled }
+        let firstMesh = mesh(firstSurface, thickness: taut.thickness, floor: floor.map { ($0, taut.surface) })
+        guard !stopped() else { return .cancelled }
+        let lastMesh = mesh(taut, dent: finish, outside: obstacles, floor: floor)
+        func placed(_ p: SIMD3<Float>) -> SIMD3<Float> {
+            let source = offset == .zero ? p : p + offset
+            return scale == 1 ? source : source * scale
+        }
+        let first = firstMesh.positions.map(placed), last = lastMesh.positions.map(placed)
+        // The face numbering includes the static bead and joins, so a moving wall can hit either.
+        var faces: [IndexedFace] = []
+        faces.reserveCapacity(firstMesh.indices.count / 3)
+        // Restrict the continuous work to a small affected region. A wider motion can still have a witnessed
+        // endpoint crossing; either way the coarse checks still run, including for a proof outside this work limit.
+        let sweepFaceBudget = 8_192
+        var endpointFaces = 0
+        for i in stride(from: 0, to: firstMesh.indices.count, by: 3) {
+            if i.isMultiple(of: 1536), stopped() { return .cancelled }
+            let (a, b, c) = (firstMesh.indices[i], firstMesh.indices[i + 1], firstMesh.indices[i + 2])
+            faces.append(IndexedFace([a, b, c]))
+            if first[Int(a)] != last[Int(a)] || first[Int(b)] != last[Int(b)] || first[Int(c)] != last[Int(c)] {
+                endpointFaces += 1
+            }
+        }
+        let clock = ContinuousClock()
+        let thickness = (firstMesh.representativeWallThickness ?? restThickness) * Double(scale)
+        let travelsOneWall = zip(first, last).contains { Double(simd_abs($0.0 - $0.1).max()) > thickness }
+        // A step longer than the wall is thick can put two sheets through one another. Keep a little
+        // more of the background proof slice for that case. Fine projection for a short step stays cheap.
+        let probeUntil = clock.now + .milliseconds(travelsOneWall ? 105 : 30)
+        let endpoint = FineWallProof.checkNewCrossing(faces: faces, start: first, end: last,
+                                                       innerFaces: firstMesh.latexFaces?.innerWall ?? 0..<0,
+                                                       attachmentFaces: firstMesh.latexFaces?.rolledLip.first ?? 0..<0,
+                                                       segmentCandidate: ShellDent.segmentCrossesTriangle,
+                                                       cancelled: { clock.now >= probeUntil || stopped() })
+        if endpoint == .newCrossing { return .newCrossing }
+        if stopped() { return .cancelled }
+        guard endpointFaces <= sweepFaceBudget else { return .unproven }
+
+        let bounds: ShellOpenMotionBounds.Result
+        do {
+            bounds = try ShellOpenMotionBounds.enclose(stencil: stencil, taut: taut, start: start, finish: finish,
+                                                       startSurface: firstSurface, obstacles: obstacles, floor: floor,
+                                                       stopped: stopped)
+        } catch ShellOpenMotionBounds.Failure.cancelled {
+            return .cancelled
+        } catch ShellOpenMotionBounds.Failure.unsupported {
+            return .unsupported
+        } catch {
+            return .unproven
+        }
+        guard let box = bounds.box(start: first, end: last, scenePoint: { placed(Self.app($0)) }, stopped: stopped) else {
+            return stopped() ? .cancelled : .unproven
+        }
+        var affected = [Bool](repeating: false, count: faces.count)
+        var sweptFaces = 0
+        for i in faces.indices {
+            if i.isMultiple(of: 512), stopped() { return .cancelled }
+            let v = faces[i].vertices
+            if box.radii[Int(v.x)] != .zero || box.radii[Int(v.y)] != .zero || box.radii[Int(v.z)] != .zero {
+                sweptFaces += 1
+                if sweptFaces > sweepFaceBudget { return .unproven }
+                affected[i] = true
+            }
+        }
+        if sweptFaces == 0 { return .proven }
+        return FineWallProof.check(faces: faces, affected: affected, boxes: [box], start: first, samples: [last],
+                                   cancelled: stopped)
     }
 
     func mesh(collapse: Double) -> PhotoMesh {
