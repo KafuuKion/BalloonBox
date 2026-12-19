@@ -1,0 +1,34 @@
+Docs/Continuation-2026-12-19.md
+  s_1c599c96d6d3d8::t_aba534076780dd 24
+  s_1c599c96d6d3d8::t_f751083d439ad8 3,7-9,11,23,38
+  s_1c599c96d6d3d8::t_a1e78c4540a8f0 16,20-22
+  s_1c599c96d6d3d8::t_76e690cffb9d87 19,30-32,36
+  s_1c599c96d6d3d8::t_8189428a641aef 25,40
+  s_1c599c96d6d3d8::t_62672d04cb8a68 1-2,4,10,26-28,37,39
+  s_1c599c96d6d3d8::t_3a8fcabe78f7dc 13-15
+  s_1c599c96d6d3d8::t_a34028649d8a73 12
+  s_1c599c96d6d3d8::t_b782c9bc866ffd 17-18,29,33-35
+Docs/Manual-Acceptance.md
+  s_1c599c96d6d3d8::t_f751083d439ad8 3
+  s_1c599c96d6d3d8::t_76e690cffb9d87 18
+  s_1c599c96d6d3d8::t_b782c9bc866ffd 7
+  s_1c599c96d6d3d8::t_aba534076780dd 9
+Docs/Progress.md
+  s_1c599c96d6d3d8::t_6c40a5e7cf46ea 3-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "e2d4d44c768dc2864db9fd0854dca5fc9c8def39",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
