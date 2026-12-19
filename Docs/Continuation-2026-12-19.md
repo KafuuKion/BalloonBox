@@ -1,10 +1,10 @@
 # 2026-12-19接续状态
 
-更新时间：2026-12-19。产品源码提交`09808264c2477dbbdca9f6fe941fb791e4c29dcd`，上次远端基点`d676b993c05d5c6911d2b7bb540b17c8903aafa1`。
+更新时间：2026-12-19。产品源码提交`11f8bdff453055b3ed67c71a3a11394970140e58`，上次远端基点`d676b993c05d5c6911d2b7bb540b17c8903aafa1`。
 
 ## 本机发行
 
-[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/BalloonBox-0.1.0-macOS-arm64-20261219-161735.IXD8pS.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/build-receipt.txt>)。Apple silicon、macOS 26及以上，本机ad hoc签名。208项输入核验、源码与冻结版本一致，App和Quick Look严格验签及ZIP回读通过。ZIP SHA-256：`0f686e8d049ac8c3ad8a72fdb33566670204686af752df5cd1ee87b1313507b4`。人工及设备验收见[人工验收](Manual-Acceptance.md)。
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/BalloonBox-0.1.0-macOS-arm64-20261219-170550.fabCT7.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/build-receipt.txt>)。Apple silicon、macOS 26及以上，本机ad hoc签名。208项输入核验、源码与冻结版本一致，App和Quick Look严格验签及ZIP回读通过。ZIP SHA-256：`683b03fda160a27076e6d1630d78914432fbe47dd7e4e5deba6bdd9c27b491de`。人工及设备验收见[人工验收](Manual-Acceptance.md)。
 
 ## 实现与材料
 
@@ -23,6 +23,18 @@
 - 系统保存面板测试直接调用NSSavePanel.ok触发NSGenericException，真实点击待人工核验。测试仅注入选取URL的返回值，其余生产保存落盘188383字节，新建后经真实打开入口复原对象、位置和选择通过。各修复阶段的诊断版[窗口回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/window/README.md>)已持久保存。
 - 三族无压具下以真实生产advance逐步执行D→P→N→MAX→D，均达到目标且气量方向一致，首尾排空最大顶点差为0m；预设经项目读回，切色后状态撤回和重做读回一致。四态图显示D/P偏不透、N/MAX透色，MAX时Treble上孔变窄；材质和卷口细节仍需人工验收。实测范围不含复杂带压具全行程及每一中间帧的视觉稳定。回执：[Round](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/cycle-0.txt>)、[Donut](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/cycle-1.txt>)、[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/cycle-2.txt>)。
 - 偏轴固定工况已通过。连续运动时实时求解及复杂带压具的全行程尚未获得全面结论。
+
+## 后续原始资料复核
+
+- Round已提交源码`11f8bdff453055b3ed67c71a3a11394970140e58`，修复显示网格与版本分读，5项实网格回归通过。两次Mac窗口复核分别有264和263帧配对，首个实际对应项为drawable ID 221（获取序号79），反力7.86135888mN；每次各41个过渡帧不报读数，移球后的4帧旧网格均无读数，撤回及隐藏恢复检查通过。GPU读回同一网格缓冲的附加标记。关闭诊断标记后5秒实际呈现301次，59.9997 FPS。云端第5批历史结果未消费，本机为新回执，原用户界面不增加读数。此项与上面的59.99 FPS测量分开，见[原始Round资料](https://drive.google.com/file/d/1I7sWtQGDEDTB_m7k_KYlOFs5wIKQotUt/view)及[本机复核目录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/round>)。
+- Donut旧#1是历史候选终态，报告两套坐标各新增310对穿越，总数减少20对；本机独立核实其中一对新增穿越，旧#1不可采纳。同历史气量下，将历史D7偏移映射到本机基底后，显示基底4159点不同，最大1.978735mm；物理基底4127点不同，最大0.040467mm。共同起点余力为66.674728mN，#682、#869、#726及#682＋#869的余力变化分别为-0.416581、+0.020101、+0.068384、-0.396354mN，#682单点在本机的余力下降优于双点。历史双点候选有细网格连续碰撞证据，余力从50.681降至50.156mN。本机映射四组均通过组装准入及粗网格连续碰撞检查，属于敏感性对照，细网格路径尚未重新验证，也无平衡收敛结果。见[复核记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/donut/README.md>)、[同气量结果](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/donut-force/README.md>)、[旧#1原件](https://drive.google.com/file/d/15eN4s_FSfAZkF-yRA-SaBhNLzZ9-1abr/view)和[双点候选](https://drive.google.com/file/d/1tB7vP9dwtQ_ABPs04JUc3RXSPw5HzzTh/view)。
+- 旧Linux `.bbstage`深度修正提取器已用本地自建样本验证读取和拒绝条件；真实历史项目尚缺。Linux整线继续暂缓。见[本地记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/legacy/README.zh-CN.md>)和[原始资料](https://drive.google.com/file/d/1U-wPWkU_IMNSka05NBN2iAi-q6acfXQ7/view)。
+
+- Round自由内物离屏重链定向诊断：Normal至D共621帧，D至Normal共1002帧，逐帧检查穿越及腔外均为0帧；D时包裹、Normal时释放。目标气量处仍有同气量求解请求在途，未判定终态稳定。见[逐帧结果及范围](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/inside/README.md>)。
+
+首选[同场成片](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/key3fill1_3/crystal-three-families.png>)及[带预览示例项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/key3fill1_3/crystal-three-families-with-preview.bbprojgz>)使用主光相对强度3、补光强度倍率1.3，补光配比不变；[光照对照页](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/compare.html>)可并排比较；用户可调整或还原初估。原背景附件未修改，SDR导出映射有变化，全局默认未改变。
+
+Round自由内物另一次[逐帧复核](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/inside/frames/README.md>)全程穿墙及腔外均为0帧，但充气最大单帧跳动39.494mm，回到Normal后继续240帧发生3次约33mm位置修正，待修；结束时仍有求解在途且方块运动，未稳定。
 
 ## 依据与复跑入口
 

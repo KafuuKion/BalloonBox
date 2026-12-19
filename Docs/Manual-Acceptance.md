@@ -1,17 +1,20 @@
 # 人工验收
 
-发行入口：[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-161735.IXD8pS/BalloonBox-0.1.0-macOS-arm64-20261219-161735.IXD8pS.zip>)。适用于macOS 26及以上的Apple silicon设备，本机ad hoc签名。
+发行入口：[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/BalloonBox-0.1.0-macOS-arm64-20261219-170550.fabCT7.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/release/20261219-170550.fabCT7/build-receipt.txt>)。适用于macOS 26及以上的Apple silicon设备，本机ad hoc签名。
 
 ## 1. 水晶乳胶选择与三族观感
 
 先看[三族同场成片](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/acceptance/crystal/output3/crystal-three-families.png>)，再打开[同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/preview/crystal-three-families.bbprojgz>)。背景为生成的窗框照片，气球为真实渲染。如需重新关联，使用[Round v11](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip>)、[Donut D20 v5](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Donut-D20-v5-OPEN-Physics-Supplement-20261204.zip>)和[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/originals/BalloonBox-Treble-OPEN-Physics-Supplement-20261204.zip>)交接包。实物参考：[充气商品图](https://i.ebayimg.com/images/g/ZGAAAOSwLgZnxyce/s-l1600.webp)、[未充气商品图](https://i.ebayimg.com/images/g/YrwAAOSwZvhnxyWG/s-l1600.webp)。
+
+首选[同场成片](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/key3fill1_3/crystal-three-families.png>)及[带预览示例项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/followup/light/key3fill1_3/crystal-three-families-with-preview.bbprojgz>)使用主光相对强度3、补光强度倍率1.3，补光配比不变；用户可调整或还原初估。原背景附件未修改，SDR导出映射有变化，全局默认未改变。
 
 四态图：[排空](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-deflated.png>)、[松弛](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-puffed.png>)、[正常](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-normal.png>)、[最大](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-19/cycle/output/crystal-max.png>)。
 
 1. 选中一只气球，在顶部「摄影」菜单的「选中物体的摄影材质」依次选择「水晶乳胶（透粉）」「水晶乳胶（透黄）」和「水晶乳胶（透蓝）」。再选其他气球重复操作，确认每次变化只作用于当前选中的气球。
 2. 在3D场景和轻量摄影预览中查看三种颜色，再打开「写实静帧」检查水晶乳胶在场景摄影中的透光、反射和颜色。
 3. 分别操作Round v11、Donut和Treble的「排空」「松弛」「正常」「最大」状态。D/P不拉伸时微透至近不透，正常与最大状态清透；整体应清澈、不模糊、透明鲜亮且有颜色。形状、卷口和受光高光均按实际成片判断。
-4. 在不同气球间切换选中项，使用⌘Z撤回、⌘⇧Z重做，再保存并重新打开项目，确认每只气球的材质选择和画面仍对应原对象。另打开一份以前保存的项目，确认能按项目原有外观打开并可为选中的气球单独切换材质。
+4. 在同场项目开启「使用照片估光」，选择「主光（照片估光）」，将「主光相对强度」设为3、「补光强度倍率」设为1.3并点「应用」，查看高光和背景的相对亮度，与上方原始成片对照；这组数值是当前样例的同场实测建议。可点「还原初估」比较初始估光。
+5. 在不同气球间切换选中项，使用⌘Z撤回、⌘⇧Z重做，再保存并重新打开项目，确认每只气球的材质选择和画面仍对应原对象。另打开一份以前保存的项目，确认能按项目原有外观打开并可为选中的气球单独切换材质。
 
 ## 2. HEIC、HDR、景深锁屏和Photoshop
 
