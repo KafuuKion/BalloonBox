@@ -1,0 +1,31 @@
+Docs/BalloonBox-Requirements.md
+  s_1c599c96d6d3d8::t_0455e4015564ec 88
+Docs/Continuation-2026-12-19.md
+  s_1c599c96d6d3d8::t_a9bef04a05377a 3,7
+  s_1c599c96d6d3d8::t_0455e4015564ec 33-34
+  s_1c599c96d6d3d8::t_40ac87a5a38522 35
+  s_1c599c96d6d3d8::t_e165f58234fc33 36-38
+  s_1c599c96d6d3d8::t_b6b69465618d44 29-30
+Docs/Manual-Acceptance.md
+  s_1c599c96d6d3d8::t_a9bef04a05377a 3
+  s_1c599c96d6d3d8::t_e165f58234fc33 9-10
+  s_1c599c96d6d3d8::t_28b797fed03104 16-17
+Docs/Tutorial.md
+  s_1c599c96d6d3d8::t_28b797fed03104 114
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.56-trip",
+  "base_commit_sha": "f32fb5a8d85b6b9022cd7a003f874260f75b31bd",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
