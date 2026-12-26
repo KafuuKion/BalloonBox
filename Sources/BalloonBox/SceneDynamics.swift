@@ -16,12 +16,41 @@ struct SceneShellState: Codable, Equatable, Sendable {
     /// identifies the original load, even after the board is removed and the shell rebounds.
     var compression: [DynamicsCompression]? = nil
 
+    var surfaceContacts: [SurfaceContact]? = nil
+
+    mutating func captureSurfaceContacts(_ bodies: [DynamicsBody], origin: DynamicsPoint, inverse: simd_quatd) {
+        guard !bodies.isEmpty, let first = positions.first else { return }
+        var low = first, high = first
+        for p in positions {
+            low = simd_min(low, p)
+            high = simd_max(high, p)
+        }
+        let bounds = ContactBounds(low: low, high: high)
+        // Include room for the cubic lobes beyond the control cage.
+        let padding = 0.25 * simd_reduce_max(high - low) + (thickness.max() ?? 0)
+        var nearby = [SurfaceContact]()
+        for body in bodies {
+            let centre = inverse.act(body.position - origin)
+            let contact: SurfaceContact
+            switch body.shape {
+            case .sphere(let radius):
+                contact = SurfaceContact(centre: centre, half: DynamicsPoint(repeating: radius), rotation: nil)
+            case .box(let half):
+                contact = SurfaceContact(centre: centre, half: half, rotation: simd_normalize(inverse * body.rotation).vector)
+            case .mesh: continue
+            }
+            if contact.valid && bounds.touches(contact.primitive.bounds, padding) { nearby.append(contact) }
+        }
+        surfaceContacts = nearby.isEmpty ? nil : nearby
+    }
+
     func resized(by scale: Double) -> Self {
         let volumeScale = scale * scale * scale
         return Self(positions: positions.map { scale * $0 },
                     velocities: Array(repeating: .zero, count: velocities.count),
                     thickness: thickness.map { scale * $0 }, air: air, volume: volume * volumeScale,
-                    pressure: pressure, occupiedVolume: occupiedVolume, inside: [], compression: compression)
+                    pressure: pressure, occupiedVolume: occupiedVolume, inside: [], compression: compression,
+                    surfaceContacts: surfaceContacts?.map { $0.scaled(by: scale) })
     }
 
     func localFrame(id: UUID, scale: Double, fixed: Bool) -> DynamicsSnapshot.Shell {
@@ -35,6 +64,7 @@ struct SceneShellState: Codable, Equatable, Sendable {
         count == positions.count && count == velocities.count && count == thickness.count &&
             air.isFinite && air > 0 && volume.isFinite && volume >= 0 && pressure.isFinite &&
             occupiedVolume.isFinite && occupiedVolume >= 0 &&
+            (surfaceContacts ?? []).allSatisfy(\.valid) &&
             (compression ?? []).allSatisfy(\.valid) &&
             thickness.allSatisfy { $0.isFinite && $0 > 0 } &&
             positions.allSatisfy { simd_length_squared($0).isFinite } &&
@@ -70,7 +100,8 @@ extension OpenBalloon {
     func restoreDynamics(_ state: SceneShellState, object: SceneObject) -> Bool {
         guard state.air == object.inflation?.air, let asset = assetForDynamics(id: object.id),
               state.valid(count: asset.nodeCount) else { return false }
-        let mesh = asset.mesh(state.localFrame(id: object.id, scale: volumeScale, fixed: object.fixed))
+        let mesh = asset.mesh(state.localFrame(id: object.id, scale: volumeScale, fixed: object.fixed),
+                              contacts: state.surfaceContacts ?? [])
         publishDynamics(SceneWall(state: state, mesh: mesh,
                                   velocity: DynamicsPoint(object.velocity), angularVelocity: DynamicsPoint(object.angularVelocity)))
         return true
@@ -254,7 +285,7 @@ actor SceneDynamics {
             guard let asset = assets[shell.id], let item = input.items.first(where: { $0.id == shell.id }),
                   case let .wall(balloon, gas, _) = item.source else { continue }
             let local = shell.rotation.inverse
-            let state = SceneShellState(
+            var state = SceneShellState(
                 positions: shell.positions.map { local.act($0 - shell.position) },
                 velocities: shell.velocities.map { local.act($0) },
                 thickness: shell.thickness,
@@ -262,7 +293,9 @@ actor SceneDynamics {
                 volume: shell.volume, pressure: shell.pressure, occupiedVolume: shell.occupiedVolume,
                 inside: snapshot.bodies.compactMap { $0.inside == shell.id ? $0.id : nil },
                 compression: shell.compression.isEmpty ? nil : shell.compression)
-            let mesh = asset.mesh(state.localFrame(id: shell.id, scale: balloon.volumeScale, fixed: shell.fixed))
+            state.captureSurfaceContacts(world.bodies, origin: shell.position, inverse: local)
+            let mesh = asset.mesh(state.localFrame(id: shell.id, scale: balloon.volumeScale, fixed: shell.fixed),
+                                  contacts: state.surfaceContacts ?? [])
             var wall = SceneWall(state: state, mesh: mesh)
             if !shell.fixed && !shell.dragging, let body = world.shells.first(where: { $0.id == shell.id }),
                let motion = DynamicsFit.rigidMotion(shell.velocities, current: shell.positions, weights: body.mass) {

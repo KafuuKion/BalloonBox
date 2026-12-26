@@ -1,6 +1,30 @@
 import Foundation
 import simd
 
+/// The local contact geometry belongs to the committed frame. A paused editor
+/// may have moved or deleted the prop before this wall is restored from history.
+struct SurfaceContact: Codable, Equatable, Sendable {
+    let centre: DynamicsPoint
+    let half: DynamicsPoint
+    let rotation: SIMD4<Double>?
+
+    var primitive: ContactPrimitive {
+        if let rotation {
+            return ContactPrimitive(centre: centre, rotation: simd_quatd(vector: rotation), half: half)
+        }
+        return ContactPrimitive(centre: centre, radius: half.x)
+    }
+
+    var valid: Bool {
+        simd_length_squared(centre).isFinite && simd_length_squared(half).isFinite &&
+            simd_reduce_min(half) > 0 && (rotation.map { abs(simd_length_squared($0) - 1) < 1e-6 } ?? true)
+    }
+
+    func scaled(by s: Double) -> Self {
+        Self(centre: centre * s, half: half * s, rotation: rotation)
+    }
+}
+
 /// Scatter the solved material nodes onto both walls of the original mesh.
 /// Picking and surface loads use the transpose of the position interpolation.
 struct AssetSurface: Sendable {
@@ -77,7 +101,8 @@ struct AssetSurface: Sendable {
         }
     }
 
-    func mesh(_ x: [DynamicsPoint], thickness: [Double], lip: (simd_quatd, DynamicsPoint)?) -> PhotoMesh {
+    func mesh(_ x: [DynamicsPoint], thickness: [Double], lip: (simd_quatd, DynamicsPoint)?,
+              contacts: [SurfaceContact], nodes: [DynamicsPoint], triangles: [DynamicsTriangle]) -> PhotoMesh {
         var positions = template.positions, normals = template.normals!, walls = template.wallThickness!
         // The free balloon's pivot follows its bulk. The bead follows the actual
         // rim, which can turn independently when a contact bends the neck.
@@ -105,6 +130,30 @@ struct AssetSurface: Sendable {
             let h = Float(width / total)
             walls[i] = h
             walls[i + stride] = h
+        }
+        for contact in contacts {
+            let body = contact.primitive, bounds = body.bounds
+            // Only query the physical triangles if a displayed point actually touches.
+            // Keep any existing physical overlap, including a partially resolved edit.
+            var unresolved: Double?
+            for i in 0..<stride {
+                let p = mid[i], h = 0.5 * Double(walls[i])
+                guard simd_reduce_max(simd_max(bounds.low - p, p - bounds.high)) < h,
+                      starts[i] != starts[i + 1] else { continue }
+                let gap = body.pointGap(p)
+                guard gap.gap < h else { continue }
+                if unresolved == nil {
+                    var depth = 0.0
+                    for t in triangles {
+                        let a = nodes[Int(t.x)], b = nodes[Int(t.y)], c = nodes[Int(t.z)]
+                        guard ContactBounds(a,b,c).touches(bounds, 0) else { continue }
+                        let axis = ContactPrimitive(a,b,c).separation(from: body, margin: 0)
+                        depth = max(depth, -axis.gap)
+                    }
+                    unresolved = depth
+                }
+                mid[i] += max(0, h - gap.gap - unresolved!) * gap.n
+            }
         }
         let directions = ShellOpenFit.vertexNormals(mid, faces)
         for i in 0..<stride where starts[i] != starts[i + 1] {

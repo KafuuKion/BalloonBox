@@ -157,7 +157,7 @@ struct AssetShell: Sendable {
         return shell
     }
 
-    func mesh(_ frame: DynamicsSnapshot.Shell) -> PhotoMesh {
+    func mesh(_ frame: DynamicsSnapshot.Shell, contacts: [SurfaceContact] = []) -> PhotoMesh {
         let inverse = rotation.inverse
         let x = frame.positions.map { inverse.act($0 - position) }
         var lip: (simd_quatd, V)?
@@ -168,9 +168,11 @@ struct AssetShell: Sendable {
         }
         if let reduction {
             let (expanded, thickness) = reduction.expand(x, thickness: frame.thickness)
-            return surface.mesh(expanded, thickness: thickness, lip: lip)
+            return surface.mesh(expanded, thickness: thickness, lip: lip,
+                                contacts: contacts, nodes: x, triangles: triangles)
         }
-        return surface.mesh(x, thickness: frame.thickness, lip: lip)
+        return surface.mesh(x, thickness: frame.thickness, lip: lip,
+                                contacts: contacts, nodes: x, triangles: triangles)
     }
 
     /// Migration of a saved two-wall mesh using the resource's material indices.
