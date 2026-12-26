@@ -113,6 +113,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let surfaceForce: OpenBalloonSurfaceForce?
         let budget: Double
         let interactive: Bool
+        let draggingTool: Bool
         var outcome: DentOutcome?
     }
     private var dentRequest: DentRequest?
@@ -537,13 +538,13 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                      supportedInside: [Int] = [], recedingInside: [Int] = [], rigidInside: [Int] = [],
                      floor: ShellDent.Floor? = nil,
                      surfaceForce: OpenBalloonSurfaceForce? = nil, key: [Double],
-                     budget: Double = OpenBalloon.dentBudget, interactive: Bool = false, continuing: Bool = false) {
+                     budget: Double = OpenBalloon.dentBudget, interactive: Bool = false, draggingTool: Bool = false, continuing: Bool = false) {
         let starts = lock.withLock { () -> Bool in
             guard dentModel != nil, dentRequest?.key != key || (continuing && dentRequest?.outcome != nil) else { return false }
             dentRequest = DentRequest(key: key, air: air, fromAir: fromAir, obstacles: obstacles, tools: tools,
                                       supportedInside: supportedInside, recedingInside: recedingInside,
                                       rigidInside: rigidInside, floor: floor, surfaceForce: surfaceForce,
-                                      budget: budget, interactive: interactive)
+                                      budget: budget, interactive: interactive, draggingTool: draggingTool)
             guard !dentSolving else { return false }
             dentSolving = true
             return true
@@ -843,8 +844,17 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 result = waypoint
                 reachedToolPose = false
             } else {
-                result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: budget,
-                                             driving: driving, continuesSupport: continuesSupport, stop: superseded,
+                // During a held translation, take the first Newton step and resample the tool.
+                // ShellDent still validates both ends and CCD. A backed-out tool retains its
+                // full drive time, and the first stationary refinement resumes the usual slice.
+                let moving = request.draggingTool && sameHeldTools && wrap == nil && request.surfaceForce == nil &&
+                    air == request.fromAir && start?.reached == true && start?.obstacles.count == obstacles.count &&
+                    zip(obstacles, start?.obstacles ?? []).contains { tool, old in
+                        tool.translation(from: old).map { $0 != .zero } == true
+                    }
+                result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start,
+                                             budget: moving ? 0 : budget, driving: driving,
+                                             continuesSupport: continuesSupport, stop: superseded,
                                              fineWall: fineWall)
             }
         } catch {

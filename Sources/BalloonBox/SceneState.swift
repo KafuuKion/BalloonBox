@@ -1318,7 +1318,8 @@ final class SceneState {
         // Props held in place (fixed or dragged) and the gas are solved briefly, the wall shown as far as it got and the
         // next solve carrying on from there, so a new pose or gas waits at most one short solve; a body's step takes the
         // whole time limit.
-        let interactive = !object.fixed || object.id == manipulatedID || pressing.contains(where: { $0.prop.id == manipulatedID })
+        let draggingTool = pressing.contains { $0.prop.id == manipulatedID }
+        let interactive = !object.fixed || object.id == manipulatedID || draggingTool
         let budget = interactive || pressing.allSatisfy({ $0.mode == .held }) ? OpenBalloon.motionBudget : OpenBalloon.dentBudget
         let shownProps = step.shownRevision == balloon.shown.revision ? step.shownProps : []
         let supportedInside = asked.props.indices.filter { index in
@@ -1349,7 +1350,7 @@ final class SceneState {
         balloon.requestDent(air: air, fromAir: current, obstacles: asked.obstacles, tools: asked.props.map(\.id),
                             supportedInside: supportedInside, recedingInside: recedingInside, rigidInside: rigidInside,
                             floor: balloon.dentFloor(at: frame), surfaceForce: step.pendingSurfaceForce, key: key, budget: budget,
-                            interactive: interactive, continuing: continuing)
+                            interactive: interactive, draggingTool: draggingTool, continuing: continuing)
     }
 
     private func activeOpenSurfaceForce(for id: UUID) -> OpenBalloonSurfaceForce? {
