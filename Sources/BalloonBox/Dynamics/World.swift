@@ -9,6 +9,10 @@ final class DynamicsWorld {
     private var materials: [UUID: DynamicsMaterial] = [:]
     private var mouths: [UUID: DynamicsMouth] = [:]
     private let contacts = DynamicsContacts()
+    func contactMesh(for body: DynamicsBody) -> ContactMesh? {
+        contacts.meshes[ObjectIdentifier(body)]
+    }
+
     var floor: Double? {
         didSet { if floor != oldValue { wake() } }
     }

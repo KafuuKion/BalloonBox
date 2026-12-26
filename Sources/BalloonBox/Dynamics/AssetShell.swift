@@ -21,6 +21,7 @@ struct AssetShell: Sendable {
     private let reduction: RingGrid?
     private let displayNodes: [Int]
     private let wallStride: Int
+    var surfaceCount: Int { wallStride }
     var nodeCount: Int { rest.count }
 
     init?(_ balloon: OpenBalloon, object: SceneObject) {
@@ -75,7 +76,8 @@ struct AssetShell: Sendable {
         displayNodes = grid?.gather(vertices) ?? vertices
         wallStride = offset
         surface = AssetSurface(template: source.template, stride: offset, sampling: source.sampling,
-                               contactNodes: vertices, contactTriangles: shell.triangles)
+                               contactNodes: vertices, contactTriangles: shell.triangles,
+                               creases: balloon.surfaceCreases, scale: scale, reduction: grid)
     }
 
     private static func boundary(_ faces: [DynamicsTriangle]) -> [Int32]? {
@@ -113,7 +115,8 @@ struct AssetShell: Sendable {
     }
 
     func mesh(_ frame: DynamicsSnapshot.Shell, contacts: [SurfaceContact] = [],
-              peerPlanes: [SIMD4<Double>] = []) -> PhotoMesh {
+              peerPlanes: [SIMD4<Double>] = [], meshPatch: SurfaceMeshPatch? = nil,
+              queries: [SurfaceMeshQuery] = [], capture: (SurfaceMeshPatch) -> Void = { _ in }) -> PhotoMesh {
         let inverse = rotation.inverse
         let x = frame.positions.map { inverse.act($0 - position) }
         var lip: (simd_quatd, V)?
@@ -124,11 +127,13 @@ struct AssetShell: Sendable {
         }
         if let reduction {
             let (expanded, thickness) = reduction.expand(x, thickness: frame.thickness)
-            return surface.mesh(expanded, thickness: thickness, lip: lip,
-                                contacts: contacts, nodes: x, triangles: triangles, peerPlanes: peerPlanes)
+            return surface.mesh(expanded, thickness: thickness, lip: lip, air: frame.air / scale3,
+                                contacts: contacts, nodes: x, triangles: triangles, peerPlanes: peerPlanes,
+                                meshPatch: meshPatch, queries: queries, capture: capture)
         }
-        return surface.mesh(x, thickness: frame.thickness, lip: lip,
-                                contacts: contacts, nodes: x, triangles: triangles, peerPlanes: peerPlanes)
+        return surface.mesh(x, thickness: frame.thickness, lip: lip, air: frame.air / scale3,
+                                contacts: contacts, nodes: x, triangles: triangles, peerPlanes: peerPlanes,
+                                meshPatch: meshPatch, queries: queries, capture: capture)
     }
 
     /// Migration of a saved two-wall mesh using the resource's material indices.

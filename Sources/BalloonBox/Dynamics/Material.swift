@@ -191,8 +191,9 @@ final class DynamicsMaterial {
     private func projectEdges(_ s: DynamicsShell, direction d: [V], h: Double,
                               fraction: Double, taut: Double) {
         let inv = s.inverseMass
+        let share = s.referenceShare(relativeTo: compressed ?? s.reference)
         for i in increment.indices {
-            increment[i] = inv[i] > 0 ? fraction * d[i] : .zero
+            increment[i] = inv[i] > 0 ? (fraction * (share?[i] ?? 1)) * d[i] : .zero
         }
         if s.occupiedVolume > 0 { projectCompression(s, h: h) }
         // Smooth relative displacements, not positions. This leaves the reference

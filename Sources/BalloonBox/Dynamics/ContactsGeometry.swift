@@ -135,8 +135,42 @@ struct ContactPrimitive {
         }
     }
 
+    /// Same ordered separating axes as the general solver. A mesh pair
+    /// has exactly two face normals, six in-plane axes and nine edge pairs.
+    /// Keep the face vertices and edge vectors in registers through the loop.
+    private func faceSeparation(_ b: Self, _ margin: Double) -> ContactAxis {
+        let aT = frame.transpose, bT = b.frame.transpose
+        var winner = ContactAxis(V(0,1,0),-Double.infinity)
+        @inline(__always)
+        func test(_ axis: V) -> Bool {
+            let l2 = simd_length_squared(axis)
+            if l2 < 1e-32 { return false }
+            let n = axis/sqrt(l2)
+            let x = aT*n, y = bT*n
+            let left = simd_reduce_min(x)-simd_reduce_max(y)
+            let right = simd_reduce_min(y)-simd_reduce_max(x)
+            if left > winner.gap { winner = ContactAxis(n,left) }
+            if right > winner.gap { winner = ContactAxis(-n,right) }
+            return winner.gap >= margin
+        }
+        @inline(__always)
+        func against(_ n: V, _ x: V, _ y: V, _ z: V) -> Bool {
+            test(simd_cross(n,x)) || test(simd_cross(n,y)) || test(simd_cross(n,z))
+        }
+        let u = b.edge(0), v = b.edge(1), w = b.edge(2)
+        let bn = simd_cross(u,v)
+        if test(bn) || against(bn,u,v,w) { return winner }
+        let x = edge(0), y = edge(1), z = edge(2)
+        let an = simd_cross(x,y)
+        if test(an) || against(an,x,y,z) { return winner }
+        if against(x,u,v,w) || against(y,u,v,w) { return winner }
+        _ = against(z,u,v,w)
+        return winner
+    }
+
     /// Positive gap separates. Axis points from b toward self.
     func separation(from b: Self, margin: Double) -> ContactAxis {
+        if form == .face && b.form == .face { return faceSeparation(b,margin) }
         if form == .ball {
             let d = b.pointGap(centre)
             return ContactAxis(d.n,d.gap-half.x)
@@ -162,9 +196,6 @@ struct ContactPrimitive {
             if item.form == .face {
                 let n = simd_cross(item.edge(0),item.edge(1))
                 if test(n) { return winner }
-                if form == .face && b.form == .face {
-                    for i in 0..<3 where test(simd_cross(n,item.edge(i))) { return winner }
-                }
             } else {
                 for i in 0..<3 where test(item.frame[i]) { return winner }
             }
@@ -243,7 +274,15 @@ extension ContactPrimitive {
         if prior < -1e-10 {
             var u = 0.0
             var axis = a0.separation(from: b0,margin: .infinity)
-            if axis.gap > -1e-9 && simd_dot(axis.n,n) < 0.5 {
+            let faces = planeOnly && form == .face && b.form == .face
+            if axis.gap > -1e-9 && (faces || simd_dot(axis.n,n) < 0.5) {
+                // A change of separating edge can hide a crossing even when
+                // the old and new axes make a small angle. Keep a conservative
+                // incident plane if advancement runs out of iterations.
+                if faces {
+                    n = axis.n
+                    gap = range(n).x-b.range(n).y
+                }
                 for _ in 0..<10 {
                     let next = range(axis.n).x-b.range(axis.n).y
                     if next >= margin { return nil }

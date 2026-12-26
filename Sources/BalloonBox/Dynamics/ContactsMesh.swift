@@ -3,6 +3,28 @@ import simd
 /// Static local-space triangle hierarchy. Updating a rigid pose only changes the query
 /// transform. A preorder escape index skips entire disjoint branches without a stack.
 final class ContactMesh {
+    typealias V = DynamicsPoint
+
+    /// Each query uses the two poses at its entry. A face projection can move
+    /// the rigid body mid-traversal, so only the *next* query sees the new maps.
+    private struct Map {
+        let inverse: simd_double3x3
+        let extent: simd_double3x3
+        let position: V
+        init(_ p: V, _ q: simd_quatd) {
+            position = p
+            let r = simd_double3x3(q).transpose
+            inverse = r
+            extent = simd_double3x3(columns: (simd_abs(r[0]),simd_abs(r[1]),simd_abs(r[2])))
+        }
+        @inline(__always)
+        func local(_ centre: V, _ span: V) -> ContactBounds {
+            let h = extent[0]*span.x+extent[1]*span.y+extent[2]*span.z
+            let c = inverse*(centre-position)
+            return ContactBounds(low: c-h,high: c+h)
+        }
+    }
+
     private struct Node {
         var bounds: ContactBounds
         var escape: Int
@@ -10,14 +32,65 @@ final class ContactMesh {
     }
     private var nodes: [Node] = []
 
+    private(set) weak var owner: DynamicsBody?
     private let solid: SolidFeatures
+    private let vertices: [V]
+    private var start = Map(.zero,simd_quatd(real: 1,imag: .zero))
+    private var current = Map(.zero,simd_quatd(real: 1,imag: .zero))
+    private var rotation = simd_quatd(real: 1,imag: .zero)
+    // Direct-mapped scratch, independent of the size of the imported mesh.
+    // A conflict merely recomputes the exact vertices for the requested face.
+    private struct Entry {
+        var face = DynamicsTriangle(repeating: -1)
+        var revision: UInt64 = 0
+        var value = ContactPrimitive(.zero,.zero,.zero)
+    }
+    private var previousFaces = [Entry](repeating: Entry(),count: 128)
+    private var currentFaces = [Entry](repeating: Entry(),count: 128)
+    private var step: UInt64 = 0
+    private var revision: UInt64 = 0
+
+    func exterior(_ face: DynamicsTriangle) -> DynamicsPoint? {
+        solid.outward(face).map { rotation.act($0) }
+    }
+
+    func begin(_ body: DynamicsBody) {
+        owner = body
+        step &+= 1
+        start = Map(body.previousPosition,body.previousRotation)
+        update(body)
+    }
+
+    func update(_ body: DynamicsBody) {
+        revision &+= 1
+        rotation = body.rotation
+        current = Map(body.position,rotation)
+    }
+
+    @inline(__always)
+    func faces(_ t: DynamicsTriangle, _ body: DynamicsBody) -> (ContactPrimitive,ContactPrimitive) {
+        let i = Int((t.x &* 31 &+ t.y &* 17 &+ t.z) & 127)
+        let a = Int(t.x), b = Int(t.y), c = Int(t.z)
+        if previousFaces[i].revision != step || previousFaces[i].face != t {
+            let p = body.previousPosition, q = body.previousRotation
+            let v = ContactPrimitive(p+q.act(vertices[a]),p+q.act(vertices[b]),p+q.act(vertices[c]))
+            previousFaces[i] = Entry(face:t,revision:step,value:v)
+        }
+        if currentFaces[i].revision != revision || currentFaces[i].face != t {
+            let p = current.position, q = rotation
+            let v = ContactPrimitive(p+q.act(vertices[a]),p+q.act(vertices[b]),p+q.act(vertices[c]))
+            currentFaces[i] = Entry(face:t,revision:revision,value:v)
+        }
+        return (currentFaces[i].value,previousFaces[i].value)
+    }
 
     func normal(_ t: DynamicsTriangle, _ tri: ContactPrimitive, _ start: ContactPrimitive, _ body: DynamicsBody,
                 _ incoming: DynamicsPoint) -> DynamicsPoint {
-        solid.normal(t,tri,start,body,incoming)
+        solid.normal(t,tri,start,body,incoming,current.inverse,startMap: self.start.inverse)
     }
 
     init(vertices: [DynamicsPoint], triangles: [DynamicsTriangle]) {
+        self.vertices = vertices
         solid = SolidFeatures(vertices,triangles)
         let bounds = triangles.map { ContactBounds(vertices[Int($0.x)],vertices[Int($0.y)],vertices[Int($0.z)]) }
         var order = Array(triangles.indices)
@@ -50,18 +123,78 @@ final class ContactMesh {
         if !order.isEmpty { build(order.indices) }
     }
 
+    /// Reuse just the membrane triangle indices during the final coupled
+    /// iterations. Exact leaf tests are still made at the current pose.
+    struct Candidates {
+        let positions: [V]
+        let position: V
+        let inverse: simd_double3x3
+        let reach: V
+        let slack: Double
+        var indices: [Int] = []
+
+        @inline(__always)
+        func contains(_ p: V, _ i: Int) -> Bool {
+            simd_reduce_max(simd_abs(p-positions[i])) <= slack
+        }
+
+        func contains(_ s: DynamicsShell) -> Bool {
+            for i in positions.indices where !contains(s.positions[i],i) { return false }
+            return true
+        }
+    }
+
+    @inline(__always)
+    func contains(_ cache: Candidates) -> Bool {
+        let r = current.inverse
+        let d = r-cache.inverse
+        // For each local axis, bound the shift of the transformed corners
+        // by rotation about the cached origin and translation in the new frame.
+        let shift = simd_abs(d[0])*cache.reach.x + simd_abs(d[1])*cache.reach.y
+                    + simd_abs(d[2])*cache.reach.z + simd_abs(r*(current.position-cache.position))
+        return simd_reduce_max(shift) <= cache.slack
+    }
+
+    func candidates(_ s: DynamicsShell, _ body: DynamicsBody) -> Candidates {
+        var reach = V.zero
+        for i in s.positions.indices {
+            let x = simd_max(simd_abs(s.positions[i]-current.position),
+                             simd_abs(s.previous[i]-current.position))
+            reach = simd_max(reach,x)
+        }
+        let slack = body.radius*0.01
+        var cache = Candidates(positions:s.positions,position:current.position,
+                               inverse:current.inverse,reach:reach,slack:slack)
+        guard let root = nodes.first else { return cache }
+        // A changed swept AABB corner moves at most sqrt(3)*slack in each
+        // rotated coordinate. Allow another slack for the rigid pose, and
+        // account for roundoff when transforming large world coordinates.
+        let scale = simd_reduce_max(reach+simd_abs(current.position)+simd_abs(start.position))
+        let pad = 3*slack + 128*Double.ulpOfOne*max(1,scale)
+        for (index,t) in s.triangles.enumerated() {
+            let i = Int(t.x), j = Int(t.y), k = Int(t.z)
+            let sweep = ContactBounds(s.positions[i],s.positions[j],s.positions[k])
+                .union(ContactBounds(s.previous[i],s.previous[j],s.previous[k]))
+            let span = (sweep.high-sweep.low)*0.5, centre = (sweep.high+sweep.low)*0.5
+            let local = current.local(centre,span).union(start.local(centre,span))
+            let margin = 0.5*max(s.thickness[i],max(s.thickness[j],s.thickness[k]))
+            if root.bounds.touches(local,margin+pad) { cache.indices.append(index) }
+        }
+        return cache
+    }
+
     func visit(_ query: ContactBounds, margin: Double, body: DynamicsBody,
+               _ callback: (DynamicsTriangle) -> Void) {
+        update(body)
+        visit(query,margin: margin,callback)
+    }
+
+    @inline(__always)
+    func visit(_ query: ContactBounds, margin: Double,
                _ visit: (DynamicsTriangle) -> Void) {
         let span = (query.high-query.low)*0.5
         let centre = (query.high+query.low)*0.5
-        func transformed(_ p: DynamicsPoint, _ q: simd_quatd) -> ContactBounds {
-            let r = simd_double3x3(q).transpose
-            let h = simd_abs(r[0])*span.x+simd_abs(r[1])*span.y+simd_abs(r[2])*span.z
-            let c = r*(centre-p)
-            return ContactBounds(low: c-h,high: c+h)
-        }
-        let local = transformed(body.position,body.rotation)
-            .union(transformed(body.previousPosition,body.previousRotation))
+        let local = current.local(centre,span).union(start.local(centre,span))
         var i = 0
         while i < nodes.count {
             let node = nodes[i]
@@ -140,17 +273,21 @@ private final class SolidFeatures {
         }
     }
 
-    private struct Patch {
+    func outward(_ face: T) -> V? { normals[face] }
+
+    private final class Patch {
         let face: ContactPrimitive
         var neighbours: [V] = []
-        var axes: [V] = []
+        var planes: [(axis: V,support: Double)] = []
+        init(face: ContactPrimitive) { self.face = face }
         var edges: [V] = []
     }
 
     private func patch(_ t: T, _ outward: V) -> Patch {
         if let found = patches[t] { return found }
         let face = ContactPrimitive(vertices[Int(t.x)], vertices[Int(t.y)], vertices[Int(t.z)])
-        var patch = Patch(face: face)
+        let patch = Patch(face: face)
+        var axes = [V]()
         let support = face.range(outward).y
         var visited = Set<T>()
         for k in 0..<3 {
@@ -161,7 +298,7 @@ private final class SolidFeatures {
                 // neighbour must continue to resolve against its own actual face.
                 guard q.range(outward).y <= support+1e-10,
                       face.range(n).y <= q.range(n).y+1e-10 else { continue }
-                if !patch.axes.contains(where: { simd_dot($0,n) > 1-1e-12 }) { patch.axes.append(n) }
+                if !axes.contains(where: { simd_dot($0,n) > 1-1e-12 }) { axes.append(n) }
                 for j in 0..<3 {
                     let p = q.frame[j]
                     if !patch.neighbours.contains(p) { patch.neighbours.append(p) }
@@ -171,36 +308,47 @@ private final class SolidFeatures {
         for k in 0..<3 {
             let e = face.edge(k)
             let centre = (face.frame[k]+face.frame[(k+1)%3])*0.5
-            if patch.axes.contains(where: { simd_dot($0,outward) < 1-1e-12 &&
+            if axes.contains(where: { simd_dot($0,outward) < 1-1e-12 &&
                 abs(simd_dot($0,e)) < 1e-10 && simd_dot($0,centre) >= face.range($0).y-1e-10 }) {
                 patch.edges.append(e)
+            }
+        }
+        // Static candidate planes have the same orientation and adjacent
+        // support tests for every triangle, every pose and every substep.
+        for n in axes where simd_dot(n,outward) > -1e-10 {
+            let h = face.range(n).y
+            if !patch.neighbours.contains(where: { simd_dot(n,$0) > h+1e-10 }) {
+                patch.planes.append((n,h))
             }
         }
         patches[t] = patch
         return patch
     }
 
-    func normal(_ t: T, _ tri: ContactPrimitive, _ start: ContactPrimitive, _ body: DynamicsBody, _ incoming: V) -> V {
+    func normal(_ t: T, _ tri: ContactPrimitive, _ start: ContactPrimitive, _ body: DynamicsBody,
+                _ incoming: V, _ inv: simd_double3x3, startMap old: simd_double3x3) -> V {
         guard let outward = normals[t] else { return incoming }
         let patch = patch(t,outward)
-        let r = simd_double3x3(body.rotation), inv = r.transpose
         let local = ContactPrimitive(inv*(tri.frame[0]-body.position),inv*(tri.frame[1]-body.position),
                                      inv*(tri.frame[2]-body.position))
-        let old = simd_double3x3(body.previousRotation).transpose
         let before = ContactPrimitive(old*(start.frame[0]-body.previousPosition),
                                       old*(start.frame[1]-body.previousPosition),
                                       old*(start.frame[2]-body.previousPosition))
         var best = ContactAxis(outward,-Double.infinity)
         var incident = false
-        func test(_ n: V) {
-            let support = patch.face.range(n).y
+        @inline(__always)
+        func test(_ n: V, fixed: Double? = nil) {
+            if fixed == nil && simd_dot(n,outward) <= -1e-10 { return }
+            let support = fixed ?? patch.face.range(n).y
             let gap = local.range(n).x-support
             // A plane that also separated this triangle at the start of the
             // substep takes priority over an exit through the neighbouring side.
+            if incident && gap <= best.gap { return }
             let separated = before.range(n).x >= support-1e-9
-            guard (separated == incident ? gap > best.gap : separated),
-                  simd_dot(n,outward) > -1e-10 else { return }
-            for p in patch.neighbours where simd_dot(n,p) > support+1e-10 { return }
+            guard separated == incident ? gap > best.gap : separated else { return }
+            if fixed == nil {
+                for p in patch.neighbours where simd_dot(n,p) > support+1e-10 { return }
+            }
             best = ContactAxis(n,gap)
             incident = separated
         }
@@ -210,12 +358,28 @@ private final class SolidFeatures {
             test(n)
             test(-n)
         }
-        for n in patch.axes { test(n) }
+        for plane in patch.planes { test(plane.axis,fixed: plane.support) }
         both(simd_cross(local.edge(0),local.edge(1)))
         for edge in patch.edges {
             for k in 0..<3 { both(simd_cross(edge,local.edge(k))) }
         }
         test(inv*incoming)
-        return r*best.n
+        if !incident {
+            // At a re-entrant edge the two incident faces need not have
+            // any common supporting plane. Never promote a plane that cuts
+            // the previous membrane triangle to an exterior constraint on
+            // all three nodes. Use the actual finite face's incident side.
+            let axis = before.separation(from: patch.face,margin: .infinity)
+            if axis.gap >= -1e-9 {
+                let n = inv*incoming
+                if before.range(n).x >= patch.face.range(n).y-1e-9,
+                   local.range(n).x-patch.face.range(n).y >
+                    local.range(axis.n).x-patch.face.range(axis.n).y {
+                    return incoming
+                }
+                return inv.transpose*axis.n
+            }
+        }
+        return inv.transpose*best.n
     }
 }

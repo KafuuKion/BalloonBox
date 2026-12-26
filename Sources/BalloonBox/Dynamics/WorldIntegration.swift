@@ -91,6 +91,31 @@ extension DynamicsShell {
         if fraction == 1 { destination = nil }
     }
 
+    /// A free inflation pose ceases to describe a patch stretched over a
+    /// solid. Measure local dilation by the trace of the edge metric, so a
+    /// narrow but long triangle still carries its tensile load. Only the
+    /// free-shape predictor loses weight. Elasticity and pressure stay live.
+    func referenceShare(relativeTo unloaded: [DynamicsPoint]) -> [Double]? {
+        guard occupiedVolume > 0 else { return nil }
+        var share = [Double](repeating: 1, count: positions.count)
+        for t in triangles {
+            let i = Int(t.x), j = Int(t.y), k = Int(t.z)
+            let a = positions[i], b = positions[j], c = positions[k]
+            let x = unloaded[i], y = unloaded[j], z = unloaded[k]
+            let metric = simd_distance_squared(a,b) + simd_distance_squared(b,c) + simd_distance_squared(c,a)
+            let free = simd_distance_squared(x,y) + simd_distance_squared(y,z) + simd_distance_squared(z,x)
+            guard metric > free else { continue }
+            // Quadratic strain energy has zero slope at equilibrium.
+            // Normalize by the unloaded metric to keep it scale independent.
+            let excess = metric - free
+            let ratio = (free * free) / (free * free + excess * excess)
+            share[i] = min(share[i],ratio)
+            share[j] = min(share[j],ratio)
+            share[k] = min(share[k],ratio)
+        }
+        return share
+    }
+
     /// Integrate displacements relative to the equilibrium surface as its gas
     /// inventory changes. The old deformations survive. Contact sees the full
     /// swept trajectory, while a blocked expansion does not get pumped twice.
@@ -105,11 +130,12 @@ extension DynamicsShell {
         // distance. Estimate its area ratio before solving the actual pressure.
         let gas = 0.5 * (previousAir + air)
         let scale = occupiedVolume > 0 ? pow(gas / (gas + occupiedVolume), 2.0 / 3.0) : 1
+        let share = referenceShare(relativeTo: old)
         if attached || dragging {
             let turn = sameGeometry(as: old) ? nil :
                 DynamicsFit.turnAboutRim(from: old, to: positions, weights: mass, rim: mouth)
             for i in positions.indices where inverseMass[i] > 0 {
-                let d = reference[i] - old[i]
+                let d = (share?[i] ?? 1) * (reference[i] - old[i])
                 let before = positions[i]
                 if let turn {
                     positions[i] += scale * turn.act(d)
@@ -124,7 +150,7 @@ extension DynamicsShell {
             // A freely flying balloon cannot translate or acquire angular
             // momentum from a change of its internal reference coordinates.
             var d = reference
-            for i in d.indices { d[i] = scale * (d[i] - old[i]) }
+            for i in d.indices { d[i] = scale * (share?[i] ?? 1) * (d[i] - old[i]) }
             guard DynamicsFit.removeRigid(&d, current: positions, weights: mass) else { return }
             for i in positions.indices where inverseMass[i] > 0 {
                 positions[i] += d[i]

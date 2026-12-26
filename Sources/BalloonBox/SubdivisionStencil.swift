@@ -23,6 +23,9 @@ struct SubdivisionStencil: Sendable {
     /// `weights` rounded once, so the Float path does no per-frame conversion.
     private let floatWeights: [Float]
     let nodeCount: Int
+    /// In creation order, each new material sample bisects this existing edge.
+    /// This also gives the unrounded surface for contact with a rigid mesh.
+    let splitEdges: [SIMD2<Int32>]
 
     /// Weights smaller than this are products of far-apart stencil tails; they move nothing visible.
     private static let dropWeight = 1e-12
@@ -42,12 +45,14 @@ struct SubdivisionStencil: Sendable {
         var starts = [Int32](0...Int32(nodeCount))
         var indices = (0..<nodeCount).map { Int32($0) }
         var weights = [Double](repeating: 1, count: nodeCount)
+        var edges = [SIMD2<Int32>]()
         var mesh = (count: nodeCount, triangles: triangles, boundary: boundary)
         var accumulator = [Double](repeating: 0, count: nodeCount)
         var mark = [Int32](repeating: -1, count: nodeCount)
         var touched: [Int32] = []
         for _ in 0..<levels {
             let level = Self.subdivideOnce(nodeCount: mesh.count, triangles: mesh.triangles, boundary: mesh.boundary)
+            edges.append(contentsOf: level.edges)
             var newStarts = [Int32](repeating: 0, count: level.count + 1)
             var newIndices: [Int32] = [], newWeights: [Double] = []
             newIndices.reserveCapacity(level.count * 16)
@@ -82,12 +87,14 @@ struct SubdivisionStencil: Sendable {
         self.triangles = mesh.triangles
         self.boundary = mesh.boundary
         self.vertexCount = mesh.count
+        self.splitEdges = edges
     }
 
     // MARK: One level
 
     private struct Level {
         var count: Int
+        var edges: [SIMD2<Int32>]
         var starts: [Int32]
         var indices: [Int32]
         var weights: [Double]
@@ -211,7 +218,7 @@ struct SubdivisionStencil: Sendable {
             fineTriangles.append(SIMD3(ca, bc, tri.z))
             fineTriangles.append(SIMD3(ab, bc, ca))
         }
-        return Level(count: fineCount, starts: starts, indices: indices, weights: weights,
+        return Level(count: fineCount, edges: edgeEnds, starts: starts, indices: indices, weights: weights,
                      triangles: fineTriangles, boundary: fineBoundary)
     }
 

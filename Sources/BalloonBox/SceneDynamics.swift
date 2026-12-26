@@ -16,6 +16,7 @@ struct SceneShellState: Codable, Equatable, Sendable {
     /// identifies the original load, even after the board is removed and the shell rebounds.
     var compression: [DynamicsCompression]? = nil
 
+    var meshPatch: SurfaceMeshPatch? = nil
     var surfaceContacts: [SurfaceContact]? = nil
     // The supporting plane in material coordinates at publication. A later
     // paused move or a restored checkpoint must retain the same footprint.
@@ -24,8 +25,10 @@ struct SceneShellState: Codable, Equatable, Sendable {
     // subsequently move or remove the peer before this frame is restored.
     var peerPlanes: [SIMD4<Double>]? = nil
 
-    mutating func captureSurfaceContacts(_ bodies: [DynamicsBody], origin: DynamicsPoint, inverse: simd_quatd) {
-        guard !bodies.isEmpty, let first = positions.first else { return }
+    mutating func captureSurfaceContacts(_ world: DynamicsWorld, origin: DynamicsPoint, inverse: simd_quatd) -> [SurfaceMeshQuery] {
+        let bodies = world.bodies
+        var queries = [SurfaceMeshQuery]()
+        guard !bodies.isEmpty, let first = positions.first else { return [] }
         var low = first, high = first
         for p in positions {
             low = simd_min(low, p)
@@ -43,11 +46,17 @@ struct SceneShellState: Codable, Equatable, Sendable {
                 contact = SurfaceContact(centre: centre, half: DynamicsPoint(repeating: radius), rotation: nil)
             case .box(let half):
                 contact = SurfaceContact(centre: centre, half: half, rotation: simd_normalize(inverse * body.rotation).vector)
-            case .mesh: continue
+            case .mesh:
+                if let hierarchy = world.contactMesh(for: body), body.radius > 0 {
+                    let query = SurfaceMeshQuery(body: body, hierarchy: hierarchy, origin: origin, inverse: inverse)
+                    if bounds.touches(query.region, padding) { queries.append(query) }
+                }
+                continue
             }
             if contact.valid && bounds.touches(contact.primitive.bounds, padding) { nearby.append(contact) }
         }
         surfaceContacts = nearby.isEmpty ? nil : nearby
+        return queries
     }
 
     func resized(by scale: Double) -> Self {
@@ -56,6 +65,7 @@ struct SceneShellState: Codable, Equatable, Sendable {
                     velocities: Array(repeating: .zero, count: velocities.count),
                     thickness: thickness.map { scale * $0 }, air: air, volume: volume * volumeScale,
                     pressure: pressure, occupiedVolume: occupiedVolume, inside: [], compression: compression,
+                    meshPatch: meshPatch?.scaled(by: scale),
                     surfaceContacts: surfaceContacts?.map { $0.scaled(by: scale) },
                     supportPlane: supportPlane.map { SIMD4($0.x, $0.y, $0.z, $0.w * scale) },
                     peerPlanes: peerPlanes?.map { SIMD4($0.x, $0.y, $0.z, $0.w * scale) })
@@ -78,6 +88,7 @@ struct SceneShellState: Codable, Equatable, Sendable {
             (peerPlanes ?? []).allSatisfy { p in
                 p.w.isFinite && abs(simd_length_squared(DynamicsPoint(p.x, p.y, p.z)) - 1) < 1e-8
             } &&
+            (meshPatch?.valid ?? true) &&
             (surfaceContacts ?? []).allSatisfy(\.valid) &&
             (compression ?? []).allSatisfy(\.valid) &&
             thickness.allSatisfy { $0.isFinite && $0 > 0 } &&
@@ -128,9 +139,10 @@ struct SceneWall: Sendable {
 extension OpenBalloon {
     func restoreDynamics(_ state: SceneShellState, object: SceneObject) -> Bool {
         guard state.air == object.inflation?.air, let asset = assetForDynamics(id: object.id),
-              state.valid(count: asset.nodeCount) else { return false }
+              state.valid(count: asset.nodeCount), state.meshPatch?.stride == nil || state.meshPatch?.stride == asset.surfaceCount else { return false }
         let mesh = asset.mesh(state.localFrame(id: object.id, scale: volumeScale, fixed: object.fixed),
-                              contacts: state.surfaceContacts ?? [], peerPlanes: state.peerPlanes ?? [])
+                              contacts: state.surfaceContacts ?? [], peerPlanes: state.peerPlanes ?? [],
+                              meshPatch: state.meshPatch)
         publishDynamics(SceneWall(state: state, mesh: mesh,
                                   velocity: DynamicsPoint(object.velocity), angularVelocity: DynamicsPoint(object.angularVelocity)))
         return true
@@ -361,9 +373,10 @@ actor SceneDynamics {
                 state.supportPlane = SIMD4(local.act([0, 1, 0]), shell.position.y - floor)
             }
             state.peerPlanes = peerPlanes[shell.id]
-            state.captureSurfaceContacts(world.bodies, origin: shell.position, inverse: local)
+            let queries = state.captureSurfaceContacts(world, origin: shell.position, inverse: local)
             let mesh = asset.mesh(state.localFrame(id: shell.id, scale: balloon.volumeScale, fixed: shell.fixed),
-                                  contacts: state.surfaceContacts ?? [], peerPlanes: state.peerPlanes ?? [])
+                                  contacts: state.surfaceContacts ?? [], peerPlanes: state.peerPlanes ?? [],
+                                  queries: queries, capture: { state.meshPatch = $0 })
             var wall = SceneWall(state: state, mesh: mesh)
             if !shell.fixed && !shell.dragging, let body = world.shells.first(where: { $0.id == shell.id }),
                let motion = DynamicsFit.rigidMotion(shell.velocities, current: shell.positions, weights: body.mass) {

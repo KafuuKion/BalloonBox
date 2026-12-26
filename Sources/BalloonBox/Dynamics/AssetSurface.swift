@@ -29,6 +29,8 @@ struct SurfaceContact: Codable, Equatable, Sendable {
 /// Picking and surface loads use the transpose of the position interpolation.
 struct AssetSurface: Sendable {
     private let template: PhotoMesh
+    private let creases: SurfaceCreases
+    private let scale: Double
     private let stride: Int
     private let starts: [Int32]
     private let indices: [Int32]
@@ -39,6 +41,8 @@ struct AssetSurface: Sendable {
     // chords differ from both the simulation cage and the fine display faces.
     private let contactNodes: [Int]
     private let contactFaces: [DynamicsTriangle]
+    private let splits: [SIMD2<Int32>]
+    private let reduction: RingGrid?
     private let interpolated: [Int]
 
     enum Sampling {
@@ -47,7 +51,10 @@ struct AssetSurface: Sendable {
     }
 
     init(template: PhotoMesh, stride: Int, sampling: Sampling,
-         contactNodes: [Int], contactTriangles: [DynamicsTriangle]) {
+         contactNodes: [Int], contactTriangles: [DynamicsTriangle], creases: SurfaceCreases, scale: Double, reduction: RingGrid?) {
+        self.reduction = reduction
+        self.creases = creases
+        self.scale = scale
         self.contactNodes = contactNodes
         var retained = [Bool](repeating: false, count: stride)
         for v in contactNodes { retained[v] = true }
@@ -66,11 +73,13 @@ struct AssetSurface: Sendable {
         let columns: Int, m: Int, rings: Int, lip: Int, along: Int, around: Int
         switch sampling {
         case .subdivision(let stencil):
+            splits = stencil.splitEdges
             starts = stencil.starts
             indices = stencil.indices
             weights = stencil.weights
             return
         case let .rings(c, segments, rows, bead, u, v):
+            splits = []
             (columns, m, rings, lip, along, around) = (c, segments, rows, bead, u, v)
         }
         let pole = rings * m
@@ -121,9 +130,10 @@ struct AssetSurface: Sendable {
         }
     }
 
-    func mesh(_ x: [DynamicsPoint], thickness: [Double], lip: (simd_quatd, DynamicsPoint)?,
+    func mesh(_ x: [DynamicsPoint], thickness: [Double], lip: (simd_quatd, DynamicsPoint)?, air: Double,
               contacts: [SurfaceContact], nodes: [DynamicsPoint], triangles: [DynamicsTriangle],
-              peerPlanes: [SIMD4<Double>]) -> PhotoMesh {
+              peerPlanes: [SIMD4<Double>], meshPatch: SurfaceMeshPatch?, queries: [SurfaceMeshQuery],
+              capture: (SurfaceMeshPatch) -> Void) -> PhotoMesh {
         var positions = template.positions, normals = template.normals!, walls = template.wallThickness!
         // The free balloon's pivot follows its bulk. The bead follows the actual
         // rim, which can turn independently when a contact bends the neck.
@@ -178,6 +188,15 @@ struct AssetSurface: Sendable {
                 if !changed { break }
             }
         }
+        var creaseBounds = contacts
+        if let meshPatch, meshPatch.stride == stride {
+            for sample in meshPatch.samples { mid[sample.index] = sample.middle }
+            creaseBounds += meshPatch.creaseBounds
+        } else if !queries.isEmpty {
+            let patch = fitMeshes(&mid, walls: walls, nodes: nodes, triangles: triangles, queries: queries)
+            creaseBounds += patch.creaseBounds
+            capture(patch)
+        }
         let directions = ShellOpenFit.vertexNormals(mid, faces)
         for i in 0..<stride where starts[i] != starts[i + 1] {
             let n = SIMD3<Float>(directions[i])
@@ -187,6 +206,7 @@ struct AssetSurface: Sendable {
             normals[i] = n
             normals[i + stride] = -n
         }
+        creases.finish(&positions, normals: &normals, air: air, scale: scale, contacts: creaseBounds, planes: peerPlanes)
         return PhotoMesh(positions: positions, indices: template.indices, normals: normals,
                          wallThickness: walls, latexFaces: template.latexFaces)
     }
@@ -270,5 +290,220 @@ struct AssetSurface: Sendable {
             }
             if !changed { break }
         }
+    }
+}
+
+/// Only the solved, modified material samples are part of a committed frame.
+/// The rigid mesh and its acceleration structure belong to the running world.
+struct SurfaceMeshPatch: Codable, Equatable, Sendable {
+    struct Sample: Codable, Equatable, Sendable {
+        let index: Int
+        let middle: DynamicsPoint
+    }
+    let stride: Int
+    let samples: [Sample]
+    // Conservative bounds used only to fade post-contact crease smoothing.
+    let creaseBounds: [SurfaceContact]
+
+    var valid: Bool {
+        stride > 0 && samples.count <= stride && samples.allSatisfy {
+            $0.index >= 0 && $0.index < stride && simd_length_squared($0.middle).isFinite
+        } && creaseBounds.allSatisfy(\.valid)
+    }
+
+    func scaled(by s: Double) -> Self {
+        Self(stride: stride, samples: samples.map { Sample(index: $0.index, middle: s * $0.middle) },
+             creaseBounds: creaseBounds.map { $0.scaled(by: s) })
+    }
+}
+
+/// Synchronous access on the simulation actor, after the final substep.
+struct SurfaceMeshQuery {
+    typealias V = DynamicsPoint
+    let body: DynamicsBody
+    let hierarchy: ContactMesh
+    let origin: V
+    let inverse: simd_quatd
+
+    var bound: SurfaceContact {
+        SurfaceContact(centre: inverse.act(body.position - origin), half: V(repeating: body.radius), rotation: nil)
+    }
+
+    var region: ContactBounds { bound.primitive.bounds }
+
+    func visit(_ box: ContactBounds, _ margin: Double, _ action: (ContactPrimitive, DynamicsTriangle) -> Void) {
+        let rotation = simd_double3x3(inverse).transpose
+        let centre = origin + rotation * ((box.low + box.high) * 0.5)
+        let h = (box.high - box.low) * 0.5
+        let span = simd_abs(rotation[0]) * h.x + simd_abs(rotation[1]) * h.y + simd_abs(rotation[2]) * h.z
+        hierarchy.visit(ContactBounds(low: centre - span, high: centre + span), margin: margin) { face in
+            let f = hierarchy.faces(face, body).0.frame
+            let tri = ContactPrimitive(inverse.act(f[0] - origin), inverse.act(f[1] - origin), inverse.act(f[2] - origin))
+            if tri.bounds.touches(box, margin) { action(tri,face) }
+        }
+    }
+
+    func intersects(_ nodes: [V], _ faces: [DynamicsTriangle]) -> Bool {
+        let bounds = region
+        for t in faces {
+            let tri = ContactPrimitive(nodes[Int(t.x)], nodes[Int(t.y)], nodes[Int(t.z)])
+            guard tri.bounds.touches(bounds, 0) else { continue }
+            var crossed = false
+            visit(tri.bounds, 0) { other, _ in
+                if tri.separation(from: other, margin: 0).gap < -1e-10 { crossed = true }
+            }
+            if crossed { return true }
+        }
+        return false
+    }
+}
+
+private extension AssetSurface {
+    typealias V = DynamicsPoint
+    typealias T = DynamicsTriangle
+
+    func referenceSurface(_ mid: [V], nodes: [V], triangles: [T], region: ContactBounds) -> [V] {
+        if !splits.isEmpty && nodes.count + splits.count == stride {
+            var linear = nodes
+            linear.reserveCapacity(stride)
+            for edge in splits {
+                let a = linear[Int(edge.x)], b = linear[Int(edge.y)]
+                linear.append((a + b) * 0.5)
+            }
+            return linear
+        }
+
+        // A resampled grid need not have nested triangles. Bind to the
+        // incident material fan, never to a spatially adjacent fold.
+        var incident = [[T]](repeating: [], count: nodes.count)
+        for t in triangles {
+            for k in 0..<3 { incident[Int(t[k])].append(t) }
+        }
+        var linear = mid
+        for i in mid.indices {
+            let p = mid[i]
+            guard region.touches(ContactBounds(low: p, high: p), 0),
+                  let source = node(i) else { continue }
+            let sample = reduction?.nearest(source) ?? source
+            var best = Double.infinity
+            for t in incident[sample] {
+                let f = ContactPrimitive(nodes[Int(t.x)], nodes[Int(t.y)], nodes[Int(t.z)])
+                let q = f.frame * f.weights(p)
+                let d = simd_distance_squared(q, p)
+                if d < best { best = d; linear[i] = q }
+            }
+        }
+        return linear
+    }
+
+    func fitMeshes(_ mid: inout [V], walls: [Float], nodes: [V], triangles: [T],
+                   queries: [SurfaceMeshQuery]) -> SurfaceMeshPatch {
+        let bounds = queries.map(\.bound)
+        // A physical crossing must stay observable, including after an edit.
+        // Do not project against an obstacle that cuts the material cage.
+        let active = queries.filter {
+            $0.hierarchy.update($0.body)
+            return !$0.intersects(nodes, triangles)
+        }
+        guard let first = active.first else {
+            return SurfaceMeshPatch(stride: stride, samples: [], creaseBounds: bounds)
+        }
+        let half = 0.5 * Double(walls.prefix(stride).max() ?? 0)
+        let region = active.dropFirst().reduce(first.region) { $0.union($1.region) }
+        let pad = V(repeating: half + scale * 0.005)
+        let linear = referenceSurface(mid, nodes: nodes, triangles: triangles,
+                                      region: ContactBounds(low: region.low - pad, high: region.high + pad))
+        let original = mid
+
+        // Test the complete display triangle, starting at its unrounded
+        // material position. A small feature can sit between all vertices,
+        // and a smoothing step may pass entirely through a thin surface.
+        // A triangle only needs a second visit if one of its own corners
+        // moved since the previous pass. The reference and props stay fixed.
+        var changedAt = [UInt8](repeating: 0, count: stride)
+        func project(_ list: [T], _ query: SurfaceMeshQuery, _ points: inout [V], _ pass: UInt8) -> Bool {
+            var changed = false
+            for t in list {
+                let i = Int(t.x), j = Int(t.y), k = Int(t.z)
+                if changedAt[i] < pass && changedAt[j] < pass && changedAt[k] < pass { continue }
+                let before = ContactPrimitive(linear[i], linear[j], linear[k])
+                let swept = before.bounds.union(ContactBounds(points[i], points[j], points[k]))
+                let magnitude = simd_reduce_max(simd_max(simd_abs(swept.low), simd_abs(swept.high)))
+                let reserve = 4 * Double(Float(magnitude).ulp)
+                let h = 0.5 * V(Double(walls[i]), Double(walls[j]), Double(walls[k])) + V(repeating: reserve)
+                let margin = simd_reduce_max(h)
+                query.visit(swept, margin) { obstacle, face in
+                    let tri = ContactPrimitive(points[i], points[j], points[k])
+                    guard let hit = tri.contact(from: obstacle, before: before, previousBody: obstacle,
+                                                margin: margin, planeOnly: true) else { return }
+                    var n = hit.n
+                    if before.range(n).x < obstacle.range(n).y - 1e-10 {
+                        let axis = before.separation(from: obstacle, margin: .infinity)
+                        if axis.gap >= -1e-10 { n = axis.n }
+                    }
+                    // A display chord can straddle a rigid edge even if its
+                    // material samples are all outside. A closed mesh has
+                    // an exterior side even for such an intersecting start.
+                    if let outward = query.hierarchy.exterior(face) {
+                        let normal = query.inverse.act(outward)
+                        if simd_dot(n,normal) < -1e-8 { n = normal }
+                    }
+                    let support = obstacle.range(n).y
+                    for corner in 0..<3 {
+                        let index = Int(t[corner])
+                        guard starts[index] != starts[index + 1] else { continue }
+                        let gap = simd_dot(points[index], n) - support
+                        if gap < h[corner] - 1e-10 {
+                            points[index] += (h[corner] - gap) * n
+                            changedAt[index] = pass + 1
+                            changed = true
+                        }
+                    }
+                }
+            }
+            return changed
+        }
+
+        // Only traverse the prop's hierarchy for faces within reach. Keep
+        // both the picking chords and the optical skin clear after adjacent
+        // vertices move. Re-sample the coarse correction for a smooth patch.
+        let regions = active.map(\.region)
+        func nearby(_ faces: [T], _ points: [V]) -> [[T]] {
+            regions.map { box in
+                faces.filter { t in
+                    let i = Int(t.x), j = Int(t.y), k = Int(t.z)
+                    let a = ContactBounds(points[i], points[j], points[k])
+                    let b = ContactBounds(linear[i], linear[j], linear[k])
+                    return a.union(b).touches(box, half + scale * 0.001)
+                }
+            }
+        }
+        let chords = nearby(contactFaces, mid)
+        var moved = false
+        for i in active.indices {
+            if project(chords[i], active[i], &mid, 0) { moved = true }
+        }
+        if moved {
+            let delta = contactNodes.map { mid[$0] - original[$0] }
+            for i in interpolated {
+                var shift = V.zero
+                for k in range(i) { shift += weights[k] * delta[Int(indices[k])] }
+                mid[i] += shift
+            }
+        }
+        let samples = nearby(faces, mid)
+        for pass in UInt8(0)..<16 {
+            var changed = false
+            for i in active.indices {
+                if project(samples[i], active[i], &mid, pass) { changed = true }
+                if project(chords[i], active[i], &mid, pass) { changed = true }
+            }
+            if !changed { break }
+        }
+        var patch = [SurfaceMeshPatch.Sample]()
+        for i in mid.indices where mid[i] != original[i] {
+            patch.append(.init(index: i, middle: mid[i]))
+        }
+        return SurfaceMeshPatch(stride: stride, samples: patch, creaseBounds: bounds)
     }
 }

@@ -34,7 +34,7 @@ final class DynamicsSelfContact {
     private(set) var unresolved = 0
     private(set) var maxPenetration = 0.0
 
-    func project(shells: [DynamicsShell], dt: Double, iteration: Int) {
+    func project(shells: [DynamicsShell], final: Bool = false, freePose: [[DynamicsPoint]]? = nil) {
         projected = 0
         unresolved = 0
         maxPenetration = 0
@@ -49,7 +49,7 @@ final class DynamicsSelfContact {
             group = FoldGroup(shells)
             groups[key] = group
         }
-        group.solver.solve(shells, final: iteration < 0)
+        group.solver.solve(shells, final: final, freePose: freePose)
         projected = group.solver.projected
         unresolved = group.solver.unresolved
         maxPenetration = group.solver.maxPenetration
@@ -83,16 +83,43 @@ private struct FoldPair {
     var nx = 0.0, ny = 0.0, nz = 0.0
 }
 
+// A stationary envelope covers both samples with one sphere. For a long
+// sweep the cached sphere instead follows the segment at constant speed.
+// If each endpoint is inside its own sphere, convexity bounds every time.
+private struct FoldTube {
+    var start = V.zero, end = V.zero
+    var margin = -1.0, radius = -1.0
+}
+
+// Keep the original spherical span for traversal decisions. Only subtrees
+// containing moving envelopes need separate storage for this wider box.
+private struct FoldWideBox {
+    var low = V.zero, high = V.zero
+}
+
+// Post-order makes the right child implicit (parent - 1). Leaves encode
+// their feature index as its complement in left. Keep feature triples out
+// of the hot path, and pack six Double bounds into three 128-bit vectors.
 private struct FoldNode {
-    var low = V.zero
-    var high = V.zero
-    var left = -1
-    var right = -1
-    var feature = T.zero
+    var lo = SIMD2<Double>.zero
+    var hi = SIMD2<Double>.zero
+    var z = SIMD2<Double>.zero  // lower bound, negated upper bound
     var span = 0.0
-    // -1 for no changes, otherwise the smallest subtree containing all
-    // changed leaves. Full bounds still cover the entire subtree.
+    let left: Int
+    // The lowest common ancestor of this subtree's changed leaves, or -1.
     var dirtyRoot = -1
+    var moving = false
+
+    var box: FoldWideBox {
+        FoldWideBox(low: V(lo.x,lo.y,z.x), high: V(hi.x,hi.y,-z.y))
+    }
+
+    @inline(__always)
+    func overlaps(_ b: FoldNode) -> Bool {
+        let xy = simd_max(lo-b.hi,b.lo-hi)
+        let gap = z + SIMD2(b.z.y,b.z.x)
+        return simd_reduce_max(simd_max(xy,gap)) <= 0
+    }
 }
 
 private final class FoldOwner {
@@ -111,6 +138,12 @@ private final class FoldGroup {
     }
 }
 
+// Synchronous concurrentPerform assigns each buffer to a single writer.
+// The solver takes back the arrays only after BOTH writers have joined.
+private final class FoldOutput: @unchecked Sendable {
+    var pairs: [FoldPair] = []
+}
+
 // Borrow the group's working storage once per solve, including recursive
 // traversal and sequential contact projections.
 private struct FoldSolver {
@@ -118,13 +151,19 @@ private struct FoldSolver {
     var unresolved = 0
     var maxPenetration = 0.0
     private var nodes: [FoldNode] = []
+    private var leaves: [T] = []
     private var vertices = 0, faces = 0, edges = 0
     private var pairs: [FoldPair] = []
+    private let front = FoldOutput()
+    private let back = FoldOutput()
+    private let parallel = ProcessInfo.processInfo.activeProcessorCount > 2
     private var layers: [FoldLayer] = []
     private var attempted: Set<SIMD2<Int>> = []
     private var center: [V]
     private var radius: [Double]
     private var travel: [Double]
+    private var tubes: [FoldTube]
+    private var wide: [FoldWideBox] = []
     private var dirty: [Bool]
     private var neighbor: [Int]
     private var adjacency: [[Int32]]
@@ -163,6 +202,7 @@ private struct FoldSolver {
         center = shells.flatMap { $0.previous }
         radius = Array(repeating: -1, count: center.count)
         travel = radius
+        tubes = Array(repeating: FoldTube(), count: center.count)
         dirty = Array(repeating: true, count: center.count)
         neighbor = Array(center.indices)
         adjacency = Array(repeating: [], count: center.count)
@@ -198,17 +238,21 @@ private struct FoldSolver {
             base += Int32(shell.positions.count)
         }
         for i in center.indices where neighbor[i] != i { points.append(T(repeating: Int32(i))) }
-        nodes.reserveCapacity(2 * (points.count + surfaces.count + segments.count))
+        let count = points.count + surfaces.count + segments.count
+        leaves.reserveCapacity(count)
+        nodes.reserveCapacity(2 * count)
         vertices = build(&points, points.indices)
         faces = build(&surfaces, surfaces.indices)
         edges = build(&segments, segments.indices)
+        wide = Array(repeating: FoldWideBox(), count: nodes.count)
     }
 
     // Post-order layout allows one bottom-up refit. The three trees share the same
     // storage. Points and edges repeat their last vertex to make bounds uniform.
     private mutating func build(_ features: inout [T], _ range: Range<Int>) -> Int {
         guard range.count > 1 else {
-            nodes.append(FoldNode(feature: features[range.lowerBound]))
+            nodes.append(FoldNode(left: ~leaves.count))
+            leaves.append(features[range.lowerBound])
             return nodes.count - 1
         }
         let y = center
@@ -224,29 +268,32 @@ private struct FoldSolver {
         features[range].sort { centroid($0)[axis] < centroid($1)[axis] }
         let mid = range.lowerBound + range.count / 2
         let l = build(&features, range.lowerBound..<mid)
-        let r = build(&features, mid..<range.upperBound)
-        nodes.append(FoldNode(left: l, right: r))
+        _ = build(&features, mid..<range.upperBound)
+        nodes.append(FoldNode(left: l))
         return nodes.count - 1
     }
 
     private mutating func refresh() {
         var changed = false
         for i in x.indices {
-            let p = center[i]
-            let reach = min(travel[i], radius[i] - h[i] * 0.5)
-            let moved = max(simd_distance_squared(p,x[i]), simd_distance_squared(p,old[i]))
+            let tube = tubes[i]
+            let reach = min(tube.margin, tube.radius - h[i] * 0.5)
+            let moved = max(simd_distance_squared(tube.end,x[i]), simd_distance_squared(tube.start,old[i]))
             let span2 = simd_distance_squared(x[i],x[neighbor[i]])
             let sweep2 = simd_distance_squared(old[i],x[i])
-            // Retire a long swept envelope after a transient stops.
             dirty[i] = reach < 0 || moved > reach * reach || travel[i]*travel[i] > span2 + sweep2
             if dirty[i] {
                 changed = true
                 center[i] = (old[i]+x[i])*0.5
-                // A broader cache only adds candidates. A fast vertex covers the
-                // complete sweep, even if it travelled many local edge lengths.
                 let margin = sqrt(span2) * 0.16
-                travel[i] = 0.5 * sqrt(sweep2) + margin
+                let half = 0.5 * sqrt(sweep2)
+                travel[i] = half + margin
                 radius[i] = travel[i] + 0.5 * h[i]
+                if half > margin {
+                    tubes[i] = FoldTube(start: old[i], end: x[i], margin: margin, radius: margin + 0.5 * h[i])
+                } else {
+                    tubes[i] = FoldTube(start: center[i], end: center[i], margin: travel[i], radius: radius[i])
+                }
             }
         }
         guard changed else { return }
@@ -258,91 +305,83 @@ private struct FoldSolver {
         for j in nodes.indices {
             let n = nodes[j]
             if n.left < 0 {
-                let a = Int(n.feature.x), b = Int(n.feature.y), c = Int(n.feature.z)
+                let f = leaves[~n.left]
+                let a = Int(f.x), b = Int(f.y), c = Int(f.z)
                 let update = flags[a] || flags[b] || flags[c]
                 nodes[j].dirtyRoot = update ? j : -1
                 if update {
-                    nodes[j].low = simd_min(center[a]-radius[a], simd_min(center[b]-radius[b], center[c]-radius[c]))
-                    nodes[j].high = simd_max(center[a]+radius[a], simd_max(center[b]+radius[b], center[c]+radius[c]))
+                    var low = simd_min(center[a]-radius[a], simd_min(center[b]-radius[b], center[c]-radius[c]))
+                    var high = simd_max(center[a]+radius[a], simd_max(center[b]+radius[b], center[c]+radius[c]))
+                    let moving = tubes[a].margin < travel[a] || tubes[b].margin < travel[b] || tubes[c].margin < travel[c]
+                    nodes[j].moving = moving
+                    if moving {
+                        wide[j] = FoldWideBox(low: low, high: high)
+                        let u = tubes[a], v = tubes[b], w = tubes[c]
+                        low = simd_min(simd_min(u.start,u.end)-u.radius,
+                                       simd_min(simd_min(v.start,v.end)-v.radius,simd_min(w.start,w.end)-w.radius))
+                        high = simd_max(simd_max(u.start,u.end)+u.radius,
+                                        simd_max(simd_max(v.start,v.end)+v.radius,simd_max(w.start,w.end)+w.radius))
+                    }
+                    nodes[j].lo = SIMD2(low.x,low.y)
+                    nodes[j].hi = SIMD2(high.x,high.y)
+                    nodes[j].z = SIMD2(low.z,-high.z)
                 }
             } else {
-                let l = nodes[n.left], r = nodes[n.right]
+                let l = nodes[n.left], r = nodes[j-1]
                 if l.dirtyRoot < 0 && r.dirtyRoot < 0 {
                     nodes[j].dirtyRoot = -1
                     continue
                 }
                 nodes[j].dirtyRoot = l.dirtyRoot < 0 ? r.dirtyRoot : (r.dirtyRoot < 0 ? l.dirtyRoot : j)
-                let low = simd_min(l.low,r.low), high = simd_max(l.high,r.high)
-                nodes[j].low = low
-                nodes[j].high = high
-                nodes[j].span = simd_reduce_add(high-low)
+                let lo = simd_min(l.lo,r.lo), hi = simd_max(l.hi,r.hi), z = simd_min(l.z,r.z)
+                nodes[j].lo = lo
+                nodes[j].hi = hi
+                nodes[j].z = z
+                nodes[j].moving = l.moving || r.moving
+                if l.moving || r.moving {
+                    let a = l.moving ? wide[n.left] : l.box
+                    let b = r.moving ? wide[j-1] : r.box
+                    let box = FoldWideBox(low: simd_min(a.low,b.low), high: simd_max(a.high,b.high))
+                    wide[j] = box
+                    nodes[j].span = simd_reduce_add(box.high-box.low)
+                } else {
+                    nodes[j].span = simd_reduce_add(V(hi.x-lo.x,hi.y-lo.y,-z.y-z.x))
+                }
             }
         }
-        visit(vertices, faces, false)
-        visit(edges, edges, true)
-    }
-
-    private mutating func visit(_ first: Int, _ second: Int, _ ee: Bool) {
-        let leftDirty = nodes[first].dirtyRoot, rightDirty = nodes[second].dirtyRoot
-        guard leftDirty >= 0 || rightDirty >= 0 else { return }
-        // Against an unchanged subtree only changed leaves can make new pairs.
-        // Skip unary paths on that side. A descendant's span never grows, so
-        // any split of the opposite side still precedes the same branching
-        // points. This preserves left-to-right projection order.
-        let i = rightDirty < 0 ? leftDirty : first
-        let j = leftDirty < 0 ? rightDirty : second
-        let a = nodes[i], b = nodes[j]
-        if i == j {
-            guard a.left >= 0 else { return }
-            visit(a.left,a.left,true)
-            visit(a.left,a.right,true)
-            visit(a.right,a.right,true)
+        let tree = FoldTraversal(nodes: nodes, leaves: leaves, center: center, radius: radius,
+                                 travel: travel, tubes: tubes, adjacency: adjacency, localDiameter: localDiameter)
+        let left = nodes[edges].left
+        guard parallel, left >= 0, nodes[left].left >= 0 else {
+            tree.visit(vertices, faces, false, &pairs)
+            tree.visitEdges(edges, &pairs)
             return
         }
-        guard simd_reduce_max(simd_max(a.low-b.high,b.low-a.high)) <= 0 else { return }
-        if a.left >= 0 && (b.left < 0 || a.span > b.span) {
-            visit(a.left,j,ee)
-            visit(a.right,j,ee)
-        } else if b.left >= 0 {
-            visit(i,b.left,ee)
-            visit(i,b.right,ee)
-        } else {
-            consider(a.feature,b.feature,ee)
-        }
-    }
-
-    // Keep leaf geometry out of the recursive traversal's stack frame.
-    @inline(never)
-    private mutating func consider(_ u: T, _ v: T, _ ee: Bool) {
-        guard u.x != v.x && u.x != v.y && u.x != v.z else { return }
-        if ee && (u.y == v.x || u.y == v.y) { return }
-        let q = ee ? I4(u.x,u.y,v.x,v.y) : I4(u.x,v.x,v.y,v.z)
-        let ca = Int(q.x), cb = Int(q.y), cc = Int(q.z), cd = Int(q.w)
-        let ra = radius[ca], rb = radius[cb], rc = radius[cc], rd = radius[cd]
-        let reach = ee ? max(ra,rb)+max(rc,rd) : ra+max(rb,rc,rd)
-        let p = FoldGeometry(center[ca],center[cb],center[cc],center[cd])
-        let w = p.closest(ee)
-        let squared = simd_length_squared(p.vector(w))
-        if squared <= reach*reach {
-            // Connected features belong to one continuous layer. Their vertex
-            // spacing can be smaller than the sheet thickness (e.g. the rim).
-            // Check these for crossings, without inflating the in-plane spacing.
-            let ring = adjacency[ca]
-            let local = ring.contains(q.z) || ring.contains(q.w)
-                || (ee ? (adjacency[cb].contains(q.z) || adjacency[cb].contains(q.w))
-                       : ring.contains(q.y))
-            if local {
-                // Motion envelope plus the largest allowed local gap.
-                let u = ee ? max(travel[ca],travel[cb]) : travel[ca]
-                let v = ee ? max(travel[cc],travel[cd]) : max(travel[cb],travel[cc],travel[cd])
-                let limit = u + v + max(localDiameter[ca],localDiameter[cb],localDiameter[cc],localDiameter[cd])
-                guard squared <= limit * limit else { return }
+        // Edge pairs typically take about twice as long as point-face.
+        // Split after the first quarter of the edge tree. The two ranges
+        // are contiguous in serial traversal order, so no sort is needed.
+        let quarter = nodes[left].left
+        let front = self.front, back = self.back
+        let pointRoot = vertices, faceRoot = faces, right = edges-1
+        swap(&front.pairs,&pairs)
+        back.pairs.removeAll(keepingCapacity: true)
+        DispatchQueue.concurrentPerform(iterations: 2) { task in
+            if task == 0 {
+                tree.visit(pointRoot,faceRoot,false,&front.pairs)
+                tree.visitEdges(quarter,&front.pairs)
+            } else {
+                tree.visit(quarter,left-1,true,&back.pairs)
+                tree.visitEdges(left-1,&back.pairs)
+                tree.visit(left,right,true,&back.pairs)
+                tree.visitEdges(right,&back.pairs)
             }
-            pairs.append(FoldPair(ids: q, edges: ee, adjacent: local))
         }
+        swap(&front.pairs,&pairs)
+        pairs.append(contentsOf: back.pairs)
     }
 
-    mutating func solve(_ shells: [DynamicsShell], final: Bool) {
+    mutating func solve(_ shells: [DynamicsShell], final: Bool, freePose: [[V]]?) {
+        let separationOnly = freePose != nil
         projected = 0
         unresolved = 0
         maxPenetration = 0
@@ -367,6 +406,17 @@ private struct FoldSolver {
             inv = shells.flatMap { $0.inverseMass }
             bias = shells.flatMap { $0.bias }
         }
+        if let freePose {
+            // The rigid sweep just pushed these nodes out of a solid.
+            // Let the opposing fold respond before moving them back into it.
+            var first = 0
+            for (k, points) in freePose.enumerated() {
+                for j in points.indices where points[j] != x[first+j] {
+                    inv[first+j] = 0
+                }
+                first += shells[k].positions.count
+            }
+        }
         defer {
             if projected > 0 {
                 var start = 0
@@ -380,11 +430,15 @@ private struct FoldSolver {
             // Only the immutable start pose is retained across sweeps.
             x = []; h = []; inv = []; bias = []
         }
-        for sweep in 0..<(final ? 3 : 1) {
+        // During the final coupled contact iterations clear actual
+        // side changes only. Sliding near a fold should not continually
+        // pump a thickness offset back into a supporting rigid object.
+        let limit = final ? 3 : 1
+        for sweep in 0..<limit {
             refresh()
             if !attempted.isEmpty { attempted.removeAll(keepingCapacity: true) }
             let before = projected
-            for index in pairs.indices { resolve(index, measure: false, protect: final && sweep == 2) }
+            for index in pairs.indices { resolve(index, measure: false, protect: separationOnly || (final && sweep >= 1), separationOnly: separationOnly) }
             if projected == before { return }
         }
         guard final else { return }
@@ -470,39 +524,60 @@ private struct FoldSolver {
         return !active.isEmpty
     }
 
-    /// For a crossing still present on the last sweep, cancel relative motion
-    /// along the initial separating axis. All four endpoints then stay on their
-    /// original side of the moving plane throughout the sweep. The mass-weighted
-    /// common displacement conserves linear momentum unless a pin supplies it.
-    private mutating func protectSide(_ q: I4, _ ee: Bool, _ start: FoldGeometry) -> Bool {
-        let offset = start.vector(start.closest(ee))
-        let distance = simd_length(offset)
-        guard distance > 1e-14 else { return false }
-        let n = offset / distance
-        var impulse = 0.0, mass = 0.0, support: Double?
-        var displacements = W.zero
-        for k in 0..<4 {
-            let i = Int(q[k])
-            let u = simd_dot(x[i]-old[i],n)
-            displacements[k] = u
-            if inv[i] > 0 {
-                mass += 1 / inv[i]
-                impulse += u / inv[i]
-            } else {
-                if let fixed = support, abs(fixed-u) > distance * 0.5 { return false }
-                support = u
-            }
+    /// For a residual crossing keep the features on opposite sides of a
+    /// common plane. Move only the points that violate the plane, preserving
+    /// tangential slip and the normal momentum of all mobile samples.
+    private mutating func protectSide(_ q: I4, _ ee: Bool, _ start: FoldGeometry, _ incoming: V, _ thickness: W) -> Bool {
+        var n = incoming
+        var initial = start.separation(n,ee)
+        if initial < 1e-14 {
+            let v = start.vector(start.closest(ee))
+            let r = simd_length(v)
+            guard r > 1e-14 else { return false }
+            n = v / r
+            initial = start.separation(n,ee)
         }
-        guard mass > 0 else { return false }
-        let common = support ?? (impulse / mass)
+        guard initial > 0 else { return false }
+        let split = ee ? 2 : 1
+        var u = W.zero, mass = W.zero
+        var lower = -Double.infinity, upper = Double.infinity
+        var lo = Double.infinity, hi = -Double.infinity
+        let origin = x[Int(q.w)]
         for k in 0..<4 {
             let i = Int(q[k])
-            if inv[i] > 0 { x[i] += (common-displacements[k]) * n }
+            let radius = min(0.25 * initial,thickness[k])
+            u[k] = simd_dot(x[i]-origin,n) + (k < split ? -radius : radius)
+            if inv[i] > 0 { mass[k] = 1 / inv[i] }
+            else if k < split { upper = min(upper,u[k]) }
+            else { lower = max(lower,u[k]) }
+            if k < split { lo = min(lo,u[k]) }
+            else { hi = max(hi,u[k]) }
+        }
+        guard lo < hi, lower <= upper else { return false }
+        // The derivative of the weighted translation energy is monotone
+        // and piecewise linear with at most four break points.
+        func slope(_ plane: Double) -> Double {
+            var sum = 0.0
+            for j in 0..<4 {
+                let d = plane-u[j]
+                sum += mass[j] * (j < split ? max(0,d) : min(0,d))
+            }
+            return sum
+        }
+        for k in 0..<4 where u[k] > lo && u[k] < hi {
+            if slope(u[k]) < 0 { lo = u[k] } else { hi = u[k] }
+        }
+        let left = slope(lo), right = slope(hi)
+        let zero = left < right ? lo - (hi-lo) * left / (right-left) : (lo+hi)*0.5
+        let plane = max(lower,min(upper,zero))
+        for k in 0..<4 where mass[k] > 0 {
+            let delta = plane-u[k]
+            x[Int(q[k])] += (k < split ? max(0,delta) : min(0,delta)) * n
         }
         return true
     }
 
-    private mutating func resolve(_ index: Int, measure: Bool, protect: Bool = false) {
+    private mutating func resolve(_ index: Int, measure: Bool, protect: Bool = false, separationOnly: Bool = false) {
         let pair = pairs[index]
         let q = pair.ids
         let a = Int(q.x), b = Int(q.y), c = Int(q.z), d = Int(q.w)
@@ -540,13 +615,14 @@ private struct FoldSolver {
         let w = hit.weights, n = hit.normal
         let penetration = hit.gap - simd_dot(n,end.vector(w))
         guard penetration > 1e-10 else { return }
+        if separationOnly && penetration < hit.gap { return }
         if measure {
             unresolved += 1
             maxPenetration = max(maxPenetration,penetration)
             return
         }
         if !layers.isEmpty && projectPatch(a,d) { return }
-        if protect && penetration >= hit.gap && protectSide(q,ee,start) {
+        if protect && penetration >= hit.gap && protectSide(q,ee,start,n,thickness) {
             projected += 1
             return
         }
@@ -575,6 +651,118 @@ private struct FoldSolver {
             bias[d] += scale.w * offset
         }
         projected += 1
+    }
+}
+
+// Immutable during traversal. The output order is the original depth-first
+// order, including span ties, since the following solver projects in place.
+private struct FoldTraversal {
+    let nodes: [FoldNode]
+    let leaves: [T]
+    let center: [V]
+    let radius: [Double]
+    let travel: [Double]
+    let tubes: [FoldTube]
+    let adjacency: [[Int32]]
+    let localDiameter: [Double]
+
+    func visitEdges(_ i: Int, _ pairs: inout [FoldPair]) {
+        let n = nodes[i]
+        guard n.dirtyRoot >= 0, n.left >= 0 else { return }
+        visitEdges(n.left,&pairs)
+        visit(n.left,i-1,true,&pairs)
+        visitEdges(i-1,&pairs)
+    }
+
+    func visit(_ i: Int, _ j: Int, _ ee: Bool, _ pairs: inout [FoldPair]) {
+        let a = nodes[i], b = nodes[j]
+        if a.dirtyRoot < 0 {
+            if b.dirtyRoot >= 0 { visitChanged(b.dirtyRoot,i,true,ee,&pairs) }
+            return
+        }
+        if b.dirtyRoot < 0 {
+            visitChanged(a.dirtyRoot,j,false,ee,&pairs)
+            return
+        }
+        guard a.overlaps(b) else { return }
+        if a.left >= 0 && (b.left < 0 || a.span > b.span) {
+            visit(a.left,j,ee,&pairs)
+            visit(i-1,j,ee,&pairs)
+        } else if b.left >= 0 {
+            visit(i,b.left,ee,&pairs)
+            visit(i,j-1,ee,&pairs)
+        } else {
+            consider(leaves[~a.left],leaves[~b.left],ee,a.moving || b.moving,&pairs)
+        }
+    }
+
+    // Once one side is unchanged, its entire subtree remains unchanged.
+    // Follow the other side's compressed tree: every interior dirtyRoot
+    // has changed leaves in BOTH children, so no further flag tests or
+    // traversal of unmodified siblings are needed. Restore the original
+    // orientation for ties and for the feature pair passed to consider.
+    private func visitChanged(_ i: Int, _ j: Int, _ reversed: Bool, _ ee: Bool,
+                              _ pairs: inout [FoldPair]) {
+        let a = nodes[i], b = nodes[j]
+        guard a.overlaps(b) else { return }
+        if a.left >= 0 && (b.left < 0 || (reversed ? a.span >= b.span : a.span > b.span)) {
+            visitChanged(nodes[a.left].dirtyRoot,j,reversed,ee,&pairs)
+            visitChanged(nodes[i-1].dirtyRoot,j,reversed,ee,&pairs)
+        } else if b.left >= 0 {
+            visitChanged(i,b.left,reversed,ee,&pairs)
+            visitChanged(i,j-1,reversed,ee,&pairs)
+        } else {
+            let u = leaves[~a.left], v = leaves[~b.left]
+            consider(reversed ? v : u,reversed ? u : v,ee,a.moving || b.moving,&pairs)
+        }
+    }
+
+    // Keep leaf geometry out of the recursive traversal's stack frame.
+    @inline(never)
+    private func consider(_ u: T, _ v: T, _ ee: Bool, _ moving: Bool, _ pairs: inout [FoldPair]) {
+        guard u.x != v.x && u.x != v.y && u.x != v.z else { return }
+        if ee && (u.y == v.x || u.y == v.y) { return }
+        let q = ee ? I4(u.x,u.y,v.x,v.y) : I4(u.x,v.x,v.y,v.z)
+        let ca = Int(q.x), cb = Int(q.y), cc = Int(q.z), cd = Int(q.w)
+        let ra = radius[ca], rb = radius[cb], rc = radius[cc], rd = radius[cd]
+        let reach = ee ? max(ra,rb)+max(rc,rd) : ra+max(rb,rc,rd)
+        let p = FoldGeometry(center[ca],center[cb],center[cc],center[cd])
+        let w = p.closest(ee)
+        let offset = p.vector(w)
+        let squared = simd_length_squared(offset)
+        if squared <= reach*reach {
+            if moving && squared > 0 {
+                // Use the midpoint normal only as a proposed separating axis.
+                // Both endpoint poses must clear on the SAME oriented axis.
+                // Every vertex pair's signed gap is affine in time, so this
+                // also bounds all interpolated edge and triangle points.
+                let a = tubes[ca], b = tubes[cb], c = tubes[cc], d = tubes[cd]
+                let gap = ee ? max(a.radius,b.radius)+max(c.radius,d.radius)
+                             : a.radius+max(b.radius,c.radius,d.radius)
+                if squared > gap*gap {
+                    let axis = offset / sqrt(squared)
+                    let head = FoldGeometry(a.start,b.start,c.start,d.start)
+                    let tail = FoldGeometry(a.end,b.end,c.end,d.end)
+                    if head.clears(head.separation(axis,ee),gap) &&
+                       tail.clears(tail.separation(axis,ee),gap) { return }
+                }
+            }
+            // Connected features belong to one continuous layer. Their vertex
+            // spacing can be smaller than the sheet thickness (e.g. the rim).
+            // Check these for crossings, without inflating the in-plane spacing.
+            let ring = adjacency[ca]
+            let local = ring.contains(q.z) || ring.contains(q.w)
+                || (ee ? (adjacency[cb].contains(q.z) || adjacency[cb].contains(q.w))
+                       : ring.contains(q.y))
+            if local {
+                // Motion envelope plus the largest allowed local gap.
+                let u = ee ? max(travel[ca],travel[cb]) : travel[ca]
+                let v = ee ? max(travel[cc],travel[cd]) : max(travel[cb],travel[cc],travel[cd])
+                let limit = u + v + max(localDiameter[ca],localDiameter[cb],localDiameter[cc],localDiameter[cd])
+                guard squared <= limit * limit else { return }
+            }
+            pairs.append(FoldPair(ids: q, edges: ee, adjacent: local))
+        }
     }
 }
 

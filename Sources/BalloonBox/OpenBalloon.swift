@@ -56,6 +56,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     private var contactWanted = false
     /// Which drawn vertices the contact surface keeps, and its triangles; fixed by the model's drawn topology.
     private let contactTopology: ContactTopology
+    let surfaceCreases: SurfaceCreases
     /// The wall dents where props press (BB-D36): Donut and Treble with their fitted membrane, Round with its
     /// axisymmetric one turned about its axis (BB-D38).
     private let dentModel: ShellDent?
@@ -179,6 +180,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             guard let max = round.pose(freeAir: round.endpointAir[.max]!) else {
                 throw PhotoCheckError("无法求解交接包的最大充气状态。")
             }
+            surfaceCreases = SurfaceCreases(round.mesh(max), retained: contactTopology.vertices,
+                                             normalAir: round.endpointAir[.normal]!)
             let extent = round.extent(max)
             sourceEnvelope = SIMD3(Float(extent.width), Float(extent.height), Float(extent.width))
         case .shell(let shell):
@@ -186,6 +189,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 throw PhotoCheckError("无法求解交接包的最大充气状态。")
             }
             // Handoff X stays X; its depth Y becomes the scene's Z.
+            surfaceCreases = SurfaceCreases(shell.mesh(max), retained: contactTopology.vertices,
+                                             normalAir: shell.endpointAir[.normal]!)
             let extent = shell.extent(max)
             sourceEnvelope = SIMD3(Float(2 * extent.halfX), Float(extent.height), Float(2 * extent.halfY))
         }
@@ -196,6 +201,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         model = source.model
         sourceEnvelope = source.sourceEnvelope
         contactTopology = source.contactTopology
+        surfaceCreases = source.surfaceCreases
         dentModel = source.dentModel
         self.scale = scale
     }
@@ -307,7 +313,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         guard let pose = pose(air: air) else { return nil }
         guard let local = sourceMesh(pose) else { return nil }
         let source = local.scaled(by: 1, offset: sourceMouth)
-        let mesh = sceneMesh(source)
+        var mesh = sceneMesh(source)
+        if mesh.normals != nil {
+            surfaceCreases.shade(&mesh.normals!, weight: surfaceCreases.weight(air: air))
+        }
         // Once contact is in use, a mesh built for a new gas brings that gas's contact surface with it.
         let contact = lock.withLock({ contactWanted }) ? profiled("undented contact") { contactTopology.surface(of: mesh) } : nil
         lock.withLock {

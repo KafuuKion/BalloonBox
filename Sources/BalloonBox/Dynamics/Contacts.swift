@@ -6,7 +6,14 @@ import simd
 final class DynamicsContacts {
     typealias V = DynamicsPoint
     private let selfContact = DynamicsSelfContact()
-    private var meshes: [ObjectIdentifier: ContactMesh] = [:]
+    private(set) var meshes: [ObjectIdentifier: ContactMesh] = [:]
+    private var finishing = false
+    private var stabilizing = false
+    private var candidates: [Pair: ContactMesh.Candidates] = [:]
+    // Tangential impulses arise from the attempted motion. Once a whole
+    // contact sweep has supplied friction, use only the normal constraints
+    // for the remaining feasibility iterations. Otherwise an earlier slide
+    // can be counted again each time another face becomes active.
     private var correctionPeak = 0.0
     private var ground: Double?
     private struct Pair: Hashable { let a, b: UUID }
@@ -38,12 +45,17 @@ final class DynamicsContacts {
         if placementChanged { easing.removeAll(keepingCapacity: true) }
         else if !easing.isEmpty { easing = easing.compactMapValues { $0 > dt ? $0-dt : nil } }
         if !meshes.isEmpty {
-            meshes = meshes.filter { id,_ in bodies.contains { ObjectIdentifier($0) == id } }
+            // The allocator can reuse an address between removal and the next step.
+            meshes = meshes.filter { _,mesh in
+                guard let owner = mesh.owner else { return false }
+                return bodies.contains { $0 === owner }
+            }
         }
         for b in bodies {
             if case .mesh(let vertices,let triangles) = b.shape, meshes[ObjectIdentifier(b)] == nil {
                 meshes[ObjectIdentifier(b)] = ContactMesh(vertices: vertices,triangles: triangles)
             }
+            meshes[ObjectIdentifier(b)]?.begin(b)
         }
         projected = 0
         unresolved = 0
@@ -58,13 +70,13 @@ final class DynamicsContacts {
     func project(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double, iteration: Int) {
         projectExternal(shells: shells, bodies: bodies, floor: floor, dt: dt)
         checkedFolds = true
-        selfContact.project(shells: shells, dt: dt, iteration: iteration)
+        selfContact.project(shells: shells)
         projected += selfContact.projected
     }
 
     func finish(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double) {
         if checkedFolds && (selfContact.projected > 0 || selfContact.unresolved > 0) {
-            selfContact.project(shells: shells, dt: dt, iteration: -1)
+            selfContact.project(shells: shells, final: true)
             projected += selfContact.projected
         }
         if !bodies.isEmpty || floor != nil {
@@ -73,16 +85,45 @@ final class DynamicsContacts {
             var best = Double.infinity, stalled = 0
             // A contact can migrate to the adjacent edge as the tool rotates.
             // A single increase in the peak is not a stalled active set.
-            for _ in 0..<16 {
+            defer {
+                stabilizing = false
+                finishing = false
+                candidates.removeAll(keepingCapacity: true)
+            }
+            let folded = checkedFolds && (selfContact.projected > 0 || selfContact.unresolved > 0)
+            let freePose = folded ? shells.map { $0.positions } : nil
+            var closed = false
+            for round in 0..<16 {
+                finishing = round > 0
                 correctionPeak = 0
                 solve(shells, bodies, floor, dt, audit: false)
                 if let floor {
                     for b in bodies where b.inverseMass > 0 { b.support(on: floor, dt: dt) }
                 }
+                if let freePose, !closed, correctionPeak > 1e-8 {
+                    closed = true
+                    selfContact.project(shells: shells, final: true, freePose: freePose)
+                    projected += selfContact.projected
+                    if selfContact.projected > 0 { continue }
+                }
                 if correctionPeak < 1e-8 { break }
                 if correctionPeak < best { best = correctionPeak; stalled = 0 }
                 else { stalled += 1 }
                 if stalled >= 3 { break }
+            }
+            // A last rigid impulse moves every contact on a mesh, including
+            // patches already visited. Remove residual geometric overlap in
+            // the resulting rigid frame, without exchanging momentum twice.
+            if correctionPeak > 1e-8 && !meshes.isEmpty {
+                stabilizing = true
+                for _ in 0..<3 {
+                    let before = projected
+                    for b in bodies where meshes[ObjectIdentifier(b)] != nil {
+                        for s in shells { softPair(s,b,dt,false) }
+                    }
+                    if before == projected { break }
+                }
+                stabilizing = false
             }
             solve(shells, bodies, floor, dt, audit: true)
         }
@@ -119,7 +160,7 @@ final class DynamicsContacts {
                 var slip = s.positions[i]-s.previous[i]
                 slip.y = 0
                 let oldDepth = min(depth,max(0,level-s.previous[i].y))
-                let friction = min(1,0.45*(depth-oldDepth)/max(1e-15,simd_length(slip)))
+                let friction = finishing ? 0 : min(1,0.45*(depth-oldDepth)/max(1e-15,simd_length(slip)))
                 s.positions[i] += V(0,depth,0)-friction*slip
                 s.bias[i].y += oldDepth
                 projected += 1
@@ -138,7 +179,26 @@ final class DynamicsContacts {
            solveBroadFace(s,body,q,previous,dt,audit) { return }
         var region = current.map { $0.bounds.union(old!.bounds) }
         let movable = body.inverseMass > 0
-        for t in s.triangles {
+        mesh?.update(body)
+        var subset: ContactMesh.Candidates?
+        if finishing, let mesh {
+            if let cached = candidates[pair], mesh.contains(cached), cached.contains(s) {
+                subset = cached
+            } else {
+                let fresh = mesh.candidates(s,body)
+                candidates[pair] = fresh
+                subset = fresh
+            }
+        }
+        var next = 0, cursor = 0
+        while next < s.triangles.count {
+            if let subset {
+                if cursor == subset.indices.count { break }
+                next = subset.indices[cursor]
+                cursor += 1
+            }
+            let t = s.triangles[next]
+            next += 1
             let i = Int(t.x), j = Int(t.y), k = Int(t.z)
             let a = s.positions[i], b = s.positions[j], c = s.positions[k]
             let thickness = V(s.thickness[i],s.thickness[j],s.thickness[k])*0.5
@@ -149,6 +209,7 @@ final class DynamicsContacts {
             let start = ContactPrimitive(s.previous[i],s.previous[j],s.previous[k])
             func projectFace(_ tri: ContactPrimitive, _ q: ContactPrimitive, _ q0: ContactPrimitive,
                              _ feature: ContactObstacle) -> Bool {
+                if stabilizing && tri.separation(from: q,margin:0).gap >= 0 { return false }
                 guard var contact = tri.contact(from: q, before: start, previousBody: q0, margin: margin, planeOnly: true)
                 else { return false }
                 if let mesh, let face = feature.face {
@@ -176,6 +237,19 @@ final class DynamicsContacts {
                     let depth = thickness[k]+support-simd_dot(n,point)
                     if depth <= 1e-12 { continue }
                     if audit { report(depth); continue }
+                    if stabilizing {
+                        let index = Int(t[k])
+                        guard s.inverseMass[index] > 0 && fraction == 1 else { continue }
+                        var movement = depth * n
+                        if let ground, movement.y < 0 {
+                            movement.y = max(movement.y,min(0,ground+thickness[k]-point.y))
+                        }
+                        s.positions[index] += movement
+                        s.bias[index] += movement
+                        projected += 1
+                        active = true
+                        continue
+                    }
                     var w = V.zero
                     w[k] = 1
                     // Keep the rigid lever on the actual feature. In particular a
@@ -191,10 +265,23 @@ final class DynamicsContacts {
                 return active
             }
             if let mesh {
-                mesh.visit(sweep,margin: margin,body: body) { face in
+                var moved = false
+                mesh.visit(sweep,margin: margin) { face in
                     let part = ContactObstacle(body: body,face: face)
                     let tri = ContactPrimitive(s.positions[i],s.positions[j],s.positions[k])
-                    _ = projectFace(tri,part.primitive(previous: false),part.primitive(previous: true),part)
+                    let (shape,previous) = mesh.faces(face,body)
+                    if projectFace(tri,shape,previous,part) {
+                        moved = true
+                        if movable { mesh.update(body) }
+                    }
+                }
+                // Only these three nodes and this body can have changed since
+                // checking the list. Resume the full scan at the next triangle
+                // immediately if the remaining exclusions are no longer valid.
+                if moved, let active = subset,
+                   !active.contains(s.positions[i],i) || !active.contains(s.positions[j],j) ||
+                   !active.contains(s.positions[k],k) || !mesh.contains(active) {
+                    subset = nil
                 }
             } else if projectFace(ContactPrimitive(a,b,c),current!,old!,obstacle), movable {
                 current = obstacle.primitive(previous: false)
@@ -361,7 +448,7 @@ final class DynamicsContacts {
                 var tangent = V(n.z,0,-n.x)
                 if simd_length_squared(tangent) < 1e-24 { tangent = V(relative.x,0,relative.z) }
                 var move = normalMove
-                if simd_length_squared(tangent) > 1e-24 {
+                if !finishing && simd_length_squared(tangent) > 1e-24 {
                     tangent = simd_normalize(tangent)
                     let slip = simd_dot(tangent,relative)
                     let friction = min(0.4*impulse*(1-fraction),abs(slip)/(a.inverseMass(tangent)+b.inverseMass(tangent)))
@@ -386,7 +473,7 @@ final class DynamicsContacts {
         var movement = n*(depth/total)
         let slip = relative-normal*n
         let length = simd_length(slip)
-        if length > 1e-12 && old < depth {
+        if !finishing && length > 1e-12 && old < depth {
             let tangent = slip/length
             let friction = min(0.4*(depth-old)/total,length/(a.inverseMass(tangent)+b.inverseMass(tangent)))
             movement -= tangent*friction
