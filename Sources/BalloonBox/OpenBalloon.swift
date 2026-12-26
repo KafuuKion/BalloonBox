@@ -328,9 +328,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     // MARK: Contact (BB-D33)
 
     /// The rigid contact surface at exactly `air`, in object space. Built here when not built yet: a millisecond or two
-    /// from a drawn mesh already built, else that mesh's time too.
-    func contactSurface(air: Double) -> ImportedRigidContact? {
-        if let built = builtContactSurface(air: air) { return built }
+    /// from a drawn mesh already built, else that mesh's time too. Disable the shown dent only to validate an
+    /// undented candidate before making it current.
+    func contactSurface(air: Double, useShownDent: Bool = true) -> ImportedRigidContact? {
+        if let built = builtContactSurface(air: air, useShownDent: useShownDent) { return built }
         guard let mesh = undentedMesh(air: air) else { return nil }
         return lock.withLock { () -> ImportedRigidContact in
             if let built = recentContacts.last(where: { $0.air == air }) { return built.surface }
@@ -341,10 +342,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     }
 
     /// The contact surface at `air` if it is built; never builds. The shown dent's at its gas.
-    func builtContactSurface(air: Double) -> ImportedRigidContact? {
+    func builtContactSurface(air: Double, useShownDent: Bool = true) -> ImportedRigidContact? {
         lock.withLock {
             contactWanted = true
-            if let shownDent, shownDent.air == air { return shownDent.contact }
+            if useShownDent, let shownDent, shownDent.air == air { return shownDent.contact }
             return recentContacts.last(where: { $0.air == air })?.surface
         }
     }

@@ -1151,14 +1151,14 @@ final class SceneState {
             // With nowhere clear for one, or nowhere it stays inside the wall, the wall shown before stays, and the next
             // request asks for the props where they are.
             case .clear:
-                let before = balloon.shownWall
-                balloon.show(outcome)
                 guard step.pendingProps.contains(where: { $0.mode == .inside || $0.mode == .wrapped }) else {
+                    balloon.show(outcome)
                     step.shownProps.removeAll()
                     break
                 }
-                guard let surface = balloon.contactSurface(air: outcome.air) else {
-                    balloon.restore(before)
+                // Validate the candidate without changing the last accepted wall or its support revision.
+                guard let surface = balloon.contactSurface(air: outcome.air, useShownDent: false) else {
+                    balloon.cancelDentRequest()
                     return requestDentRetry(at: outcome.air, from: air, object: object, balloon: balloon,
                                             frame: frame, pressing: pressing, step: &step)
                 }
@@ -1196,10 +1196,11 @@ final class SceneState {
                     }
                     return candidates
                 }) else {
-                    balloon.restore(before)
+                    balloon.cancelDentRequest()
                     return requestDentRetry(at: outcome.air, from: air, object: object, balloon: balloon,
                                             frame: frame, pressing: pressing, step: &step)
                 }
+                balloon.show(outcome)
                 insidePlaces = places
                 step.shownProps.removeAll()
             }
@@ -3601,6 +3602,7 @@ final class SceneState {
     /// chamber, its two-pad trial and the built-in whole-body membrane exclude it.
     private func surfaceForceShell(for object: SceneObject) -> (surface: BalloonSurface, modelID: UUID)? {
         guard object.isBalloon, membranes[object.id] == nil, importedDoublePresses[object.id] == nil,
+              unavailableImportedDoublePresses[object.id] == nil,
               importedMembranes[object.id]?.checkpoint.chamber == nil else { return nil }
         return Self.balloonShell(for: object)
     }
