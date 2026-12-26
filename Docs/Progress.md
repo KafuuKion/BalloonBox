@@ -2,7 +2,13 @@
 
 ## 当前接续
 
-12月27日02:09，最新本机验签版`a26f4bc`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+12月27日02:21，最新本机验签版`8f4580f`。[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox-0.1.0-macOS-arm64-20261227-021802.DgI3MX.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/build-receipt.txt>)。应用与Quick Look扩展严格验签、ZIP解包和归档回读通过。使用本机临时签名。
+
+- [人工验收](Manual-Acceptance.md)、[三球同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/三球同场充放气.bbproj>)、[7份本机样例](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/>)、[材质对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/清透粉与原三色对照.html>)及[逐帧位移对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/curvature/横拖后显示位移-tri65.html>)。
+- 三族共用求解和局部施力计算。[240个施力帧的两轮对照](OpenWorld-2026-12-26.md#12月27日0218局部施力与撤力)显示，受力分配总耗时减少约82%-83%，整步减少约8%-9%。各节点受力权重一致。
+- 物理后续重点为[密集折叠与膜自身相交](Fold-2026-12-26.md)，另有[原件眼孔及新几何适配](Geometry-2026-12-26.md)。用户操作只固定卷口时，撤力后局部形变先消退，球身回摆仍需时间。保留[清透粉材质](Crystal-2026-12-26.md)、[多球同时操作](OpenWorld-2026-12-26.md)和[暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)记录。本轮04:00前安全收尾。
+
+## 12月27日02:09气量与道具占用
 
 [Donut环孔对照](OpenWorld-2026-12-26.md#12月27日0209环孔气腔与保持气量)表明，环孔中央道具占用0毫升，同尺寸道具放入气腔内扣除0.780毫升。保持气量时体积与压力可变。[逐帧表](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/occupancy/气量及占积.csv>)。中间子步统计优化收益不一致，未合入。
 
