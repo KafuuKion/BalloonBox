@@ -2,7 +2,14 @@
 
 ## 当前接续
 
-12月27日01:40，最新本机验签版`f28520b`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+12月27日01:49，最新本机验签版`ba802f7`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+
+## 12月27日01:49施力时保持多球充放气进度
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-014614.McfH7D/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-014614.McfH7D/BalloonBox-0.1.0-macOS-arm64-20261227-014614.McfH7D.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-014614.McfH7D/build-receipt.txt>)。本机临时签名，应用、Quick Look扩展及ZIP解包回读通过。
+
+- [三球同场充放气](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/三球同场充放气.bbproj>)与[7份本机验收项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/>)。修复正在计算时施力或清除施力导致所有气球少算一步气量的问题。三球15组操作中最大误差由16.67毫升降至0.000002毫升以内。
+- [横拖回充复测](Fold-2026-12-26.md#回到正常气量后继续运行)中，Treble带自由环回充结束时仍有91对膜片相交，继续1秒和2秒的快照均为0。环形道具一直在腔内。密集折叠性能、放空和回充时的局部自相交、最大态眼孔尖角继续跟进。
 
 ## 12月27日01:40批量恢复充放气交接包
 
