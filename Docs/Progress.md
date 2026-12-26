@@ -2,6 +2,17 @@
 
 ## 当前接续
 
+12月26日20:37，本机最新验签版`53f1fd1`。继续分析环形道具回充时的局部回弹和膜自身相交，实验与签名版分开保存。12月27日04:00前安全收尾。
+
+## 12月26日20:37本机验签版
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-203321.gp5Ngf/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-203321.gp5Ngf/BalloonBox-0.1.0-macOS-arm64-20261226-203321.gp5Ngf.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-203321.gp5Ngf/build-receipt.txt>)。三族共用物理求解和接触修正。应用与Quick Look扩展严格验签、ZIP解包回读及归档文件校验均通过。
+
+- [实测与性能](Fold-2026-12-26.md)记录12项应用检查。三族固定挡板658帧、腔内方块1628帧、腔内环形道具1628帧未检出道具穿膜或换侧。6次包裹环形道具的存档恢复通过。折层之间仍有局部相交。
+- [放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/folds/53f1fd1/放空与回充剖面.html>)可查看6组实测。另有[眼孔与上环对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/眼孔与上环对照.html>)及[人工验收](Manual-Acceptance.md)。
+
+## 12月26日19:36本机验签版
+
 12月26日19:36已完成三族通用物理计算，本机签名版源提交`756478e`。[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/BalloonBox-0.1.0-macOS-arm64-20261226-192624.mXvuUH.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/build-receipt.txt>)。历史发行版保留。
 
 - 三族共用气量推进、形变和碰撞计算。气嘴进出、两只气球同时充气、混合动作、保存重开、手动暂停与继续、按住换向及触地已在应用中验证。固定挡板658帧，腔内方块放空与回充1628帧，均未检出穿膜或换侧。

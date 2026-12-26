@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/BalloonBox-0.1.0-macOS-arm64-20261226-192624.mXvuUH.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/build-receipt.txt>)。产品源提交`756478e`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Contact-2026-12-26.md)
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-203321.gp5Ngf/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-203321.gp5Ngf/BalloonBox-0.1.0-macOS-arm64-20261226-203321.gp5Ngf.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-203321.gp5Ngf/build-receipt.txt>)。产品源提交`53f1fd1`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -28,7 +28,9 @@
 
 用三族交接包从「添加对象」选择「导入充放气气球（Round v11、Donut、Treble）…」。逐族运行「排空」至「最大」再放气，观察各阶段的整体轮廓、颈部、卷口与眼部；再用固定物体挡住气球继续充气，移动物体观察接触、倒开和恢复过程。D到P、P到正常、正常到最大各段连贯，无突跳或异常形态；实际操作与画面跟手自然。
 
-用[腔内道具剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/contact-view/腔内道具剖面.html>)查看实测膜面。可在工作区把小道具拖过气嘴，观察净腔容积随进入的部分变化。也可把两只气球相邻放置后同时充气，观察接触处是否平顺。
+用[放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/folds/53f1fd1/放空与回充剖面.html>)查看环形道具、方块和球体的实测膜面。环形道具可以对比固定和自由状态。可在工作区把小道具拖过气嘴，观察净腔容积随进入的部分变化。也可把两只气球相邻放置后同时充气，观察接触处是否平顺。
+
+用[眼孔与上环对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/眼孔与上环对照.html>)查看Treble从正常气量到最大气量的五个运行状态，重点比较眼孔右侧尖角和上环褶痕。
 
 用Treble对照[板边充气侧视](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/treble-review/Treble对比.html)，重点看上部在15至18升之间从板的侧边绕出时是否连续。侧视图可按气量拖动。
 
