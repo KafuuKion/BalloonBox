@@ -42,3 +42,24 @@
 - 版本24重开后三族已发布状态相同，显示位置最大差0。撤板回弹期间另存并重开，续算第一帧与连续运行的最大位置差低于1e-12米。实际四次刷新对气量的作用一致，松手不补算过期请求。
 - `reducedBroad03/cycle`、`reducedBroad04/cycles`分别用于无道具和有挡板充放气侧视比较。三族均按每秒2升、每秒60步，从正常降至排空，再到最大、回排空、静置。各轮Round 2994帧、Donut 1777帧、Treble 1915帧。前一批同时包含有板和无板共13372帧，后一批复验有板6686帧。两批均未检出板与物理中面相交。根据当前转姿和实际厚度判别恢复后可复用的自由形态，Donut有板回排空的最慢一帧由564毫秒降至约14毫秒。Treble有板末尾静置单帧中位约3毫秒。
 - `reducedBroad02/release`改为让整体压缩按乳胶与同动空气的惯性回弹，Donut撤板最大单帧位移由194.25毫米降到27.16毫米。`reducedBroad04/loads`的Donut、Treble分别在约0.02牛持续力下运行2100帧，再卸载360帧，均能弯倒和回弹。求解时间仅包含离屏物理。
+
+## 12月26日18:05
+
+提交`588971f6051ca34d3c3a8ebe9fb3c4c897a1596c`已重新从Git导出并构建离屏应用。运行[实测日志](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGit588971f6051ca34d3c3a8ebe9fb3c4c897a1596c/check/log.txt)中三族同场、20帧充气、24帧重叠恢复、暂停、换向、历史、缩放、释放、摄影采样、回弹途中存档与续算均通过。Round直径50毫米的球形道具同一次按住共66次位置更新，产生66份不同的物理帧，离屏耗时0.463秒，最深显示顶点进入道具0.220毫米。正在检查显示插值。
+
+- 三族完整充放气已抽看6组各15帧物理中面侧视，比较排空、各气量段、最大和回放气。图在`bench/trials/reducedBroad03/side`（无道具）及`reducedBroad04/side`（宽板）。Donut孔洞保持可见。Treble顶板充气时上部从板的有限边界绕出，局部仍有快速回弹。`reducedBroad05/edge`第720-805帧追踪显示不同顶点先后离开板棱，峰值20.08毫米，集中在单个顶点从板底向上脱离。额外差速阻尼和沿板展开两种试验未降低峰值，未采用。
+- 工具、候选依据和复算方法见[588971f接续说明](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/handoff-588971f/README.md)。`9d77f35`的本机签名版继续保留。两个实验版本的版本24存档仅用于各自布局的离屏恢复，正式产品选用1401点Round。
+
+## 12月26日18:11
+
+产品源`fe0e849bbb677d0a55ae05b04412c1ad9a6ecc11`修正球体、方块附近的显示插值。细分面按局部几何和半壁厚避开道具，保留物理中面自身尚在解除的重叠。局部接触几何随已发布帧存档并参与恢复。只改显示面重建，物理中面的运动仍由上述三维世界求解。
+
+- [最终离屏实测](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGit588971f6051ca34d3c3a8ebe9fb3c4c897a1596c_surface01/check/log.txt)用相同66次输入交付66份不同的Round物理帧，总耗时0.480秒。与直径50毫米球形道具相比，最大显示顶点穿入从0.220毫米降到0.0000094毫米以内。该数值按显示顶点衡量。板与Round重叠继续24帧后，板底和显示面最高点都是0.48165387米。
+- 三族在同一次复测中通过20帧充气、暂停和快速换向、退出和重新参与、撤回重做、重开、摄影帧、回弹续算、缩放、移除板和时钟合并检查。重开显示面位置差0。三族同场时，两个固定方块完全重叠，运行到第12步移除其中一个，25步结束时三族各增加约0.417升。无自动暂停。
+- [源核对结果](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/handoff-fe0e849/equivalence.json)逐项核对离屏版225个输入，和产品源的差异只有离屏命令分发及独立的WorldSceneCheck。离屏结果不含真实屏幕呈现帧率。操作入口见[人工验收](Manual-Acceptance.md)。
+
+## 12月26日18:15本机发行及停工
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox-0.1.0-macOS-arm64-20261226-181109.4ntPrs.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/build-receipt.txt>)。产品提交`fe0e849bbb677d0a55ae05b04412c1ad9a6ecc11`。发行包SHA-256为`881bb4e23549115feb622435b3dee3b58aa2cb2eb9aa76a12bb1618e703cfbf6`。本机临时签名。独立发行构建、应用和Quick Look扩展严格验签、ZIP严格回读、持久目录副本逐文件比对及再次验签均通过。正式App未启动，运行测试使用离屏诊断版。
+
+构建进程组最后一次采样为空，RSS为0，`native.lock`可独占获取。已完成本轮停工。两个对照版本和原始交接包均保留。后续从[开发进展](Progress.md)和[人工验收](Manual-Acceptance.md)进入。

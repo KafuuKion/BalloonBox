@@ -2,7 +2,10 @@
 
 ## 当前接续
 
-12月26日17:46。新三维物理已用三族原包做独立和应用离屏检查。Round腔内方块1288帧未检出中面穿入，正在改进宽板撤除回弹、低气量耗时与穿入后直接继续。进展及运行依据见[新物理记录](OpenWorld-2026-12-26.md)。北京时间12月27日04:00前安全停工。
+12月26日18:15已安全停工。产品源`fe0e849`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox-0.1.0-macOS-arm64-20261226-181109.4ntPrs.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/build-receipt.txt>)。原签名版`9d77f35`和中间版`588971f`均保留。构建任务已退出，计算锁已释放。
+
+- 重叠高亮时可直接继续物理。三族同场、挡板接触、回弹中存档续算、快速换向、暂停编辑、摄影帧和Round同一次按住66次位置更新通过离屏检查。详见[本轮记录和证据](OpenWorld-2026-12-26.md)。
+- Treble在有限板边缘仍有局部快速回弹。下一步结合[集中验收](Manual-Acceptance.md)核对真实屏幕上的跟手感、呈现帧率及设备项目。
 
 ## 12月26日原会话交接
 
