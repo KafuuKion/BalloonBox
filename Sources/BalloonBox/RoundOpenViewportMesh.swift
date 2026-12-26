@@ -97,9 +97,10 @@ final class RoundOpenViewportMesh {
             indices = source.indices
             mesh.withUnsafeMutableIndices { raw in source.indices.withUnsafeBytes { raw.copyMemory(from: $0) } }
         }
+        let airChanged = self.air != air
         self.air = air
         let thickness = source.representativeWallThickness
-        if previewThickness != thickness {
+        if previewThickness != thickness || (airChanged && crystal?.isClearPink == true) {
             previewThickness = thickness
             if crystal != nil { updateMaterials() }
         }
@@ -142,6 +143,7 @@ final class RoundOpenViewportMesh {
 
     private func updateMaterials() {
         if let crystal {
+            let crystal = crystal.resolved(stretch: balloonSource?.opticalStretch(air: air) ?? 1)
             entity.model?.materials = [crystal.workspaceMaterial(thickness: previewThickness), crystal.workspaceMaterial(isRoll: true)]
         } else {
             entity.model?.materials = [originalMaterial]
@@ -172,7 +174,7 @@ extension PhotoCrystalLatex {
         var result = PhysicallyBasedMaterial()
         result.baseColor = .init(tint: NSColor(srgbRed: PhotoLighting.srgb(tint.x), green: PhotoLighting.srgb(tint.y),
                                               blue: PhotoLighting.srgb(tint.z), alpha: 1))
-        result.roughness = .init(floatLiteral: Float(Self.roughness))
+        result.roughness = .init(floatLiteral: Float(isRoll && isClearPink ? 0.20 : roughness))
         result.clearcoat = 0.24
         result.clearcoatRoughness = 0.24
         result.faceCulling = .none

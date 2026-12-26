@@ -97,7 +97,7 @@ struct OpticsRecord {
     float4 albedo;      // surface albedo, surface share
     float4 absorption;  // per metre, refractive index
     float4 params;      // film thickness (< 0: walls), light lobe (< 0: none), roughness alpha, custom
-    float4 extra;       // absorbs between walls, has absorption, reference wall thickness (BX-56), crystal latex
+    float4 extra;       // absorbs between walls, has absorption, reference wall thickness (BX-56), crystal kind (0 off, 1 tinted, 2 clear pink)
     float4 rolledLip;   // crystal latex roll colour in linear sRGB, optional static wall thickness
 };
 
@@ -589,6 +589,17 @@ inline HLobes crystalLobes(device const ObjectRecord& o, device const SurfaceRec
     float fresnel = 0.5f * (sp * sp + pp * pp);
     bool roll = role == ROLE_ROLL;
     float gloss = (2 * fresnel / (1 + fresnel)) * (roll ? 0.9f : 1.0f);
+    if (op.extra.w == 2) {
+        float share = roll ? 0.55f : 1.0f;
+        float3 sigma = roll ? (1 - float3(0.967816174f, 0.047619049f, 0.476678401f)) * 1157.1766f : op.absorption.xyz;
+        HLobes l;
+        l.through = (1 - gloss) * share;
+        l.tint = pathTransmission(wall / ct, sigma) * (roll ? op.rolledLip.xyz : float3(1));
+        l.diffuse = (1 - gloss) * (1 - share);
+        l.diffuseRGB = roll ? op.rolledLip.xyz : float3(1);
+        l.gloss = gloss;
+        return l;
+    }
     float grazing = 1 / ct - 1;
     float scatter = roll ? 0.985f : 1 - exp(-(0.05f + 7 * grazing * grazing) * wall / op.extra.z);
     HLobes l;

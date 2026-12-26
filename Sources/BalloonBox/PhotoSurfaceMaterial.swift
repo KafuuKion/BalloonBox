@@ -1,6 +1,16 @@
 import Foundation
 import simd
 
+extension OpenBalloon {
+    /// One continuous interpolation between the two approved appearances. No solver state is changed.
+    func opticalStretch(air current: Double) -> Double {
+        let slack = air(at: .puffed), full = air(at: .normal)
+        guard full > slack else { return current > slack ? 1 : 0 }
+        let t = min(1, max(0, (current - slack) / (full - slack)))
+        return t * t * (3 - 2 * t)
+    }
+}
+
 /// A stretched latex sheet transmits coloured light along the incident ray. The two surfaces of a
 /// sheet are much closer together than the camera can resolve, while the front and rear sheets remain separate.
 struct PhotoCrystalLatex: Equatable, Sendable {
@@ -9,7 +19,26 @@ struct PhotoCrystalLatex: Equatable, Sendable {
     let roll: SIMD3<Double>
 
     static let ior = 1.46
-    static let roughness = 0.14
+    var roughness = 0.14
+    var isClearPink = false
+
+    // Shared 2026-12-26 palette. The white interface passes light to an absorbing wall.
+    // Keep the roll separate, and interpolate the positive absorption density in log space.
+    static let relaxedAbsorption = (1 - SIMD3<Double>(0.967816174, 0.047619049, 0.476678401)) * 1157.1766
+    static func clearPink(stretch t: Double) -> Self {
+        let relaxed = SIMD3<Double>(0.967816174, 0.047619049, 0.476678401)
+        let inflated = SIMD3<Double>(0.983989358, 0.047619049, 0.604189992)
+        let density = 1157.1766 * pow(22000 / 1157.1766, t)
+        let sigma = (1 - (relaxed + (inflated - relaxed) * t)) * density
+        let transmittance = PhotoMembraneOptics.pathTransmission(distance: PhotoMembraneOptics.referenceWallThickness,
+                                                                  absorption: sigma)
+        return Self(transmission: transmittance, body: [1, 0.42, 0.65], roll: [0.98, 0.045, 0.25],
+                    roughness: 0.12 - 0.075 * t, isClearPink: true)
+    }
+
+    func resolved(stretch: Double) -> Self {
+        isClearPink ? Self.clearPink(stretch: stretch) : self
+    }
 
     /// The estimated photographic key is a vertical softbox on the crystal surface.
     static func keyReflection(towards reflected: SIMD3<Double>, light: SIMD3<Double>) -> Double {
@@ -45,6 +74,12 @@ struct PhotoCrystalLatex: Equatable, Sendable {
         let gloss = (2 * fresnel / (1 + fresnel)) * (isRoll ? 0.9 : 1)
         let wall = thickness ?? PhotoMembraneOptics.referenceWallThickness
         let length = wall / ct
+        if isClearPink {
+            let share = isRoll ? 0.55 : 1.0
+            let tint = PhotoMembraneOptics.pathTransmission(distance: length, absorption: isRoll ? Self.relaxedAbsorption : absorption)
+            return Lobes(through: (1 - gloss) * share, tint: isRoll ? tint * roll : tint,
+                         diffuse: (1 - gloss) * (1 - share), diffuseRGB: isRoll ? roll : .one, gloss: gloss, distance: length)
+        }
         let grazing = 1 / ct - 1
         let scatter = isRoll ? 0.985 : 1 - exp(-(0.05 + 7 * grazing * grazing) * wall / PhotoMembraneOptics.referenceWallThickness)
         return Lobes(through: (1 - gloss) * (1 - scatter),
@@ -55,6 +90,11 @@ struct PhotoCrystalLatex: Equatable, Sendable {
     func previewOpacity(thickness: Double?, isRoll: Bool = false) -> Float {
         if isRoll { return 1 }
         let wall = thickness ?? PhotoMembraneOptics.referenceWallThickness
+        if isClearPink {
+            // The raster preview composites one colour over the background. Match green attenuation
+            // through two walls and retain a small contribution from the two interfaces.
+            return Float(1 - 0.88 * exp(-2 * wall * absorptionPerMetre.y))
+        }
         let density = wall / PhotoMembraneOptics.referenceWallThickness
         // Approximate the apparent colour and rear wall with the rasterizer's single-channel alpha.
         return Float(1 - exp(-0.27 * density))
@@ -62,9 +102,10 @@ struct PhotoCrystalLatex: Equatable, Sendable {
 
     func previewParts(of object: PhotoObject) -> [PhotoObject] {
         let mesh = object.mesh
+        let latex = resolved(stretch: object.opticalStretch)
         func part(_ indices: [UInt32], isRoll: Bool) -> PhotoObject {
             let tint = SIMD3<Float>(isRoll ? roll : body)
-            let opacity = previewOpacity(thickness: mesh.representativeWallThickness, isRoll: isRoll)
+            let opacity = latex.previewOpacity(thickness: mesh.representativeWallThickness, isRoll: isRoll)
             let material = PhotoMaterial(baseColorFactor: SIMD4(tint, opacity), alphaMode: isRoll ? .opaque : .blend,
                                          doubleSided: true)
             let surface = PhotoMesh(positions: mesh.positions, indices: indices, normals: mesh.normals,
@@ -95,9 +136,9 @@ struct PhotoCrystalLatex: Equatable, Sendable {
             [PhotoLighting.srgb(linear.x), PhotoLighting.srgb(linear.y), PhotoLighting.srgb(linear.z)]
         }
         let absorbed = PhotoMembraneOptics.pathTransmission(distance: 0.001, absorption: absorptionPerMetre / 10)
-        return .init(surfaceColor: toSRGB(body), opacity: 0.035, absorptionColor: toSRGB(absorbed), absorptionDensity: 10,
+        return .init(surfaceColor: toSRGB(body), opacity: isClearPink ? 0 : 0.035, absorptionColor: toSRGB(absorbed), absorptionDensity: 10,
                      filmThicknessMM: PhotoMembraneOptics.referenceWallThickness * 1000,
-                     refractiveIndex: Self.ior, roughness: Self.roughness)
+                     refractiveIndex: Self.ior, roughness: roughness)
     }
 }
 
@@ -236,20 +277,21 @@ struct PhotoMembraneOptics: Equatable, Sendable {
     let lightLobe: Double?
     /// GGX alpha for glossy reflections of the scene. Zero is a mirror.
     let roughnessAlpha: Double
-    var crystal: PhotoCrystalLatex? { preset?.crystal }
+    let crystal: PhotoCrystalLatex?
 
-    init(_ material: PhotoObjectMaterial) {
+    init(_ material: PhotoObjectMaterial, stretch: Double = 1) {
         switch material {
         case .preset(let preset):
             self.preset = preset
-            if let crystal = preset.crystal {
+            crystal = preset.crystal?.resolved(stretch: stretch)
+            if let crystal {
                 ior = PhotoCrystalLatex.ior
                 surfaceShare = 0
                 surfaceAlbedo = crystal.body
                 swatch = nil
                 absorptionPerMetre = crystal.absorptionPerMetre
                 filmThickness = nil
-                let roughness = PhotoCrystalLatex.roughness
+                let roughness = crystal.roughness
                 roughnessAlpha = roughness * roughness
                 lightLobe = 2 / (roughnessAlpha * roughnessAlpha) - 2
                 return
@@ -271,6 +313,7 @@ struct PhotoMembraneOptics: Equatable, Sendable {
             lightLobe = preset == .clear ? nil : .infinity
         case .custom(let parameters):
             preset = nil
+            crystal = nil
             ior = parameters.refractiveIndex
             surfaceShare = parameters.opacity
             surfaceAlbedo = SIMD3(PhotoLighting.linear(parameters.surfaceColor.x), PhotoLighting.linear(parameters.surfaceColor.y),

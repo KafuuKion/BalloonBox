@@ -656,7 +656,7 @@ extension PhotoGPU {
             ordinals[object.objectID] = ordinal + 1
             let key = PhotoGPUSceneCache.Key(id: object.objectID, ordinal: ordinal)
             let requested = object.opticalMaterial(in: membranes)
-            let resolved = requested.map(PhotoMembraneOptics.init)
+            let resolved = requested.map { PhotoMembraneOptics($0, stretch: object.opticalStretch) }
             let crystal = resolved?.crystal
             let hRoles = requested == .preset(.roundNormalH) || crystal != nil ? object.roundNormalHRoles : nil
             let usesNormals = resolved != nil || object.material != nil
@@ -777,7 +777,7 @@ extension PhotoGPU {
                     params: SIMD4(Float(resolved.filmThickness ?? -1), resolved.lightLobe.map(Float.init) ?? -1,
                                   Float(resolved.roughnessAlpha), resolved.isCustom ? 1 : 0),
                     extra: SIMD4(resolved.absorbsBetweenWalls ? 1 : 0, resolved.absorptionPerMetre != .zero ? 1 : 0,
-                                 Float(PhotoMembraneOptics.referenceWallThickness), crystal == nil ? 0 : 1),
+                                 Float(PhotoMembraneOptics.referenceWallThickness), crystal == nil ? 0 : (crystal?.isClearPink == true ? 2 : 1)),
                     rolledLip: float4(crystal?.roll ?? .zero, Float(object.mesh.latexFaces?.estimatedWallThickness ?? 0))))
             } else if let material = object.material {
                 surface.kind = 1

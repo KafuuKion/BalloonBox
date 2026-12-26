@@ -3,7 +3,7 @@ import simd
 import Synchronization
 
 enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
-    case clear, roundPink, roundNormalH, original, crystalPink, crystalYellow, crystalBlue
+    case clear, roundPink, roundNormalH, original, crystalPink, crystalYellow, crystalBlue, clearPink
 
     var id: Self { self }
 
@@ -13,6 +13,7 @@ enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiabl
         case .roundPink: "Round P柔亮粉色"
         case .roundNormalH: "Round Normal H直透研究"
         case .original: "原外观"
+        case .clearPink: "水晶乳胶（清透粉）"
         case .crystalPink: "水晶乳胶（透粉）"
         case .crystalYellow: "水晶乳胶（透黄）"
         case .crystalBlue: "水晶乳胶（透蓝）"
@@ -20,12 +21,13 @@ enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiabl
     }
 
     static let defaultCrystal = Self.crystalPink
-    static let crystalColors: [Self] = [.crystalPink, .crystalYellow, .crystalBlue]
+    static let crystalColors: [Self] = [.crystalPink, .crystalYellow, .crystalBlue, .clearPink]
 
     var isBalloonAppearance: Bool { self == .original || crystal != nil }
 
     var crystal: PhotoCrystalLatex? {
         switch self {
+        case .clearPink: PhotoCrystalLatex.clearPink(stretch: 1)
         case .crystalPink:
             PhotoCrystalLatex(transmission: [0.995, 0.59, 0.77], body: [0.83, 0.25, 0.40], roll: [0.68, 0.052, 0.19])
         case .crystalYellow:
@@ -464,7 +466,7 @@ private struct PhotoRayScene: Sendable {
             try Task.checkCancellation()
             let surface = surfaces.count
             let requested = object.opticalMaterial(in: membranes)
-            let optics = requested.map(PhotoMembraneOptics.init)
+            let optics = requested.map { PhotoMembraneOptics($0, stretch: object.opticalStretch) }
             let crystal = optics?.crystal != nil
             let hRoles = requested == .preset(.roundNormalH) || crystal ? object.roundNormalHRoles : nil
             var normals = optics != nil || object.material != nil ? object.mesh.normals?.map {

@@ -251,7 +251,7 @@ enum PhotoGPUCheck {
         // The menu: the walled presets (not Normal H, whose face roles belong to one carrier), and a walled start.
         let kind = try OffscreenCheck.value(scene.workspaceObject(id)?.kind, "the open balloon's kind")
         let choices = PhotoMaterialChoice.available(for: kind, isBalloon: true)
-        try OffscreenCheck.require(choices == [.none, .preset(.crystalPink), .preset(.crystalYellow), .preset(.crystalBlue),
+        try OffscreenCheck.require(choices == [.none, .preset(.crystalPink), .preset(.crystalYellow), .preset(.crystalBlue), .preset(.clearPink),
                                                .preset(.clear), .preset(.roundPink), .custom] &&
                                    !PhotoMaterialChoice.singleSurface(kind), "an open balloon offers crystal and legacy walled presets")
         try OffscreenCheck.require(scene.workspaceObject(id)?.usesCrystalBalloonDefault == true &&

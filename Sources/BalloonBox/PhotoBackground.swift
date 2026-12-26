@@ -1667,6 +1667,7 @@ final class PhotoBackground {
             let mesh: PhotoMesh
             let color: SIMD4<UInt8>
             var size = object.size
+            var opticalStretch = 1.0
             switch object.kind {
             case .balloon:
                 if let surface = membraneSurfaces[object.id] {
@@ -1699,6 +1700,7 @@ final class PhotoBackground {
                     continue
                 }
                 mesh = surface
+                opticalStretch = balloon.opticalStretch(air: air)
                 size = .one
                 color = [240, 69, 84, 255]
             case .imported(let model):
@@ -1724,7 +1726,8 @@ final class PhotoBackground {
                 continue
             }
             projection.append(PhotoObject(mesh: mesh, position: object.position, size: size,
-                                          orientation: object.orientation, color: color, objectID: object.id))
+                                          orientation: object.orientation, color: color, objectID: object.id,
+                                          opticalStretch: opticalStretch))
         }
         return (projection, incomplete)
     }

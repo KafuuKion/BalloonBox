@@ -252,12 +252,14 @@ struct PhotoObject: Equatable, Sendable {
     var material: PhotoMaterial? = nil
     var opaqueFaceRanges: [Range<Int>] = []
     var roundNormalHRoles: Data? = nil
+    /// Display-only blend from the slack to the inflated optical reference.
+    var opticalStretch: Double = 1
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.objectID == rhs.objectID && lhs.position == rhs.position && lhs.size == rhs.size &&
             lhs.orientation.vector == rhs.orientation.vector && lhs.color == rhs.color &&
             lhs.material == rhs.material && lhs.opaqueFaceRanges == rhs.opaqueFaceRanges &&
-            lhs.roundNormalHRoles == rhs.roundNormalHRoles && lhs.mesh == rhs.mesh
+            lhs.roundNormalHRoles == rhs.roundNormalHRoles && lhs.opticalStretch == rhs.opticalStretch && lhs.mesh == rhs.mesh
     }
 
     func isOpaqueFace(_ faceIndex: Int) -> Bool {
