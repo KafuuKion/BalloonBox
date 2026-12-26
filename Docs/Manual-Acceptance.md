@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/BalloonBox-0.1.0-macOS-arm64-20261226-224042.ScFEZy.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/build-receipt.txt>)。产品源提交`b44205a`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-230319.fsfpoz/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-230319.fsfpoz/BalloonBox-0.1.0-macOS-arm64-20261226-230319.fsfpoz.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-230319.fsfpoz/build-receipt.txt>)。产品源提交`ec9e370`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -26,9 +26,11 @@
 
 ## 3. 充放气、接触和形状
 
+直接打开本机样例[Round](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Round-自由环形道具.bbproj>)、[Donut](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Donut-自由环形道具.bbproj>)、[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Treble-自由环形道具.bbproj>)。三份项目都已放入自由环形道具，保存到放空至正常区间的35%，默认选中道具。打开后点「继续物理」，立即横拖约20毫米再折返。要看局部，选择「环形道具近景」。要充到最大，切到「完整充放气」并选中气球。样例从本机读取模型原件，Finder预览可用上方带预览图的摄影项目检查。
+
 用三族交接包从「添加对象」选择「导入充放气气球（Round v11、Donut、Treble）…」。逐族运行「排空」至「最大」再放气，观察各阶段的整体轮廓、颈部、卷口与眼部；再用固定物体挡住气球继续充气，移动物体观察接触、倒开和恢复过程。D到P、P到正常、正常到最大各段连贯，无突跳或异常形态；实际操作与画面跟手自然。可对照[三族逐帧位移](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/neck26/逐帧位移.html>)查看12升附近和起充时的变化。
 
-用[放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/resolved23/放空与回充剖面.html>)查看环形道具、方块和球体的实测膜面。环形道具可以对比固定和自由状态。用Treble放空后先静置1秒，再回充至正常，观察折层分开和继续运动的过程。另在部分充气时保存，重开后立即拖动腔内道具，观察起步、折返和快速松手。可参考[贴地横拖对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/contact25/贴地横拖对照.html>)，对比Treble中环形道具横移20毫米时的接触。可在工作区把小道具拖过气嘴，观察净腔容积随进入的部分变化。也可把两只气球相邻放置后同时充气，观察接触处是否平顺。
+用[放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/resolved23/放空与回充剖面.html>)查看环形道具、方块和球体的实测膜面。环形道具可以对比固定和自由状态。用Treble放空后先静置1秒，再回充至正常，观察折层分开和继续运动的过程。另在部分充气时保存，重开后立即拖动腔内道具，观察起步、折返和快速松手。可参考[贴地横拖对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/floor28/贴地横拖对照.html>)，对比Treble中环形道具横移20毫米时的接触。可在工作区把小道具拖过气嘴，观察净腔容积随进入的部分变化。也可把两只气球相邻放置后同时充气，观察接触处是否平顺。
 
 用[眼孔与上环对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/surface21/眼孔与上环对照.html>)查看Treble从正常气量到最大气量的五个运行状态，重点比较眼孔右侧尖角和上环褶痕。
 

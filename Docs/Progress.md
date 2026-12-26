@@ -2,7 +2,19 @@
 
 ## 当前接续
 
-12月26日22:44，最新验签版`b44205a`。三族共用物理计算。详见[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)、[折叠、眼孔与拖动实测](Fold-2026-12-26.md)及[人工验收](Manual-Acceptance.md)。12月27日04:00前安全收尾。
+12月26日23:08，最新本机验签版`ec9e370`。三族使用相同的物理计算。见[人工验收](Manual-Acceptance.md)、[实测与剩余问题](Fold-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。12月27日04:00前安全收尾。
+
+## 12月26日23:08贴地显示和本机样例
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-230319.fsfpoz/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-230319.fsfpoz/BalloonBox-0.1.0-macOS-arm64-20261226-230319.fsfpoz.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-230319.fsfpoz/build-receipt.txt>)。应用与Quick Look扩展严格验签、ZIP解包和归档回读通过。
+
+本机样例[Round](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Round-自由环形道具.bbproj>)、[Donut](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Donut-自由环形道具.bbproj>)、[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Treble-自由环形道具.bbproj>)。三份项目均已重开、拖动、折返并继续充气。取景包括完整充放气、环形道具近景和部分充气全景。[贴地横拖对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/floor28/贴地横拖对照.html>)已按本版更新。
+
+Treble气嘴固定、气球部分充气时，显示最低点由地面下3.485毫米回到地面。三族固定与自由环形道具1628帧未检出显示顶点低于地面、道具穿膜或换侧。密集折叠时更新仍慢，Treble放空有局部膜层自相交，最大气量附近眼孔右端仍有小尖角。
+
+## 12月26日23:08物理目标增量
+
+已比对[云端物理目标索引r2](https://drive.google.com/file/d/11voT4hKjR7ECQWOlwGaro3_mU-M0B8J0/view)的[本机副本](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/physical-index/BS3D-Current-Physical-Target-Index-20261226-r2.verified.json>)和22:49记录的首版索引。10633字节，SHA256为`a638e98075c5f85b8f7b6237d72b29760297a45ee97dd5fad449326bf638d321`。首版所有字段保留。新增Donut松弛、正常、最大和Treble四态共7份开口内外壁拓扑及约2.2万面的内壁代理信息，还有Round松弛、正常、最大各10万面的独立中面代理信息。索引给出的误差来自双向顶点到三角面的采样。后续可用于形态对比，实际接触与连续碰撞继续用原始物理几何。本次比对范围为两份机器索引。
 
 ## 12月26日22:44本机验签版
 
