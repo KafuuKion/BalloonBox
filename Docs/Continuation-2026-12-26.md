@@ -1,21 +1,29 @@
-# 2026-12-26本机接续（约17:00核对）
+# 2026-12-26本机接续（17:21）
 
-## 本机首发与验收边界
+## 会话、版本与旧路线
 
-用户授权恢复本机工作，停工时限为北京时间2026-12-27 04:00。首发源提交`9d77f35cfaf473d98996f7d1b1f043bc2ce8a02f`，版本`0.1.0`、arm64、最低macOS 26、本机ad hoc签名。新版[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/BalloonBox-0.1.0-macOS-arm64-20261226-162015.Nz7s2Q.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/build-receipt.txt>)已持久留档。App树与候选逐项相同，ZIP摘要与回执一致；BalloonBox和Quick Look严格验签，ZIP严格回读通过。应用未启动。上一轮水晶与高光已验收；7个产品源码差异未改气球材质或摄影着色。12月19日旧版发行链接保留在历史接续文档。
+用户已确认新建空白主会话接手，本会话停止调度；新会话自行决定实现和验证。继续有效的安全停工时限为北京时间12月27日04:00。正式签名发行保持源提交`9d77f35cfaf473d98996f7d1b1f043bc2ce8a02f`、版本0.1.0及既有验收范围，未发布旧候选。
 
-## 当前物理结果与决策
+17:17旧路线收口：m12只编译、未运行，round10未启动；29份诊断源码快照和75次构建/运行已归档于`R/2026-12-26/build/`。m12情况和回执目录见`build/README.md`。
 
-- **round08cap：**临时简化接线，使用原生SceneState和恒定2L/s。1286帧，40.75秒实际运行推进21.43秒模拟时间；箱内方块无穿越、无脱腔，回充最大上跳0.275mm，暂停抬起42mm后恢复差0mm。Normal侧视仍有颈部双峰副鼓包，已看侧视，不合入。
-- **m10pairs：**Donut 0.02N残差1.7641e-5N，低于目标1.9307e-5N，达标；Treble残差1.295N，高于目标1.7179e-5N，未收敛。Donut与Treble板压虽到MAX并执行持压、撤板时序，残差分别157.07N和1,056,137.23N，均未通过恢复验收。Treble远邻双层存在穿越，局部证明未通过。m10pairs不合入。
-- **当前方向：**继续整体弹性恢复与双层远邻防穿；不合入round08cap或m10pairs的临时候选。上屏成像与物理验收仍待。
+## 用户方向与项目架构决策
 
-## 离屏交互结果
+用户提出，BB物理不断小步推进计算可能延续BS早期反复重构陷入局部补丁的路线，担心性能和稳定性难以达到预期；用户允许在必要时直接重做物理，原意和会话约束已记在现行需求A区BX-55。
 
-drag03的Round v11同次按住接触换向覆盖66次输入，几何偏差中位数从0.298mm降至0.030mm。数据来自CPU侧离屏网格，实际屏幕呈现仍待。全量说明和复算见`R/2026-12-26/build/candidates/drag03/drag-summary.md`。Manual-Acceptance保留真实上屏的同次按住换向，以及主光、补光行按住Delete检查。
+本项目决定从OPEN旧路径的静态凹陷表示与全局折半计算，转向常驻三维物理世界：同一份3D材料网格、气体和刚体状态持续演进；以统一快照发布结果，采用局部接触和有界时间子步。保留稳定发行9d77f35与其他应用功能。该方案是工程架构决策，交接给新主会话自行设计和实现，不构成额外用户限制。
 
-## BalloonSpace参考与依据
+## 现有草稿与缺项
 
-用户只建议参考BalloonSpace版本；版本由项目固定并只读归档。当前参考为v2.0.1 build177，提交`815efb917f0dfa2b4bfa7a6d153df0e64ff01331`，固定导出`/tmp/bbx26/bsref177`。旧v2.0.0 build176提交`6162bdfceced0da8692d777fa72ff194d0325f4e`已不在对象库；旧版本同源代码提交为`422ec2322d8722de28c2c0fa825faedffaf2c126`。读取范围和差异见`R/2026-12-26/inputs/bs-reference.md`。这里只参考结构，按BalloonBox的3D物理量核验，不直接套2D参数。
+临时工作区`/tmp/bbx26/world`现有`DynamicsShell`、`DynamicsBody`、`DynamicsSnapshot`、`DynamicsCommand`等状态类型，以及`Gas.swift`、`DynamicsFit.swift`和OPEN资产导入草稿。持久快照位于`R/2026-12-26/world/source-1721.r7Mn39/`，`R/2026-12-26/world/bench/tools/`保留导出与限载脚本。
 
-依据入口：`R/2026-12-26/build/candidates/round08cap/scene/round/progress.txt`、`R/2026-12-26/build/candidates/m10pairs/membrane/README.md`和`R/2026-12-26/inputs/bs-reference.md`。不在当前入口重复历史日志；安全停工前保全输入、候选、日志和退出回执。
+`INTERFACES.md`中的`DynamicsWorld`和`world.step(dt:commands:)`是拟定接口，不是现有实现；其旧分工建议已经失效。当前尚无`DynamicsWorld`、`World.step/stepSub`、材料积分和接触求解的完整实现，也未接入SceneState。`DynamicsSnapshot`还缺`projected`、`unresolved`、`maxPenetration`字段，Bench无法按预期验收。worldexport01的Debug编译退出0，但导出器未运行，没有三族JSON输入；没有新核心的物理运行结果。下一步的责任人、接口和实现顺序由新主会话决定。
+
+## 旧路线的实测边界与失败经验
+
+- round08cap、round09均完成1286帧。08使用原生SceneState和恒定2L/s，实际运行40.75秒推进21.43秒模拟时间；腔内方块无穿越、无脱腔，回充最大单帧上跳0.275mm，暂停抬起42mm后恢复的最大上跳为0mm，但Normal侧视仍有颈部双峰副鼓包。09同样推进21.43秒，用时88.64秒；回充最大上跳0.048mm，侧视双峰改善，D态压缩振荡仍在。两项都是临时离屏候选，均不合入。
+- m10pairs中Donut的0.02N末残差1.76413e-5N低于目标1.93065e-5N；Treble末残差1.295N，高于1.71788e-5N目标。两族板压到MAX后，Donut与Treble残差分别157.07N和1,056,137.23N，恢复验收未过。Treble远邻双层存在交叉，局部证明未通过。m11/screen.log从撤板网格查到面130084与130709的真实严格横穿。
+- 失败经验只供复盘：m4fix/live35小步终止曾把残差0.191N报成完成，而目标约1.72e-5N；m11/donut的局部限位把约7mm整体恢复压到约1e-12的比例；m7/r68-69把显示面折叠误算为约8mm膜厚。新架构需核对实际残差、全局恢复量和真实膜厚来源。
+
+## BalloonSpace参考
+
+用户只提出参考BalloonSpace。项目固定的只读依据为v2.0.1 build177、提交`815efb917f0dfa2b4bfa7a6d153df0e64ff01331`，导出在`/tmp/bbx26/bsref177`；旧build176同源代码提交为`422ec2322d8722de28c2c0fa825faedffaf2c126`。归档及读取差异见`R/2026-12-26/inputs/bs-reference.md`。参考只提供结构经验，BalloonBox继续使用自己的3D物理量。
