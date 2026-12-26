@@ -1,0 +1,19 @@
+Sources/BalloonBox/Dynamics/SurfaceCreases.swift
+  s_3dfdabfb74d881::t_2b3bb7186f70bd 54,71,97-107,109-113,117-121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "e28a09e7923114c194ebdb740a8ea92ad9f3999b",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
