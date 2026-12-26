@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-014614.McfH7D/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-014614.McfH7D/BalloonBox-0.1.0-macOS-arm64-20261227-014614.McfH7D.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-014614.McfH7D/build-receipt.txt>)。产品源提交`ba802f7`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-020024.u2vLUS/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-020024.u2vLUS/BalloonBox-0.1.0-macOS-arm64-20261227-020024.u2vLUS.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-020024.u2vLUS/build-receipt.txt>)。产品源提交`a26f4bc`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -35,6 +35,8 @@
 用三族交接包从「添加对象」选择「导入充放气气球（Round v11、Donut、Treble）…」。逐族运行「排空」至「最大」再放气，观察各阶段的整体轮廓、颈部、卷口与眼部；再用固定物体挡住气球继续充气，移动物体观察接触、倒开和恢复过程。D到P、P到正常、正常到最大各段连贯，无突跳或异常形态；实际操作与画面跟手自然。可对照[三族逐帧位移](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/neck26/逐帧位移.html>)查看12升附近和起充时的变化。
 
 用[放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/resolved23/放空与回充剖面.html>)查看环形道具、方块和球体的实测膜面。环形道具可以对比固定和自由状态。用Treble放空后先静置1秒，再回充至正常，观察折层分开和继续运动的过程。另在部分充气时保存，重开后立即拖动腔内道具，观察起步、折返和快速松手。可参考[贴地横拖对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/floor28/贴地横拖对照.html>)，对比Treble中环形道具横移20毫米时的接触。可在工作区把小道具拖过气嘴，观察净腔容积随进入的部分变化。也可把两只气球相邻放置后同时充气，观察接触处是否平顺。
+
+重开Treble自由环样例，横拖后稍放气，再回充至「正常」。留意接近地板的一小块膜面在离地时是否突然弹动。[逐帧位移对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/curvature/横拖后显示位移-tri65.html>)可切换回充和到达目标后的2秒，重点看回充第73帧和保持第56帧。
 
 用[眼孔与上环对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/surface21/眼孔与上环对照.html>)查看Treble从正常气量到最大气量的五个运行状态，重点比较眼孔右侧尖角和上环褶痕。
 

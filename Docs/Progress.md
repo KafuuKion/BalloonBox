@@ -2,7 +2,15 @@
 
 ## 当前接续
 
-12月27日01:49，最新本机验签版`ba802f7`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+12月27日02:04，最新本机验签版`a26f4bc`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+
+## 12月27日02:04贴地显示跳动
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-020024.u2vLUS/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-020024.u2vLUS/BalloonBox-0.1.0-macOS-arm64-20261227-020024.u2vLUS.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-020024.u2vLUS/build-receipt.txt>)。本机临时签名。应用和Quick Look扩展严格验签、ZIP解包回读通过。
+
+- [三球同场](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/三球同场充放气.bbproj>)、[7份验收项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/>)、[材质对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/清透粉与原三色对照.html>)和[逐帧位移对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/curvature/横拖后显示位移-tri65.html>)。
+- 曲率随离地间隙连续恢复，网格边缘按几何关系确定接触方向。三族共用。Treble横拖后回充第73帧的最大显示位移从16.25降到2.64毫米。2915次网格输出检查无道具穿膜或显示顶点低于地面，[实测及限制](Fold-2026-12-26.md#12月27日0200贴地曲面与网格边缘)。
+- 物理侧仍有密集折叠性能、局部自相交和脱离支撑时的快速运动。原包最大态眼孔尖角仍在，新几何显示试验独立保留。
 
 ## 12月27日01:49施力时保持多球充放气进度
 
