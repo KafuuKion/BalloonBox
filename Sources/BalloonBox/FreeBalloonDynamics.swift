@@ -16,20 +16,19 @@ import simd
 /// - While driven (or still turning) the balloon meets quadratic air drag and damped spin. Without a
 ///   drive or spin it keeps the existing preview fall untouched, so free balloons in earlier scenes
 ///   move as before.
-/// Contacts afterwards are the existing preview pass, which moves the centre only; contact friction
-/// does not spin the balloon.
-@MainActor
+/// The legacy preview and the mixed OPEN world share this velocity update. Each runs its own
+/// pose and contact integration exactly once.
 enum FreeBalloonDynamics {
     typealias Point = SIMD3<Double>
 
-    struct Anchor: Equatable {
+    struct Anchor: Equatable, Sendable {
         let localPoint: Point
         let worldTarget: Point
     }
 
     /// What drives one free balloon this step. Anchor targets are fixed during a step; the force's
     /// resultant is read per step since the force advances in the same loop.
-    struct Drive {
+    struct Drive: Equatable, Sendable {
         var load: ImportedSurfaceForce.BodyLoad?
         var anchors: [Anchor]
     }
@@ -63,9 +62,9 @@ enum FreeBalloonDynamics {
 
     /// The preview's downward acceleration for a free balloon, in m/s²: an air-filled balloon's small
     /// net weight over its effective mass. The plain preview fall uses the same value.
-    nonisolated static let previewGravity: Float = 2.6
+    static let previewGravity: Float = 2.6
 
-    struct Body {
+    struct Body: Sendable {
         let mass: Double
         let localInverseInertia: Point
         /// 0.5 rho Cd A / m: the speed-squared drag deceleration per unit speed.
@@ -114,17 +113,32 @@ enum FreeBalloonDynamics {
 
     /// Gravity, the force, drag and anchors on velocity, then the pose. The caller runs the existing
     /// contact pass afterwards.
+    @MainActor
     static func integrate(_ balloon: inout SceneObject, step: Float, drive: Drive?) {
         let dt = Double(step)
         let body = body(size: balloon.size)
         let pose = MembranePose(balloon)
         let rotation = pose.rotation
-        let inverseInertia = worldInverseInertia(body.localInverseInertia, rotation)
-        var position = pose.origin
         var velocity = Point(balloon.velocity)
         var spin = Point(balloon.angularVelocity)
+        advanceVelocity(body: body, drive: drive, position: pose.origin, rotation: rotation,
+                        velocity: &velocity, spin: &spin, dt: dt)
+        let position = pose.origin + velocity * dt
+        balloon.position = SIMD3<Float>(position)
+        balloon.velocity = SIMD3<Float>(velocity)
+        balloon.angularVelocity = SIMD3<Float>(spin)
+        let speed = simd_length(spin)
+        if speed > 0 {
+            let turned = simd_normalize(simd_quatd(angle: speed * dt, axis: spin / speed) * rotation)
+            balloon.rotationDegrees = SceneState.rotationDegrees(for: turned)
+        }
+    }
 
+    static func advanceVelocity(body: Body, drive: Drive?, position: Point, rotation: simd_quatd,
+                                velocity: inout Point, spin: inout Point, dt: Double) {
         velocity.y -= Double(previewGravity) * dt
+        guard drive != nil || spin != .zero else { return }
+        let inverseInertia = worldInverseInertia(body.localInverseInertia, rotation)
         if let load = drive?.load {
             let force = rotation.act(load.localNewtons)
             let arm = rotation.act(load.localPoint)
@@ -139,16 +153,6 @@ enum FreeBalloonDynamics {
                         inverseInertia: inverseInertia, velocity: &velocity, spin: &spin, dt: dt)
         }
         if drive == nil, simd_length(spin) < restingSpin { spin = .zero }
-
-        position += velocity * dt
-        balloon.position = SIMD3<Float>(position)
-        balloon.velocity = SIMD3<Float>(velocity)
-        balloon.angularVelocity = SIMD3<Float>(spin)
-        let speed = simd_length(spin)
-        if speed > 0 {
-            let turned = simd_normalize(simd_quatd(angle: speed * dt, axis: spin / speed) * rotation)
-            balloon.rotationDegrees = SceneState.rotationDegrees(for: turned)
-        }
     }
 
     private static func worldInverseInertia(_ local: Point, _ rotation: simd_quatd) -> simd_double3x3 {

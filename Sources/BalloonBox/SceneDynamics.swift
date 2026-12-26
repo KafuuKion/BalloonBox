@@ -17,6 +17,12 @@ struct SceneShellState: Codable, Equatable, Sendable {
     var compression: [DynamicsCompression]? = nil
 
     var surfaceContacts: [SurfaceContact]? = nil
+    // The supporting plane in material coordinates at publication. A later
+    // paused move or a restored checkpoint must retain the same footprint.
+    var supportPlane: SIMD4<Double>? = nil
+    // Peer support at commit time, local to this shell. A paused edit may
+    // subsequently move or remove the peer before this frame is restored.
+    var peerPlanes: [SIMD4<Double>]? = nil
 
     mutating func captureSurfaceContacts(_ bodies: [DynamicsBody], origin: DynamicsPoint, inverse: simd_quatd) {
         guard !bodies.isEmpty, let first = positions.first else { return }
@@ -50,7 +56,9 @@ struct SceneShellState: Codable, Equatable, Sendable {
                     velocities: Array(repeating: .zero, count: velocities.count),
                     thickness: thickness.map { scale * $0 }, air: air, volume: volume * volumeScale,
                     pressure: pressure, occupiedVolume: occupiedVolume, inside: [], compression: compression,
-                    surfaceContacts: surfaceContacts?.map { $0.scaled(by: scale) })
+                    surfaceContacts: surfaceContacts?.map { $0.scaled(by: scale) },
+                    supportPlane: supportPlane.map { SIMD4($0.x, $0.y, $0.z, $0.w * scale) },
+                    peerPlanes: peerPlanes?.map { SIMD4($0.x, $0.y, $0.z, $0.w * scale) })
     }
 
     func localFrame(id: UUID, scale: Double, fixed: Bool) -> DynamicsSnapshot.Shell {
@@ -64,6 +72,12 @@ struct SceneShellState: Codable, Equatable, Sendable {
         count == positions.count && count == velocities.count && count == thickness.count &&
             air.isFinite && air > 0 && volume.isFinite && volume >= 0 && pressure.isFinite &&
             occupiedVolume.isFinite && occupiedVolume >= 0 &&
+            (supportPlane.map { p in
+                p.w.isFinite && abs(simd_length_squared(DynamicsPoint(p.x, p.y, p.z)) - 1) < 1e-8
+            } ?? true) &&
+            (peerPlanes ?? []).allSatisfy { p in
+                p.w.isFinite && abs(simd_length_squared(DynamicsPoint(p.x, p.y, p.z)) - 1) < 1e-8
+            } &&
             (surfaceContacts ?? []).allSatisfy(\.valid) &&
             (compression ?? []).allSatisfy(\.valid) &&
             thickness.allSatisfy { $0.isFinite && $0 > 0 } &&
@@ -80,11 +94,26 @@ struct SceneWall: Sendable {
 
     init(state: SceneShellState, mesh: PhotoMesh, velocity: DynamicsPoint = .zero, angularVelocity: DynamicsPoint = .zero) {
         self.state = state
-        self.mesh = mesh
+        if let plane = state.supportPlane {
+            // The interpolated wall and the rolled lip extend beyond the
+            // physical nodes. Keep their outermost points on the same plane.
+            let n = DynamicsPoint(plane.x, plane.y, plane.z)
+            let positions = mesh.positions.map { p in
+                let x = DynamicsPoint(p)
+                let distance = simd_dot(n, x) + plane.w
+                return distance < 0 ? SIMD3<Float>(x - distance * n) : p
+            }
+            self.mesh = PhotoMesh(positions: positions, indices: mesh.indices, normals: mesh.normals,
+                                  texcoords: mesh.texcoords, vertexColors: mesh.vertexColors,
+                                  reversesWinding: mesh.reversesWinding, wallThickness: mesh.wallThickness,
+                                  tangents: mesh.tangents, latexFaces: mesh.latexFaces)
+        } else {
+            self.mesh = mesh
+        }
         self.velocity = velocity
         self.angularVelocity = angularVelocity
         var low = SIMD3<Float>(repeating: .infinity), high = -low
-        for p in mesh.positions {
+        for p in self.mesh.positions {
             low = simd_min(low, p)
             high = simd_max(high, p)
         }
@@ -101,7 +130,7 @@ extension OpenBalloon {
         guard state.air == object.inflation?.air, let asset = assetForDynamics(id: object.id),
               state.valid(count: asset.nodeCount) else { return false }
         let mesh = asset.mesh(state.localFrame(id: object.id, scale: volumeScale, fixed: object.fixed),
-                              contacts: state.surfaceContacts ?? [])
+                              contacts: state.surfaceContacts ?? [], peerPlanes: state.peerPlanes ?? [])
         publishDynamics(SceneWall(state: state, mesh: mesh,
                                   velocity: DynamicsPoint(object.velocity), angularVelocity: DynamicsPoint(object.angularVelocity)))
         return true
@@ -126,8 +155,11 @@ struct SceneDynamicsInput: Sendable {
         let size: DynamicsPoint
         let fixed: Bool
         let dragging: Bool
+        let balloonBody: FreeBalloonDynamics.Body?
+        let drive: FreeBalloonDynamics.Drive?
 
-        init?(_ object: SceneObject, held: UUID?, force: OpenBalloonSurfaceForce?) {
+        init?(_ object: SceneObject, held: UUID?, force: OpenBalloonSurfaceForce?,
+              drive: FreeBalloonDynamics.Drive? = nil) {
             guard object.participatesInPhysics else { return nil }
             switch object.kind {
             case .roundOpen(let balloon):
@@ -136,8 +168,11 @@ struct SceneDynamicsInput: Sendable {
             case .sphere: source = .sphere(Double(object.collisionRadius))
             case .box: source = .box(DynamicsPoint(object.size) / 2)
             case .imported(let model):
-                guard let shape = model.rigidContact, !shape.isEmpty else { return nil }
-                source = .mesh(shape)
+                if let shape = model.rigidContact, !shape.isEmpty {
+                    source = .mesh(shape)
+                } else if object.importedAsBalloon {
+                    source = .sphere(Double(object.collisionRadius))
+                } else { return nil }
             case .balloon: source = .sphere(Double(object.collisionRadius))
             case .vrm: return nil
             }
@@ -146,8 +181,9 @@ struct SceneDynamicsInput: Sendable {
             velocity = DynamicsPoint(object.velocity)
             angularVelocity = DynamicsPoint(object.angularVelocity)
             size = DynamicsPoint(object.size)
-            // The preview and imported soft balloons retain their dedicated motion/anchor solver.
-            fixed = object.fixed || (object.isBalloon && object.inflation == nil)
+            balloonBody = object.isBalloon && object.inflation == nil ? FreeBalloonDynamics.body(size: object.size) : nil
+            self.drive = drive
+            fixed = object.fixed
             dragging = held == object.id
         }
 
@@ -173,7 +209,9 @@ struct SceneDynamicsInput: Sendable {
                 inertia = (mass / 12) * DynamicsPoint(s.y + s.z, s.x + s.z, s.x + s.y)
             }
             return DynamicsBody(id: id, shape: shape, position: pose.origin, rotation: pose.rotation,
-                                mass: mass, inertia: inertia, fixed: fixed, inside: inside,
+                                mass: balloonBody?.mass ?? mass,
+                                inertia: balloonBody.map { 1 / $0.localInverseInertia } ?? inertia,
+                                fixed: fixed, inside: inside,
                                 velocity: velocity, angularVelocity: angularVelocity)
         }
     }
@@ -271,6 +309,13 @@ actor SceneDynamics {
             } else if held.remove(id) != nil || moved {
                 commands.append(.release(id: id, velocity: item.velocity, angularVelocity: item.angularVelocity))
             }
+            if let model = item.balloonBody, let body = world.bodies.first(where: { $0.id == id }) {
+                body.integrateVelocity = { [drive = item.drive] body, dt in
+                    FreeBalloonDynamics.advanceVelocity(body: model, drive: drive,
+                                                        position: body.position, rotation: body.rotation,
+                                                        velocity: &body.velocity, spin: &body.angularVelocity, dt: dt)
+                }
+            }
             if case let .wall(balloon, gas, force) = item.source {
                 commands.append(.inflate(id: id, target: gas.target * balloon.volumeScale, rate: gas.rate * balloon.volumeScale))
                 if loaded.remove(id) != nil { commands.append(.clearForces(id: id)) }
@@ -281,6 +326,24 @@ actor SceneDynamics {
         let snapshot = world.step(dt: input.dt, commands: commands)
         var walls = [UUID: SceneWall]()
         if snapshot.substeps == 0 { return SceneDynamicsResult(snapshot: snapshot, walls: walls) }
+        // Use only separating planes certified by the physical contact pass.
+        // No projection for interlocking shells, a curved contact without a
+        // common support, or unresolved crossings of the material cage.
+        var peerPlanes = [UUID: [SIMD4<Double>]]()
+        func record(_ plane: SIMD4<Double>, for shell: DynamicsSnapshot.Shell) {
+            let n = DynamicsPoint(plane.x, plane.y, plane.z)
+            let normal = shell.rotation.inverse.act(n)
+            let offset = plane.w + simd_dot(n, shell.position)
+            peerPlanes[shell.id, default: []].append(SIMD4(normal, offset))
+        }
+        for (index, a) in snapshot.shells.enumerated() {
+            for b in snapshot.shells.dropFirst(index + 1) {
+                if let plane = DynamicsSelfContact.supportPlane(a, b) {
+                    record(plane, for: a)
+                    record(-plane, for: b)
+                }
+            }
+        }
         for shell in snapshot.shells {
             guard let asset = assets[shell.id], let item = input.items.first(where: { $0.id == shell.id }),
                   case let .wall(balloon, gas, _) = item.source else { continue }
@@ -293,9 +356,14 @@ actor SceneDynamics {
                 volume: shell.volume, pressure: shell.pressure, occupiedVolume: shell.occupiedVolume,
                 inside: snapshot.bodies.compactMap { $0.inside == shell.id ? $0.id : nil },
                 compression: shell.compression.isEmpty ? nil : shell.compression)
+            if !shell.fixed && !shell.dragging, let floor = world.floor,
+               shell.positions.indices.contains(where: { shell.positions[$0].y - 0.5 * shell.thickness[$0] <= floor + 1e-9 }) {
+                state.supportPlane = SIMD4(local.act([0, 1, 0]), shell.position.y - floor)
+            }
+            state.peerPlanes = peerPlanes[shell.id]
             state.captureSurfaceContacts(world.bodies, origin: shell.position, inverse: local)
             let mesh = asset.mesh(state.localFrame(id: shell.id, scale: balloon.volumeScale, fixed: shell.fixed),
-                                  contacts: state.surfaceContacts ?? [])
+                                  contacts: state.surfaceContacts ?? [], peerPlanes: state.peerPlanes ?? [])
             var wall = SceneWall(state: state, mesh: mesh)
             if !shell.fixed && !shell.dragging, let body = world.shells.first(where: { $0.id == shell.id }),
                let motion = DynamicsFit.rigidMotion(shell.velocities, current: shell.positions, weights: body.mass) {

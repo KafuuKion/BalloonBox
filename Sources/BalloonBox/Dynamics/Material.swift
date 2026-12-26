@@ -12,6 +12,8 @@ final class DynamicsMaterial {
     }
     private let gas: DynamicsGas
     private var edges: [Edge]
+    private let restAreas: [Double]
+    private let faceWeights: [Double]
     private let weights: [Double]
     private let frequencySquared: Double
     private var increment: [V]
@@ -38,9 +40,11 @@ final class DynamicsMaterial {
         var stiffness = [Double]()
         var degree = [Int](repeating: 0, count: s.mass.count)
         var integral = 0.0, area = 0.0
+        var areas = [Double]()
         for (f, t) in s.triangles.enumerated() {
             let a = s.rest[Int(t.x)], b = s.rest[Int(t.y)], c = s.rest[Int(t.z)]
             let face = simd_length(simd_cross(b - a, c - a)) * 0.5
+            areas.append(face)
             area += face
             integral += face * s.stiffness[f]
             for k in 0..<3 {
@@ -59,6 +63,10 @@ final class DynamicsMaterial {
                     degree[j] += 1
                 }
             }
+        }
+        restAreas = areas
+        faceWeights = s.triangles.map { t in
+            1.0 / Double(max(1, degree[Int(t.x)], degree[Int(t.y)], degree[Int(t.z)]))
         }
         frequencySquared = mass > 0 && area > 0 ? integral * (4 * .pi / area) / mass : 0
         edges = nodes.indices.map { k in
@@ -147,12 +155,46 @@ final class DynamicsMaterial {
         return second > 0 ? simd_length_squared(first) / (mass * second) : 0
     }
 
+    // The reference shape supplies less shear as a solid fills the chamber.
+    // Replace that share of the lost in-plane response on compressed faces.
+    // For J = area / restArea the incompressible wall thickens by 1/J.
+    // Its equibiaxial energy is K A0 (2J + J^-2 - 3)/2. Linearizing its
+    // force implicitly gives -E'/E'' = A (1-J^3)/3. This vanishes at
+    // collapse as well as at rest, avoiding a singular repulsion. Area
+    // gradients lie in the triangle plane, so hinges remain free to fold.
+    private func projectCompression(_ s: DynamicsShell, h: Double) {
+        let share = s.occupiedVolume / (s.air + s.occupiedVolume)
+        let x = s.positions, inv = s.inverseMass
+        for (f, t) in s.triangles.enumerated() {
+            let i = Int(t.x), j = Int(t.y), k = Int(t.z)
+            let u = x[j] - x[i], v = x[k] - x[i]
+            let cross = simd_cross(u, v)
+            let a0 = restAreas[f], squared = simd_length_squared(cross)
+            guard squared > 0, squared < 4 * a0 * a0 else { continue }
+            let a = 0.5 * sqrt(squared)
+            let n = cross / (2 * a)
+            let gj = 0.5 * simd_cross(v, n), gk = 0.5 * simd_cross(n, u)
+            let gi = -(gj + gk)
+            let w = inv[i] * simd_length_squared(gi) + inv[j] * simd_length_squared(gj)
+                  + inv[k] * simd_length_squared(gk)
+            guard w > 0 else { continue }
+            let ratio = a / a0, cube = ratio * ratio * ratio
+            let kh = h * s.stiffness[f]
+            guard kh > 0 else { continue }
+            let amount = share * faceWeights[f] * a * (1 - cube) / (3 * w + a * cube / kh)
+            increment[i] += (amount * inv[i]) * gi
+            increment[j] += (amount * inv[j]) * gj
+            increment[k] += (amount * inv[k]) * gk
+        }
+    }
+
     private func projectEdges(_ s: DynamicsShell, direction d: [V], h: Double,
                               fraction: Double, taut: Double) {
         let inv = s.inverseMass
         for i in increment.indices {
             increment[i] = inv[i] > 0 ? fraction * d[i] : .zero
         }
+        if s.occupiedVolume > 0 { projectCompression(s, h: h) }
         // Smooth relative displacements, not positions. This leaves the reference
         // curvature and any rigid motion intact, including near a small eyelet.
         let shear = (0.14 + 0.34 * taut) * s.air / (s.air + s.occupiedVolume)

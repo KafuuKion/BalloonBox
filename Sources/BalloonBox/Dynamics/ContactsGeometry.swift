@@ -220,7 +220,7 @@ extension ContactPrimitive {
     func contact(from b: Self, before a0: Self, previousBody b0: Self,
                  margin: Double, planeOnly: Bool = false)
         -> (point: V, n: V, gap: Double)? {
-        if planeOnly {
+        if planeOnly && b.form == .box {
             // The whole triangle may lie opposite a single face. Its projected contact
             // point then lies on that face, and edge/edge axes cannot improve separation.
             let r = b.frame.transpose

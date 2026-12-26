@@ -248,24 +248,6 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         return pose(air: air).map { ($0.volume * volumeScale, $0.pressure) }
     }
 
-    /// One running step of the gas toward `target`; returns the new amount, or nil when no equilibrium was found.
-    func advance(air: Double, toward target: Double, rate: Double, by interval: Double) -> Pose? {
-        lock.withLock {
-            guard let current = cachedPose(air: air) else { return nil }
-            let next: Pose?
-            switch (model, current.state) {
-            case (.round(let round), .round(let pose)):
-                next = round.advance(pose, toward: target, rate: rate, by: interval, ventScale: 1 / lengthScale).map { Pose(state: .round($0)) }
-            case (.shell(let shell), .shell(let pose)):
-                next = shell.advance(pose, toward: target, rate: rate, by: interval, ventScale: 1 / lengthScale).map { Pose(state: .shell($0)) }
-            default:
-                next = nil
-            }
-            if let next { remember(next) }
-            return next
-        }
-    }
-
     /// Call with the lock held.
     private func cachedPose(air: Double) -> Pose? {
         if let known = recentPoses.last(where: { $0.freeAir == air }) { return known }
@@ -308,17 +290,22 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         undentedMeshes(air: air)?.scene
     }
 
-    private func undentedMeshes(air: Double) -> (source: PhotoMesh, scene: PhotoMesh)? {
-        if let cached = lock.withLock({ recentMeshes.last(where: { $0.air == air }) }) {
-            return (cached.source, cached.scene)
-        }
-        guard let pose = pose(air: air) else { return nil }
+    private func sourceMesh(_ pose: Pose) -> PhotoMesh? {
         let local: PhotoMesh
         switch (model, pose.state) {
         case (.round(let round), .round(let p)): local = profiled("undented mesh") { round.mesh(p) }
         case (.shell(let shell), .shell(let p)): local = profiled("undented mesh") { shell.mesh(p) }
         default: return nil
         }
+        return local
+    }
+
+    private func undentedMeshes(air: Double) -> (source: PhotoMesh, scene: PhotoMesh)? {
+        if let cached = lock.withLock({ recentMeshes.last(where: { $0.air == air }) }) {
+            return (cached.source, cached.scene)
+        }
+        guard let pose = pose(air: air) else { return nil }
+        guard let local = sourceMesh(pose) else { return nil }
         let source = local.scaled(by: 1, offset: sourceMouth)
         let mesh = sceneMesh(source)
         // Once contact is in use, a mesh built for a new gas brings that gas's contact surface with it.
@@ -1281,5 +1268,76 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     static func prepareRestore(_ reference: SceneDocument.Resource,
                                progress: (@Sendable (String) -> Void)?) async throws -> PreparedLoad {
         try await prepare(from: reference.resolve(), expecting: reference, lead: "重新拟合", progress: progress)
+    }
+}
+
+/// Decode each handoff's storage convention once. Only indexed triangles,
+/// pressure samples and material coordinates cross into the simulation.
+extension OpenBalloon {
+    struct MaterialInput {
+        let shell: InflationShell
+        let thickness, opening: Double
+        let outerRest: Bool
+        let vertices: [Int]
+        let stride: Int
+        let sampling: AssetSurface.Sampling
+        let curve: [SIMD2<Double>]
+        let keys: [(Pose, PhotoMesh)]
+        let template: PhotoMesh
+    }
+
+    func materialInput() -> MaterialInput? {
+        let shell: InflationShell, wall: Double, opening: Double
+        let sampling: AssetSurface.Sampling, vertices: [Int], stride: Int
+        let outerRest: Bool
+        let samples: [Double]?
+        switch model {
+        case .round(let source):
+            shell = source.dentShell()
+            wall = RoundOpenInflation.wallThickness
+            opening = RoundOpenInflation.mouthArea
+            outerRest = false
+            vertices = source.dentDrawnVertices
+            stride = source.ringCount * source.columnCount + 1
+            sampling = .rings(columns: source.columnCount, segments: source.dentSegments,
+                              rings: source.membrane.nodeCount - 1, lip: source.lipRingCount,
+                              along: RoundOpenInflation.ringSubdivision, around: RoundOpenInflation.dentColumnStride)
+            samples = nil
+        case .shell(let source):
+            shell = source.shell
+            let snapshot = source.snapshot
+            wall = snapshot.display.restThickness
+            opening = source.mouthArea
+            outerRest = true
+            let stencil = SubdivisionStencil(nodeCount: shell.rest.count, triangles: shell.triangles,
+                                              boundary: shell.fixed, levels: snapshot.display.levels)
+            sampling = .subdivision(stencil)
+            vertices = Array(shell.rest.indices)
+            stride = stencil.vertexCount
+            samples = snapshot.sampleAir
+        }
+        let endpoints = Set(RoundOpenSource.Endpoint.allCases.map { air(at: $0) })
+        let start = air(at: .puffed), end = air(at: .max) * 1.05
+        let curveAir = samples ?? {
+            // A continuous source has no stored pressure knots. Sample in
+            // log-volume, the same variable used for interpolation in the world.
+            let count = max(1, Int(ceil(log(end / start) / 0.025)))
+            return (1...count).map { start * pow(end / start, Double($0) / Double(count)) }
+        }()
+        var curve = [SIMD2<Double>](), keys = [(Pose, PhotoMesh)]()
+        var template: PhotoMesh?
+        for value in endpoints.union(curveAir).sorted() {
+            guard let pose = pose(air: value) else { return nil }
+            curve.append([volumeScale * value, pose.pressure])
+            if endpoints.contains(value) {
+                guard let mesh = sourceMesh(pose) else { return nil }
+                keys.append((pose, mesh))
+                if value == start { template = mesh.scaled(by: scale, offset: mouth) }
+            }
+        }
+        guard let template else { return nil }
+        return MaterialInput(shell: shell, thickness: wall, opening: opening, outerRest: outerRest,
+                             vertices: vertices, stride: stride, sampling: sampling,
+                             curve: curve, keys: keys, template: template)
     }
 }

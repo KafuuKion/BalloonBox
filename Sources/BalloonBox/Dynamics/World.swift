@@ -7,6 +7,7 @@ final class DynamicsWorld {
     private(set) var shells: [DynamicsShell] = []
     private(set) var bodies: [DynamicsBody] = []
     private var materials: [UUID: DynamicsMaterial] = [:]
+    private var mouths: [UUID: DynamicsMouth] = [:]
     private let contacts = DynamicsContacts()
     var floor: Double? {
         didSet { if floor != oldValue { wake() } }
@@ -43,7 +44,8 @@ final class DynamicsWorld {
         shell.refreshReference()
         let material = DynamicsMaterial(shell: shell)
         materials[shell.id] = material
-        shell.occupiedVolume = occupied(shell.id)
+        mouths[shell.id] = DynamicsMouth()
+        shell.occupiedVolume = occupied(shell)
         material.measure(shell)
         revision &+= 1
     }
@@ -77,6 +79,8 @@ final class DynamicsWorld {
 
     private func remove(_ id: UUID) {
         releases[id] = nil
+        mouths[id] = nil
+        for mouth in mouths.values { mouth.remove(id) }
         if materials.removeValue(forKey: id) != nil {
             shells.removeAll { $0.id == id }
             for body in bodies where body.inside == id { body.inside = nil }
@@ -84,17 +88,19 @@ final class DynamicsWorld {
         bodies.removeAll { $0.id == id }
     }
 
-    private func occupied(_ id: UUID) -> Double {
-        bodies.reduce(0.0) { $0 + ($1.inside == id ? $1.volume : 0) }
+    private func occupied(_ shell: DynamicsShell) -> Double {
+        mouths[shell.id]?.occupied(shell, bodies: bodies) ?? 0
     }
 
-    private func updateOccupancy() {
+    private func updateOccupancy(measure: Bool = true) {
         for shell in shells {
-            let volume = occupied(shell.id)
+            let volume = occupied(shell)
             if shell.occupiedVolume != volume {
-                wake()
                 shell.occupiedVolume = volume
-                materials[shell.id]?.measure(shell)
+                if measure {
+                    wake()
+                    materials[shell.id]?.measure(shell)
+                }
             }
         }
     }
@@ -261,6 +267,7 @@ final class DynamicsWorld {
         for b in bodies { b.contactImpulse = .zero; b.contactAngularImpulse = .zero }
         guard !paused, dt > 0, dt.isFinite else {
             commitEdits()
+            updateOccupancy()
             return snapshot()
         }
         if unloaded && shells.allSatisfy({ $0.asleep }) && bodies.allSatisfy({ $0.asleep }) {
@@ -288,7 +295,12 @@ final class DynamicsWorld {
             if let goal = body.destination {
                 angle = turnAngle(from: body.rotation, to: goal.rotation)
             } else if body.inverseMass > 0 {
-                angle = dt * simd_length(body.angularVelocity)
+                // One complete revolution visits every orientation about this
+                // axis. Repeated turns in a single integration interval add
+                // no new orientations to its envelope. Keep the full spin
+                // in predict/recover, including for fast saved projectiles.
+                let sweep = dt * simd_length(body.angularVelocity)
+                angle = min(sweep, 2 * .pi * ceil(scaled))
             } else { continue }
             var width = body.radius
             if case let .box(half) = body.shape { width = simd_reduce_min(half) }
@@ -309,6 +321,7 @@ final class DynamicsWorld {
             let fraction = 1 / Double(left)
             for b in bodies { b.predict(dt: h, fraction: fraction) }
             for s in shells { s.predict(dt: h, fraction: fraction) }
+            updateOccupancy(measure: false)
             contacts.begin(shells: shells, bodies: bodies, floor: floor, dt: h)
             let inBalance = freeFlow(dt: h)
             if !inBalance {
@@ -334,6 +347,7 @@ final class DynamicsWorld {
                 }
                 contacts.finish(shells: shells, bodies: bodies, floor: floor, dt: h)
             }
+            updateOccupancy(measure: inBalance)
             projected += contacts.projected
             unresolved = contacts.unresolved
             maxPenetration = contacts.maxPenetration
@@ -343,8 +357,50 @@ final class DynamicsWorld {
                 impulses[i].1 += b.contactAngularImpulse
             }
             for s in shells {
+                if !inBalance, let material = materials[s.id] {
+                    material.measure(s)
+                    if let floor {
+                        // Contact changes the area of the incident faces. Their new
+                        // thickness can put the outside of the wall below its support.
+                        // Feed the correction into this step's velocity as well.
+                        var previous = Double.infinity
+                        while true {
+                            var correction = 0.0
+                            for i in s.positions.indices where s.inverseMass[i] > 0 {
+                                let dy = floor + 0.5 * s.thickness[i] - s.positions[i].y
+                                if dy > 0 {
+                                    s.positions[i].y += dy
+                                    correction = max(correction, dy)
+                                }
+                            }
+                            if correction == 0 { break }
+                            material.measure(s)
+                            if correction <= 1e-9 { break }
+                            if correction >= previous {
+                                // At a tight crease the local lift can compress the
+                                // same face further. A freely falling, isolated shell
+                                // can take up the remaining support as a rigid shift,
+                                // preserving its face areas and gas volume exactly.
+                                if !s.attached && !s.dragging && s.anchors.isEmpty &&
+                                    shells.count == 1 && bodies.isEmpty {
+                                    var lift = 0.0
+                                    for i in s.positions.indices {
+                                        lift = max(lift, floor + 0.5 * s.thickness[i] - s.positions[i].y)
+                                    }
+                                    if lift > 0 {
+                                        for i in s.positions.indices {
+                                            s.positions[i].y += lift
+                                            s.bias[i].y += lift
+                                        }
+                                    }
+                                }
+                                break
+                            }
+                            previous = correction
+                        }
+                    }
+                }
                 s.recover(dt: h)
-                if !inBalance { materials[s.id]?.measure(s) }
             }
         }
         for (i, b) in bodies.enumerated() {

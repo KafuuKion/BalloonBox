@@ -3,7 +3,7 @@ import simd
 
 /// A material grid shared by every gas amount. Rings follow the mean of the
 /// normalized D/P/N/MAX arclengths, so neither D nor MAX sets the resolution alone.
-struct ReducedRound: Sendable {
+struct RingGrid: Sendable {
     typealias V = SIMD3<Double>
     typealias Face = SIMD3<Int32>
     let nodes: [Int]
@@ -13,6 +13,39 @@ struct ReducedRound: Sendable {
     let starts: [Int]
     let indices: [Int]
     let weights: [Double]
+
+    /// Restrict only a periodic grid whose bands have uniform material.
+    /// A seam, a hole, or varying stiffness keeps the original triangles.
+    static func reduction(keys: [[V]], boundary: [Int32], triangles: [Face], stiffness: [Double]) -> Self? {
+        let m = boundary.count
+        guard m >= 3, let first = keys.first, first.count > m + 1,
+              (first.count - 1) % m == 0, boundary.indices.allSatisfy({ boundary[$0] == Int32($0) }),
+              keys.allSatisfy({ $0.count == first.count }), triangles.count == stiffness.count else { return nil }
+        let rows = (first.count - 1) / m
+        guard triangles.count == m * (2 * rows - 1) else { return nil }
+        // Hermite parameters require strictly increasing arclength.
+        for row in 0..<rows {
+            let step = row * m
+            guard keys.contains(where: { x in
+                (0..<m).contains { c in x[step + c] != x[min(step + m + c, first.count - 1)] }
+            }) else { return nil }
+            let begin = 2 * m * row
+            for c in 0..<m {
+                let a = Int32(row * m + c), b = Int32(row * m + (c + 1) % m)
+                let k = begin + (row == rows - 1 ? c : 2 * c)
+                guard stiffness[k] == stiffness[begin] else { return nil }
+                if row == rows - 1 {
+                    guard triangles[k] == Face(a, b, Int32(first.count - 1)) else { return nil }
+                } else {
+                    let lower = a + Int32(m)
+                    guard triangles[k] == Face(a, b, lower),
+                          triangles[k + 1] == Face(b, b + Int32(m), lower),
+                          stiffness[k + 1] == stiffness[begin] else { return nil }
+                }
+            }
+        }
+        return Self(keys: keys, columns: m, stiffness: stiffness)
+    }
 
     init(keys: [[V]], columns m: Int, stiffness raw: [Double]) {
         let last = keys[0].count - 1, rings = last / m

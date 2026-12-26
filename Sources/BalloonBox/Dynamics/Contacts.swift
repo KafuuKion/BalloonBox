@@ -70,15 +70,19 @@ final class DynamicsContacts {
         if !bodies.isEmpty || floor != nil {
             // A closing fold can push a node back through its prop. Resolve the coupled
             // prop and floor support to convergence without re-fitting unrelated folds.
-            var last = Double.infinity
-            for pass in 0..<6 {
+            var best = Double.infinity, stalled = 0
+            // A contact can migrate to the adjacent edge as the tool rotates.
+            // A single increase in the peak is not a stalled active set.
+            for _ in 0..<16 {
                 correctionPeak = 0
                 solve(shells, bodies, floor, dt, audit: false)
                 if let floor {
                     for b in bodies where b.inverseMass > 0 { b.support(on: floor, dt: dt) }
                 }
-                if correctionPeak < 1e-8 || (pass > 1 && correctionPeak >= last) { break }
-                last = correctionPeak
+                if correctionPeak < 1e-8 { break }
+                if correctionPeak < best { best = correctionPeak; stalled = 0 }
+                else { stalled += 1 }
+                if stalled >= 3 { break }
             }
             solve(shells, bodies, floor, dt, audit: true)
         }
@@ -143,9 +147,13 @@ final class DynamicsContacts {
             let sweep = ContactBounds(a,b,c).union(before)
             if let region, !sweep.touches(region,margin) { continue }
             let start = ContactPrimitive(s.previous[i],s.previous[j],s.previous[k])
-            func projectFace(_ tri: ContactPrimitive, _ q: ContactPrimitive, _ q0: ContactPrimitive) -> Bool {
-                guard var contact = tri.contact(from: q, before: start, previousBody: q0, margin: margin, planeOnly: q.form == .box)
+            func projectFace(_ tri: ContactPrimitive, _ q: ContactPrimitive, _ q0: ContactPrimitive,
+                             _ feature: ContactObstacle) -> Bool {
+                guard var contact = tri.contact(from: q, before: start, previousBody: q0, margin: margin, planeOnly: true)
                 else { return false }
+                if let mesh, let face = feature.face {
+                    contact.n = mesh.normal(face,tri,start,body,contact.n)
+                }
                 let fraction = separationFraction(pair,start,q0,dt)
                 if fraction < 1 && contact.gap < 0 {
                     // An edited pose has no incident sweep. If the closest exit would
@@ -153,47 +161,42 @@ final class DynamicsContacts {
                     var side = simd_cross(start.edge(0),start.edge(1))
                     if body.inside != s.id { side = -side }
                     if simd_dot(side,contact.n) < 0 && simd_length_squared(side) > 1e-28 {
-                        let n = simd_normalize(side)
-                        contact.n = n
-                        contact.gap = tri.range(n).x-q.range(n).y
-                        contact.point = tri.support(-n,near: q.support(n,near: tri.centre))
+                        contact.n = simd_normalize(side)
                     }
                 }
-                if q.form == .box {
-                    // A straddling edge can keep cutting a box after the nearest point was
-                    // corrected. Constrain all incident nodes behind the separating plane.
-                    let n = contact.n
-                    var support = q.range(n).y
-                    var active = false
-                    for k in 0..<3 {
-                        let point = tri.frame[k]
-                        let depth = thickness[k]+support-simd_dot(n,point)
-                        if depth <= 1e-12 { continue }
-                        if audit { report(depth); continue }
-                        var w = V.zero
-                        w[k] = 1
-                        resolve(.membrane(s,t,w),.rigid(body,point-body.position),n,depth,dt,fraction)
-                        // A floor reaction can move the box more than the film. The next
-                        // corner of this face must see its updated supporting plane.
-                        if movable { support = obstacle.primitive(previous: false).range(n).y }
-                        active = true
+                // A single weighted point may slide across the triangle while its edge
+                // still cuts the obstacle. Keep all three nodes on the incident side of
+                // the same plane. For a mesh the plane belongs only to this face.
+                let n = contact.n
+                var shape = q
+                var support = shape.range(n).y
+                var active = false
+                for k in 0..<3 {
+                    let point = tri.frame[k]
+                    let depth = thickness[k]+support-simd_dot(n,point)
+                    if depth <= 1e-12 { continue }
+                    if audit { report(depth); continue }
+                    var w = V.zero
+                    w[k] = 1
+                    // Keep the rigid lever on the actual feature. In particular a
+                    // normal impulse on a sphere must pass through its centre.
+                    let anchor = shape.form == .box ? point : shape.support(n,near: point)
+                    resolve(.membrane(s,t,w),.rigid(body,anchor-body.position),n,depth,dt,fraction)
+                    if movable && k < 2 {
+                        shape = feature.primitive(previous: false)
+                        support = shape.range(n).y
                     }
-                    return active
+                    active = true
                 }
-                let w = tri.weights(contact.point)
-                let depth = simd_dot(w,thickness)-contact.gap
-                if depth <= 1e-12 { return false }
-                if audit { report(depth); return false }
-                resolve(.membrane(s,t,w),.rigid(body,contact.point-body.position),contact.n,depth,dt,fraction)
-                return true
+                return active
             }
             if let mesh {
                 mesh.visit(sweep,margin: margin,body: body) { face in
                     let part = ContactObstacle(body: body,face: face)
                     let tri = ContactPrimitive(s.positions[i],s.positions[j],s.positions[k])
-                    _ = projectFace(tri,part.primitive(previous: false),part.primitive(previous: true))
+                    _ = projectFace(tri,part.primitive(previous: false),part.primitive(previous: true),part)
                 }
-            } else if projectFace(ContactPrimitive(a,b,c),current!,old!), movable {
+            } else if projectFace(ContactPrimitive(a,b,c),current!,old!,obstacle), movable {
                 current = obstacle.primitive(previous: false)
                 region = current!.bounds.union(old!.bounds)
             }

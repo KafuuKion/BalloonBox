@@ -56,13 +56,13 @@ out="$(mktemp -d)"
 | 视口点选、拖动、旋转、操控轴悬停高亮、调整尺寸后重建方块 | `--offscreen-check $out/shot.png` | 无 |
 | 布局、键盘与鼠标导航（含 Shift／Option+左键拖动） | `--offscreen-layout-check [$out/window.png]`、`--offscreen-workspace-navigation-check [depth.heic] [--open-balloon <Round交接包.zip>]` | 给出 PNG 时另在隐藏窗口画出完整工作区（悬浮面板与按钮条；玻璃和 3D 画面不入此图），并在该窗口复查：尺寸框键入的值在 Tab、在视口点选另一物体或开始拖动镜头时提交给原物体，Esc 与非数字不改；气球局部锚点的世界坐标在视口点选另一物体或回车时提交给原锚点，回车后紧接 ⌘Z 撤回该值，Esc 不改；指针在检查器上时不点亮其下的操控轴；深度照片可选；加 `--open-balloon`（必须带 Round v11 交接包的 zip 或文件夹，否则打印用法）时，另在真实的充放气气球上查 Option+左键按住充放气（BX-51） |
 | 撤回与历史、单个物体调整尺寸 | `--offscreen-action-history-check [ContactPads.usdz [depth.heic]]` | 两个参数都可省，但深度照片必须排在 USDZ 之后，只传一个时它被当作 USDZ；给出深度照片时另跑编辑器历史一节。 尺寸段（BB-D41）：方块一行历史与夹限、撤回重做、保存重开、暂停改大穿入高亮并拦继续、解除固定后按新半高落地；给出 USDZ 时另验 200% 缩放的碰撞索引、摄影网格与重开 |
-| USDZ 导入与接触 | `--offscreen-import-check ContactPads.usdz $out/contact.png`、`--offscreen-notched-ramp-check NotchedRamp.usdz $out`、`--offscreen-prop-rigid-interaction-check [Round交接包.zip|文件夹]` | 不带参数只跑道具刚体各项；带 Round 交接包时另验腔内方块与球（BX-50） |
+| USDZ 导入与接触 | `--offscreen-import-check ContactPads.usdz $out/contact.png`、`--offscreen-notched-ramp-check NotchedRamp.usdz $out`、`--offscreen-prop-rigid-interaction-check [Round交接包.zip或文件夹]` | 不带参数时检查普通刚体。带Round包时，另验腔内自由方块与球在3秒内下落、保持在内侧且不穿墙，再验松开气球、撤回重做、下落时存档、重开、退出与重新参与物理、触地和重新固定。报告分别列出物理膜和显示网格离地距离 |
 | 静态气球导入 | `--offscreen-static-balloon-import-check <气球.usdz> <收据.json> $out` | 过渡包＋收据 |
 | 气球膜、施力、锚点 | `--offscreen-balloon-surface-check $out <压具.usdz> <气球.usdz>…`、`--offscreen-free-balloon-check $out <气球.usdz>…` | torus 夹具、Round P、Heart Normal #2 |
 | 按资产身份的载体 | `--offscreen-carrier-regression-check $out donut.usdz ContactRod_4mm.usdz [round_normal_open.usdz [Docs/WidePad_r866.usdz]]` | 过渡包、WidePad；后两个依次可省（WidePad 只能在给出 Round Normal 之后给） |
-| 充放气气球（BX-42） | `--offscreen-round-open-check <Round交接包.zip|文件夹> $out [腔内网格道具.usdz]` | 第三个参数可省：给出闭合 USDZ（如环面）时另跑「腔内网格道具」一节（BX-50）； 四端点尺寸、一轮充放气、闭合网格、场景里充气后保存重开；接触（BB-D33）：接触面离画出的面多远、暂停穿入高亮并拦住继续、固定方块压凹（BB-D36、BB-D38，各项同下面 Donut、Treble 一行）、固定方块仍在顶上时放气越过 P 到 D、自由方块落在顶上压出凹陷与在旁边被鼓起的气球推开（逐帧不穿入）、运行帧主线程耗时；写出报告和侧视图（`round-open-neck.png` 为下部放大四倍的侧视，BX-44）；视口截图另有 Normal 到 MAX 按尺寸三分之一、三分之二处两张（`round-open-viewport-4/5.png`） |
-| 三维膜（BX-43） | `--offscreen-shell-check <Round交接包.zip> $out` | 三维膜求解器对照 Round 轴对称模型，用的就是 Round 凹陷时求解的那份三维膜（BB-D38）：导数、同气量同起始形的平衡、各自从 P 充过 MAX 的颈部伸长；约 1 分钟，写出 `shell-check.md` |
-| Donut、Treble 充放气（BX-43） | `--offscreen-shell-open-check <Donut或Treble交接包.zip|文件夹> $out [腔内网格道具.usdz]` | 第三个参数同上； 四个端点的气量、体积、表压与批准外壁范围对照；Normal 接缝（Normal 气量下方与正好在 Normal 时画出的表面相差 ≤2 mm）；一轮「2 L/s 充到 MAX → 放开 → 挤到 D」；Normal 网格闭合；缓存往返；场景放置、存档重开与视口截图；与 Round 相同的接触一节（凹陷，BB-D36）：逐 2 mm 压入 Normal 顶部的凹深、气压、体积，压到墙不再凹时停住并被暂停高亮，移开后复原，充向 MAX 时压凹到极限再停住，自由方块落进承住重量的凹陷，写出 `dent-section.png`、`dent-rising-section.png` 和 `dent/` 视口截图。另写出 `shell-open-neck.png`（P 到 MAX 按尺寸取 17 个气量，最低 160 mm 过气嘴轴的切面，放大约四倍；Donut 的环、Treble 的卷曲在切面里会叠出横线，只看颈部），视口截图同 Round 一行多两张 Normal 到 MAX 之间的。缓存为空时首次拟合约 1.5–3 分钟，之后约 1 分钟以内；写出 `shell-open-check.md` |
+| 充放气气球（BX-42） | `--offscreen-round-open-check <Round交接包.zip或文件夹> $out [腔内网格道具.usdz]` | Round四端点、参考模型充放气与网格闭合，输出侧视图、颈部放大图和`round-open-check.md`。场景检查见下文 |
+| 三维膜（BX-43） | `--offscreen-shell-check <Round交接包.zip> $out` | 三维膜求解器对照 Round 轴对称模型，用于核对独立的三维膜模型（BB-D38）：导数、同气量同起始形的平衡、各自从 P 充过 MAX 的颈部伸长；约 1 分钟，写出 `shell-check.md` |
+| Donut、Treble 充放气（BX-43） | `--offscreen-shell-open-check <Donut或Treble交接包.zip或文件夹> $out [腔内网格道具.usdz]` | 四端点、Normal接缝、参考模型充放气、网格闭合和拟合缓存往返，输出轮廓、颈部、局部放大图和`shell-open-check.md`。场景检查与Round共用 |
 | 项目存档与重开 | `--offscreen-project-checkpoint-save <ContactPads.usdz> <spring.vrm> <project.json> $out`，然后 `--offscreen-project-checkpoint-reopen <project.json> <同一输出目录> [--expect-wrong-usdz | --relink-physical-usdz <内容相同的USDZ副本>]` | 重开必须用保存时的输出目录，见 [Scene-Document](Scene-Document.md)；两个可选开关互斥，分别查「USDZ 被换成别的文件时拒绝」与「重新关联同内容副本」 |
 | 照片合成与导出 | `--offscreen-photo-check`、`--offscreen-photo-export-check depth.heic $out`、`--offscreen-object-png-check $out` | |
 | EXIF 与 HDR | `--offscreen-photo-exif-check first|off|on hdr-depth.heic $out`，然后 `--offscreen-photo-hdr-read $out/first.heic` | HDR 回读要求画面有高光；没有高光的人像照片会不通过，属正常 |
@@ -98,7 +98,7 @@ out="$(mktemp -d)"
 物理、导入模型与膜
 --offscreen-prop-rigid-interaction-check [round-v11-handoff.zip|folder]
 --offscreen-round-open-check <round-v11-handoff.zip|folder> <output-directory> [inside-mesh-prop.usdz]
---offscreen-shell-open-check <donut-handoff.zip|folder> <output-directory> [inside-mesh-prop.usdz]
+--offscreen-shell-open-check <donut-or-treble-handoff.zip|folder> <output-directory> [inside-mesh-prop.usdz]
 --offscreen-shell-check <round-v11-handoff.zip|folder> <output-directory>
 --offscreen-membrane-check <ContactPads.usdz> <output-directory>
 --offscreen-membrane-photo-check <ContactPads.usdz> <output-directory>
@@ -203,20 +203,19 @@ VRM
 
 - 绝对的耗时和帧率只在低负载下取；运行前后各记一次 `uptime`（1 分钟负载），写进记录里并和数字放在一起。负载高且波动大时，只报同进程比例和不随负载变的计数，不下速度结论，等低负载时再补。
 - 同机另有别的构建或检查在跑时，优先用同进程比例，其次是新旧版同时并跑、按 before、after、after、before 的顺序交替；不要拿一次对一次。
-- 带时限的检查（下一节）在高负载下可能因时序而不过：先原样重跑一次，仍不过再查代码。记录里写明两次的负载；重跑通过不等于没问题，仍要写「第一次未过」。
+- 带时限的检查在高负载下可能因时序而不过：先看失败时的负载和进程记录，遇到时序问题时保留首轮证据，再按原因复测。
 - 求解耗时、凹陷更新频率、每帧主线程毫秒都随负载变；凹深、体积、表压、穿墙帧数、失配数这类不依赖时序的数字不随负载变，更适合作对照依据。
 
-### 带时限、高负载下可能不过的检查
+### 充放气气球的场景检查
 
-下列项目的判据含时限或帧数上限，凹陷求解随负载变慢时可能不过，[开发进展](Progress.md) 有高负载下不过的记录。先重跑一次，再看是否仍是同一项：
+Round、Donut和Treble使用各自的交接包和单独的输出目录。报告前半段核对参考模型，场景段用工作区实际的物理计算，每次推进后等待结果写回，再读取气量、膜和道具位置。
 
-| 检查 | 项 | 说明 |
-| --- | --- | --- |
-| `--offscreen-round-open-check` | `a free prop neither rests in its dent nor falls clear`（落在 Normal 顶上的自由方块） | 2 秒内既没停稳也没翻落。连同自由道具的求解每次约 1.1 s，低负载下也是；Progress 把它记为凹陷求解速度的边界（BX-34）：只跑这一项时，负载 26–65 三次通过，55–121 与 64–84 未过 |
-| `--offscreen-round-open-check` | `a fixed prop dragged into the wall does not dent it`（Normal 下拖动固定方块的凹陷刷新率） | 判据含显示至少 2 次凹陷；低负载下约每秒 5–6 次，未达工程自设的 30 次/秒（BX-34）；负载高时更慢 |
-| `--offscreen-round-open-check`、`--offscreen-shell-open-check` | 以 `BX-50:` 开头的腔内自由方块各项（穿墙、方块离开腔、撤回重做后充回 Normal 等） | Progress 把这几项记为时序敏感：同一构建在不同负载下，有时只在 Round 或只在 Treble 不过；也有只在高负载下出现的方块离开腔。所改代码不经方块一段时，按时序敏感处理，先重跑 |
+- 在Normal开始充气2秒，带物理状态保存并重开，核对暂停状态、气量、位置及膜的状态。暂停切换到D，再拍摄四端点和Normal到MAX之间两张视口图。
+- 将固定方块压入Normal表面2厘米，核对暂停时高亮且可以继续。再把方块放到表面上方2厘米，检查充到MAX时方块挡住自由膨胀的路径，实际显示的膜保持在方块外。
+- 在Normal腔内放入方块，分别固定、解除固定，各放气到D再回充到Normal。提供第三个参数时另用该USDZ重复。报告逐段列出气量、帧数、显示表面穿入帧数和道具侧别错误帧数。
+- 这些帧数按模拟时间累计。测量上屏刷新和输入响应见第4节。
 
-另外，`--onscreen-ui-check`、`--onscreen-frame-rate` 受本机自动移动鼠标和失去前台影响，个别项偶发失败，同样先重跑一次（见第 4 节）。
+`--onscreen-ui-check`、`--onscreen-frame-rate` 受本机自动移动鼠标和失去前台影响，个别项偶发失败，同样先重跑一次（见第 4 节）。
 
 ## 4. 前台检查（会占用屏幕）
 

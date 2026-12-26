@@ -154,6 +154,8 @@ final class DynamicsBody {
     var dragging = false
     var asleep = false
     var quiet = 0.0
+    /// Optional velocity law for free bodies with their own weight, drag and point constraints.
+    var integrateVelocity: ((DynamicsBody, Double) -> Void)?
     var gravity = DynamicsPoint(0, -9.81, 0)
     var force = DynamicsPoint.zero
     var torque = DynamicsPoint.zero

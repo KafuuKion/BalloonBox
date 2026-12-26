@@ -44,7 +44,7 @@ struct OpenWorldReference: Sendable {
     let pressures: [SIMD2<Double>]
 
     init(keys: [Key], pressures: [SIMD2<Double>], rest: [V], triangles: [DynamicsTriangle],
-         mouth: [Int32], thickness: Double, family: String, rotation: simd_quatd) {
+         mouth: [Int32], thickness: Double, rotation: simd_quatd) {
         self.pressures = pressures
         let origin = mouth.reduce(V.zero) { $0 + rest[Int($1)] } / Double(mouth.count)
         let material = triangles.reduce(0.0) { sum, t in
@@ -65,24 +65,40 @@ struct OpenWorldReference: Sendable {
         for k in keys.indices {
             var x = keys[k].points
             for i in mouth { x[Int(i)] = rest[Int(i)] }
-            if family == "treble", k == 0 {
-                // The flattened Treble drawing reorders the front and back sheets.
-                // Keep its outline, use depth from P in material order, and solve
-                // its depth scale from D air. Preserve the round mouth transition.
+            // The collapsed drawing can cross itself where opposing sheets
+            // fold through one another. Only reconstruct depth for a pierced
+            // surface, retaining the drawing's in-plane material coordinates.
+            if k == 0, keys.count > 1,
+               let firstContact = Self.nearestPiercing(x, triangles, origin) {
+                let depth = rotation.act(V(0, 0, 1))
                 let radius = mouth.reduce(0.0) { $0 + simd_distance(rest[Int($1)], origin) } / Double(mouth.count)
-                let up = rotation.act(V(0, 1, 0)), depth = rotation.act(V(0, 0, 1))
+                var base = x
                 var dz = [V](repeating: .zero, count: x.count)
                 for i in x.indices {
-                    let height = simd_dot(x[i] - origin, up)
-                    let t = min(1.0, max(0.0, (height - radius) / (3 * radius)))
+                    // Blend from the opening to the nearest crossed patch.
+                    // The rim itself is fixed even for a non-circular opening.
+                    let distance = simd_distance(x[i], origin)
+                    let t = firstContact > radius
+                        ? min(1.0, max(0.0, (distance - radius) / (firstContact - radius)))
+                        : 1.0
                     let w = t * t * (3 - 2 * t)
-                    x[i] -= depth * (w * simd_dot(x[i] - origin, depth))
+                    base[i] -= depth * (w * simd_dot(x[i] - origin, depth))
                     dz[i] = depth * (w * simd_dot(keys[1].points[i] - origin, depth))
                 }
-                let base = volume(x)
-                let gain = volume(x.indices.map { x[$0] + dz[$0] }) - base
-                let scale = (keys[k].volume - base) / gain
-                for i in x.indices { x[i] += scale * dz[i] }
+                for i in mouth {
+                    base[Int(i)] = rest[Int(i)]
+                    dz[Int(i)] = .zero
+                }
+                // Volume is affine when every displacement is parallel.
+                let v0 = volume(base)
+                let gain = volume(base.indices.map { base[$0] + dz[$0] }) - v0
+                if gain > 0, keys[k].volume > v0 {
+                    let scale = (keys[k].volume - v0) / gain
+                    if scale.isFinite {
+                        let candidate = base.indices.map { base[$0] + scale * dz[$0] }
+                        if Self.nearestPiercing(candidate, triangles, origin) == nil { x = candidate }
+                    }
+                }
             }
             for _ in 0..<4 {
                 let delta = keys[k].volume - volume(x)
@@ -105,6 +121,68 @@ struct OpenWorldReference: Sendable {
             adjusted[k].points = x
         }
         segments = zip(adjusted, adjusted.dropFirst()).map { Segment($0.0, $0.1, volume: volume) }
+    }
+
+    /// Minimum vertex distance to the mouth centre among pierced patches.
+    /// Sweep along the longest bounds axis to avoid comparing every pair.
+    private static func nearestPiercing(_ x: [V], _ triangles: [DynamicsTriangle], _ origin: V) -> Double? {
+        struct Bounds {
+            let lo: V
+            let hi: V
+            let face: DynamicsTriangle
+        }
+        var low = origin, high = origin
+        for p in x {
+            low = simd_min(low, p)
+            high = simd_max(high, p)
+        }
+        let extent = high - low
+        let axis = extent.x >= max(extent.y, extent.z) ? 0 : (extent.y >= extent.z ? 1 : 2)
+        var boxes = triangles.map { face -> Bounds in
+            let a = x[Int(face.x)], b = x[Int(face.y)], c = x[Int(face.z)]
+            return Bounds(lo: simd_min(a, simd_min(b, c)), hi: simd_max(a, simd_max(b, c)), face: face)
+        }
+        boxes.sort { $0.lo[axis] < $1.lo[axis] }
+
+        func pierces(_ edges: DynamicsTriangle, _ face: DynamicsTriangle) -> Bool {
+            let a = x[Int(face.x)], b = x[Int(face.y)], c = x[Int(face.z)]
+            let n = simd_cross(b - a, c - a)
+            for k in 0..<3 {
+                let i = edges[k], j = edges[(k + 1) % 3]
+                // Shared vertices are ordinary mesh adjacency. An opposite
+                // edge can still pierce the interior of a vertex neighbour.
+                if i == face.x || i == face.y || i == face.z ||
+                   j == face.x || j == face.y || j == face.z { continue }
+                let p = x[Int(i)], q = x[Int(j)]
+                let dp = simd_dot(p - a, n), dq = simd_dot(q - a, n)
+                guard dp * dq < 0 else { continue }
+                let direction = q - p
+                let u = simd_dot(simd_cross(a - p, b - p), direction)
+                let v = simd_dot(simd_cross(b - p, c - p), direction)
+                let w = simd_dot(simd_cross(c - p, a - p), direction)
+                if min(u, v, w) > 0 || max(u, v, w) < 0 { return true }
+            }
+            return false
+        }
+
+        var nearest = Double.infinity
+        for i in boxes.indices {
+            let a = boxes[i]
+            for j in (i + 1)..<boxes.count {
+                let b = boxes[j]
+                if b.lo[axis] > a.hi[axis] { break }
+                if a.lo.x > b.hi.x || b.lo.x > a.hi.x ||
+                   a.lo.y > b.hi.y || b.lo.y > a.hi.y ||
+                   a.lo.z > b.hi.z || b.lo.z > a.hi.z { continue }
+                if pierces(a.face, b.face) || pierces(b.face, a.face) {
+                    for k in 0..<3 {
+                        nearest = min(nearest, simd_distance(x[Int(a.face[k])], origin),
+                                      simd_distance(x[Int(b.face[k])], origin))
+                    }
+                }
+            }
+        }
+        return nearest.isFinite ? nearest : nil
     }
 
     func pressure(_ air: Double) -> Double {

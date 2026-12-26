@@ -434,31 +434,6 @@ struct ShellOpenInflation: Sendable {
         return a.indices.map { a[$0] + span.share * (b[$0] - a[$0]) }
     }
 
-    // MARK: Gas flow
-
-    /// As Round's: in at `rate`; out through the open mouth, driven by the gauge pressure, while taut; squeezed
-    /// out at `rate` once slack.
-    func advance(_ pose: Pose, toward target: Double, rate: Double, by interval: Double, ventScale: Double = 1) -> Pose? {
-        var air = pose.freeAir
-        let goal = Swift.max(target, endpointAir[.deflated]!)
-        if goal > air {
-            air = Swift.min(goal, air + rate * interval)
-        } else if goal < air {
-            if pose.pressure > 0 {
-                return RoundOpenInflation.vent(pose, air: \.freeAir, pressure: \.pressure, goal: goal,
-                                               puffedAir: endpointAir[.puffed]!, squeezeRate: rate, interval: interval,
-                                               outflow: { pressure in
-                    let speed = (2 * pressure / RoundOpenInflation.airDensity).squareRoot()
-                    return RoundOpenInflation.dischargeCoefficient * mouthArea * speed
-                        * (1 + pressure / InflationShell.atmosphere) * ventScale
-                }, solve: { next, _ in self.pose(freeAir: next) })
-            } else {
-                air = Swift.max(goal, air - rate * interval)
-            }
-        }
-        return air == pose.freeAir ? pose : self.pose(freeAir: air)
-    }
-
     // MARK: Geometry
 
     /// Both walls, the bead and the joins as one closed mesh in BalloonBox axes (Y up), metres, mouth at the origin.

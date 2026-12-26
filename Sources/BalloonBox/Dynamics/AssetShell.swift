@@ -18,7 +18,7 @@ struct AssetShell: Sendable {
     private let mouthArea: Double
     private let reference: OpenWorldReference
     private let surface: AssetSurface
-    private let reduction: ReducedRound?
+    private let reduction: RingGrid?
     private let displayNodes: [Int]
     private let wallStride: Int
     var nodeCount: Int { rest.count }
@@ -37,76 +37,30 @@ struct AssetShell: Sendable {
         self.scale3 = cube
         let mouthOrigin = position + rotation.act(V(balloon.mouth))
         func world(_ p: V) -> V { mouthOrigin + rotation.act(scale * p) }
-        let shell: InflationShell, family: String, wall: Double, opening: Double
-        let stencil: SubdivisionStencil?, vertices: [Int], offset: Int
-        var curve = [SIMD2<Double>]()
-        var keys = [OpenWorldReference.Key]()
-        var template: PhotoMesh?
-        typealias Endpoint = RoundOpenSource.Endpoint
-        let endpoints = Dictionary(uniqueKeysWithValues: Endpoint.allCases.map { (balloon.air(at: $0), $0) })
-        func record(_ air: Double, _ p: Double, _ mesh: PhotoMesh, _ indices: [Int], _ stride: Int) {
-            let x = indices.map { i -> V in
-                let mid = (V(mesh.positions[i]) + V(mesh.positions[i + stride])) * 0.5
-                return world(mid)
+        guard let source = balloon.materialInput() else { return nil }
+        let shell = source.shell, wall = source.thickness, opening = source.opening
+        let vertices = source.vertices, offset = source.stride
+        var keys = source.keys.map { pose, mesh in
+            let points = vertices.map { i -> V in
+                world((V(mesh.positions[i]) + V(mesh.positions[i + offset])) * 0.5)
             }
-            keys.append(.init(air: cube * air, pressure: p, points: x))
-            if endpoints[air] == .puffed { template = mesh.scaled(by: balloon.scale, offset: balloon.mouth) }
+            return OpenWorldReference.Key(air: cube * pose.freeAir, pressure: pose.pressure, points: points)
         }
-        switch balloon.model {
-        case .round(let model):
-            family = "round"
-            shell = model.dentShell()
-            wall = RoundOpenInflation.wallThickness
-            opening = RoundOpenInflation.mouthArea
-            stencil = nil
-            vertices = model.dentDrawnVertices
-            offset = model.ringCount * model.columnCount + 1
-            let start = balloon.air(at: .puffed), end = balloon.air(at: .max) * 1.05
-            let count = Int(ceil(log(end / start) / 0.025))
-            let knots = (1...count).map { start * pow(end / start, Double($0) / Double(count)) }
-            var previous: RoundOpenInflation.Pose?
-            for air in Set(knots).union(endpoints.keys).sorted() {
-                guard let pose = model.pose(freeAir: air, from: previous) else { return nil }
-                curve.append([cube * air, pose.pressure])
-                previous = pose
-                if endpoints[air] != nil { record(air, pose.pressure, model.mesh(pose), vertices, offset) }
-            }
-        case .shell(let model):
-            family = model.family == .treble ? "treble" : "donut"
-            shell = model.shell
-            let snapshot = model.snapshot
-            wall = snapshot.display.restThickness
-            opening = model.mouthArea
-            let subdivision = SubdivisionStencil(nodeCount: shell.rest.count, triangles: shell.triangles,
-                                                   boundary: shell.fixed, levels: snapshot.display.levels)
-            stencil = subdivision
-            vertices = Array(shell.rest.indices)
-            offset = subdivision.vertexCount
-            for air in Set(snapshot.sampleAir).union(endpoints.keys).sorted() {
-                guard let pose = model.pose(freeAir: air) else { return nil }
-                curve.append([cube * air, pose.pressure])
-                if endpoints[air] != nil { record(air, pose.pressure, model.mesh(pose), vertices, offset) }
-            }
-        }
-        guard let template, let boundary = Self.boundary(shell.triangles),
+        guard let boundary = Self.boundary(shell.triangles),
               keys.count == 4, vertices.count == shell.rest.count,
               Set(boundary.map { Int($0) }) == Set(shell.fixed.indices.filter { shell.fixed[$0] }) else { return nil }
-        let normals = stencil == nil ? nil : ShellOpenFit.vertexNormals(shell.rest, shell.triangles)
+        let normals = source.outerRest ? ShellOpenFit.vertexNormals(shell.rest, shell.triangles) : nil
         let base = shell.rest.indices.map { i -> V in
             let q = shell.rest[i] - (normals?[i] ?? .zero) * (0.5 * wall)
             return world([q.x, q.z, -q.y])
         }
         let sourceStiffness = shell.stiffness.map { $0 * scale }
-        let grid: ReducedRound?
-        if family == "round" {
-            let map = ReducedRound(keys: keys.map(\.points), columns: boundary.count, stiffness: sourceStiffness)
+        let grid = RingGrid.reduction(keys: keys.map(\.points), boundary: boundary,
+                                      triangles: shell.triangles, stiffness: sourceStiffness)
+        if let grid {
             for i in keys.indices {
-                let points = keys[i].points
-                keys[i].points = map.sample(points, flared: i == keys.count - 1, columns: boundary.count)
+                keys[i].points = grid.sample(keys[i].points, flared: i == keys.count - 1, columns: boundary.count)
             }
-            grid = map
-        } else {
-            grid = nil
         }
         reduction = grid
         rest = grid?.gather(base) ?? base
@@ -116,11 +70,12 @@ struct AssetShell: Sendable {
         thickness = wall * scale
         mouth = grid?.mouth ?? boundary
         mouthArea = opening * scale * scale
-        reference = OpenWorldReference(keys: keys, pressures: curve, rest: rest, triangles: triangles,
-                                       mouth: mouth, thickness: wall * scale, family: family, rotation: rotation)
+        reference = OpenWorldReference(keys: keys, pressures: source.curve, rest: rest, triangles: triangles,
+                                       mouth: mouth, thickness: wall * scale, rotation: rotation)
         displayNodes = grid?.gather(vertices) ?? vertices
         wallStride = offset
-        surface = AssetSurface(template: template, stride: offset, stencil: stencil, model: balloon.model)
+        surface = AssetSurface(template: source.template, stride: offset, sampling: source.sampling,
+                               contactNodes: vertices, contactTriangles: shell.triangles)
     }
 
     private static func boundary(_ faces: [DynamicsTriangle]) -> [Int32]? {
@@ -157,7 +112,8 @@ struct AssetShell: Sendable {
         return shell
     }
 
-    func mesh(_ frame: DynamicsSnapshot.Shell, contacts: [SurfaceContact] = []) -> PhotoMesh {
+    func mesh(_ frame: DynamicsSnapshot.Shell, contacts: [SurfaceContact] = [],
+              peerPlanes: [SIMD4<Double>] = []) -> PhotoMesh {
         let inverse = rotation.inverse
         let x = frame.positions.map { inverse.act($0 - position) }
         var lip: (simd_quatd, V)?
@@ -169,10 +125,10 @@ struct AssetShell: Sendable {
         if let reduction {
             let (expanded, thickness) = reduction.expand(x, thickness: frame.thickness)
             return surface.mesh(expanded, thickness: thickness, lip: lip,
-                                contacts: contacts, nodes: x, triangles: triangles)
+                                contacts: contacts, nodes: x, triangles: triangles, peerPlanes: peerPlanes)
         }
         return surface.mesh(x, thickness: frame.thickness, lip: lip,
-                                contacts: contacts, nodes: x, triangles: triangles)
+                                contacts: contacts, nodes: x, triangles: triangles, peerPlanes: peerPlanes)
     }
 
     /// Migration of a saved two-wall mesh using the resource's material indices.

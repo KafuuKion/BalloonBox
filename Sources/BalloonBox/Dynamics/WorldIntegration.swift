@@ -26,6 +26,17 @@ private func physicalMotion(_ displacement: DynamicsPoint, bias: DynamicsPoint) 
     return displacement - (along / norm) * bias
 }
 
+/// Gas inventory at one atmosphere, in cubic metres. The active pump
+/// setting controls either direction, including when contact deforms the wall.
+enum GasFlow {
+    static func advance(_ air: Double, target: Double, rate: Double, dt: Double) -> Double {
+        let delta = target - air
+        let change = rate * dt
+        guard change > 0 else { return air }
+        return abs(delta) <= change ? target : air + (delta > 0 ? change : -change)
+    }
+}
+
 extension DynamicsShell {
     func atNumericalRest(dt: Double) -> Bool {
         for i in positions.indices {
@@ -84,11 +95,9 @@ extension DynamicsShell {
     /// inventory changes. The old deformations survive. Contact sees the full
     /// swept trajectory, while a blocked expansion does not get pumped twice.
     private func advanceGas(dt: Double) {
-        let delta = target - air
-        guard delta != 0, rate > 0 else { return }
         let previousAir = air
-        let change = rate * dt
-        air = abs(delta) <= change ? target : air + (delta > 0 ? change : -change)
+        air = GasFlow.advance(air, target: target, rate: rate, dt: dt)
+        guard air != previousAir else { return }
         let old = reference
         refreshReference()
         guard referenceAt != nil else { return }
@@ -266,9 +275,13 @@ extension DynamicsBody {
         if dragging {
             move(fraction: fraction)
         } else if !fixed {
-            velocity += dt * (gravity + force / mass)
+            if let integrateVelocity {
+                integrateVelocity(self, dt)
+            } else {
+                velocity += dt * (gravity + force / mass)
+                angularVelocity += dt * (inverseInertia * torque)
+            }
             position += dt * velocity
-            angularVelocity += dt * (inverseInertia * torque)
             rotation = simd_normalize(increment(dt * angularVelocity) * rotation)
         }
     }
@@ -280,7 +293,17 @@ extension DynamicsBody {
             return
         }
         let displacement = position - previousPosition
-        let turn = rotationVector(rotation * previousRotation.inverse)
+        let turn: DynamicsPoint
+        let predicted = dt * angularVelocity
+        if simd_length_squared(predicted) >= Double.pi * .pi {
+            // Quaternion logarithms give the shortest arc. Recover the
+            // contact correction relative to the predicted orientation so
+            // that whole turns are not silently discarded.
+            let goal = simd_normalize(increment(predicted) * previousRotation)
+            turn = predicted + rotationVector(rotation * goal.inverse)
+        } else {
+            turn = rotationVector(rotation * previousRotation.inverse)
+        }
         let motion = physicalMotion(displacement, bias: bias)
         let spin = physicalMotion(turn, bias: angularBias)
         // Account for the realized part of the contact correction in feedback,

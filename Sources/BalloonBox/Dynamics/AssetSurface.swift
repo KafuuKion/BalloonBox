@@ -35,7 +35,26 @@ struct AssetSurface: Sendable {
     private let weights: [Double]
     private let faces: [DynamicsTriangle]
 
-    init(template: PhotoMesh, stride: Int, stencil: SubdivisionStencil?, model: OpenBalloon.Model) {
+    // OpenBalloon.ContactTopology connects a subset of rendered vertices. Its
+    // chords differ from both the simulation cage and the fine display faces.
+    private let contactNodes: [Int]
+    private let contactFaces: [DynamicsTriangle]
+    private let interpolated: [Int]
+
+    enum Sampling {
+        case subdivision(SubdivisionStencil)
+        case rings(columns: Int, segments: Int, rings: Int, lip: Int, along: Int, around: Int)
+    }
+
+    init(template: PhotoMesh, stride: Int, sampling: Sampling,
+         contactNodes: [Int], contactTriangles: [DynamicsTriangle]) {
+        self.contactNodes = contactNodes
+        var retained = [Bool](repeating: false, count: stride)
+        for v in contactNodes { retained[v] = true }
+        interpolated = (0..<stride).filter { !retained[$0] }
+        contactFaces = contactTriangles.map { t in
+            DynamicsTriangle(Int32(contactNodes[Int(t.x)]), Int32(contactNodes[Int(t.y)]), Int32(contactNodes[Int(t.z)]))
+        }
         self.template = template
         self.stride = stride
         let count = template.latexFaces!.innerWall.lowerBound
@@ -44,16 +63,17 @@ struct AssetSurface: Sendable {
             let k = i * 3
             return DynamicsTriangle(Int32(list[k]), Int32(list[k + 1]), Int32(list[k + 2]))
         }
-        if let stencil {
+        let columns: Int, m: Int, rings: Int, lip: Int, along: Int, around: Int
+        switch sampling {
+        case .subdivision(let stencil):
             starts = stencil.starts
             indices = stencil.indices
             weights = stencil.weights
             return
+        case let .rings(c, segments, rows, bead, u, v):
+            (columns, m, rings, lip, along, around) = (c, segments, rows, bead, u, v)
         }
-        guard case .round(let round) = model else { preconditionFailure("Missing OPEN subdivision") }
-        let columns = round.columnCount, m = round.dentSegments
-        let along = RoundOpenInflation.ringSubdivision, around = RoundOpenInflation.dentColumnStride
-        let rings = round.membrane.nodeCount - 1, pole = rings * m
+        let pole = rings * m
         func spline(_ t: Double) -> SIMD4<Double> {
             let q = t * t, r = q * t
             return 0.5 * SIMD4(-r + 2 * q - t, 3 * r - 5 * q + 2, -3 * r + 4 * q + t, r - q)
@@ -62,8 +82,8 @@ struct AssetSurface: Sendable {
         let v = (0..<around).map { spline(Double($0) / Double(around)) }
         var starts = [Int32](repeating: 0, count: stride + 1)
         var indices = [Int32](), weights = [Double]()
-        for i in (round.lipRingCount * columns)..<(stride - 1) {
-            let row = i / columns - round.lipRingCount, col = i % columns
+        for i in (lip * columns)..<(stride - 1) {
+            let row = i / columns - lip, col = i % columns
             let s = u[row % along], t = v[col % around]
             for a in 0..<4 where s[a] != 0 {
                 let r = min(rings, max(0, row / along + a - 1))
@@ -93,7 +113,7 @@ struct AssetSurface: Sendable {
         range(vertex).max { weights[$0] < weights[$1] }.map { Int(indices[$0]) }
     }
 
-    func accumulate(_ vertex: Int, weight: Double, into nodes: inout [Double], reduction: ReducedRound?) {
+    func accumulate(_ vertex: Int, weight: Double, into nodes: inout [Double], reduction: RingGrid?) {
         for k in range(vertex) {
             let i = Int(indices[k]), w = weight * weights[k]
             if let reduction { reduction.accumulate(i, weight: w, into: &nodes) }
@@ -102,7 +122,8 @@ struct AssetSurface: Sendable {
     }
 
     func mesh(_ x: [DynamicsPoint], thickness: [Double], lip: (simd_quatd, DynamicsPoint)?,
-              contacts: [SurfaceContact], nodes: [DynamicsPoint], triangles: [DynamicsTriangle]) -> PhotoMesh {
+              contacts: [SurfaceContact], nodes: [DynamicsPoint], triangles: [DynamicsTriangle],
+              peerPlanes: [SIMD4<Double>]) -> PhotoMesh {
         var positions = template.positions, normals = template.normals!, walls = template.wallThickness!
         // The free balloon's pivot follows its bulk. The bead follows the actual
         // rim, which can turn independently when a contact bends the neck.
@@ -131,28 +152,30 @@ struct AssetSurface: Sendable {
             walls[i] = h
             walls[i + stride] = h
         }
-        for contact in contacts {
-            let body = contact.primitive, bounds = body.bounds
-            // Only query the physical triangles if a displayed point actually touches.
-            // Keep any existing physical overlap, including a partially resolved edit.
-            var unresolved: Double?
-            for i in 0..<stride {
-                let p = mid[i], h = 0.5 * Double(walls[i])
-                guard simd_reduce_max(simd_max(bounds.low - p, p - bounds.high)) < h,
-                      starts[i] != starts[i + 1] else { continue }
-                let gap = body.pointGap(p)
-                guard gap.gap < h else { continue }
-                if unresolved == nil {
-                    var depth = 0.0
-                    for t in triangles {
-                        let a = nodes[Int(t.x)], b = nodes[Int(t.y)], c = nodes[Int(t.z)]
-                        guard ContactBounds(a,b,c).touches(bounds, 0) else { continue }
-                        let axis = ContactPrimitive(a,b,c).separation(from: body, margin: 0)
-                        depth = max(depth, -axis.gap)
+        if !contacts.isEmpty {
+            fitSurface(&mid, walls: walls, contacts: contacts, nodes: nodes, triangles: triangles)
+        }
+        // A separating plane of the material cages also bounds the complete
+        // display triangles if both skins at every vertex lie on their side.
+        // Shift the shared mid-surface before computing its normals, preserving
+        // thickness and the shape of the rolled bead.
+        if !peerPlanes.isEmpty {
+            for _ in 0..<(peerPlanes.count == 1 ? 1 : 4) {
+                var changed = false
+                for plane in peerPlanes {
+                    let n = DynamicsPoint(plane.x, plane.y, plane.z)
+                    for i in 0..<stride where starts[i] != starts[i + 1] {
+                        // The displayed point is rounded to Float twice, first
+                        // at the midpoint and again when offset by half a wall.
+                        let rounding = 2 * Double(Float(simd_reduce_max(simd_abs(mid[i]))).ulp)
+                        let d = simd_dot(mid[i], n) + plane.w - 0.5 * Double(walls[i]) - rounding
+                        if d < -1e-12 {
+                            mid[i] -= d * n
+                            changed = true
+                        }
                     }
-                    unresolved = depth
                 }
-                mid[i] += max(0, h - gap.gap - unresolved!) * gap.n
+                if !changed { break }
             }
         }
         let directions = ShellOpenFit.vertexNormals(mid, faces)
@@ -166,5 +189,86 @@ struct AssetSurface: Sendable {
         }
         return PhotoMesh(positions: positions, indices: template.indices, normals: normals,
                          wallThickness: walls, latexFaces: template.latexFaces)
+    }
+
+    /// Work on the shared mid-surface before deriving normals. A support plane
+    /// per triangle excludes the whole facet, even when a corner of a small
+    /// box passes between samples. Reserving half the material thickness at
+    /// each vertex covers either skin for any subsequently computed normal.
+    private func fitSurface(_ mid: inout [DynamicsPoint], walls: [Float], contacts: [SurfaceContact],
+                            nodes: [DynamicsPoint], triangles: [DynamicsTriangle]) {
+        let bodies = contacts.map(\.primitive)
+        let bounds = bodies.map(\.bounds)
+        var overlap = [Double?](repeating: nil, count: bodies.count)
+        let halfWidth = 0.5 * Double(walls.prefix(stride).max() ?? 0)
+        func project(_ list: [DynamicsTriangle], _ index: Int, _ points: inout [DynamicsPoint]) -> Bool {
+            let body = bodies[index], region = bounds[index]
+            var changed = false
+            for t in list {
+                let i = Int(t.x), j = Int(t.y), k = Int(t.z)
+                let a = points[i], b = points[j], c = points[k]
+                guard ContactBounds(a,b,c).touches(region,halfWidth) else { continue }
+                let h = 0.5 * DynamicsPoint(Double(walls[i]), Double(walls[j]), Double(walls[k]))
+                let margin = simd_reduce_max(h)
+                let plane = ContactPrimitive(a,b,c).separation(from: body, margin: margin)
+                guard plane.gap < margin else { continue }
+                // Preserve any ongoing physical overlap after an edited pose.
+                // Correct only the extra depth introduced by interpolation.
+                if overlap[index] == nil {
+                    var depth = 0.0
+                    for f in triangles {
+                        let u = nodes[Int(f.x)], v = nodes[Int(f.y)], w = nodes[Int(f.z)]
+                        guard ContactBounds(u,v,w).touches(region,0) else { continue }
+                        depth = max(depth, -ContactPrimitive(u,v,w).separation(from: body, margin: 0).gap)
+                    }
+                    overlap[index] = depth
+                }
+                let support = body.range(plane.n).y - (overlap[index] ?? 0)
+                for corner in 0..<3 {
+                    let vertex = Int(t[corner])
+                    guard starts[vertex] != starts[vertex + 1] else { continue }
+                    let distance = support + h[corner] - simd_dot(points[vertex], plane.n)
+                    if distance > 1e-9 {
+                        points[vertex] += distance * plane.n
+                        changed = true
+                    }
+                }
+            }
+            return changed
+        }
+
+        // Carry corrections at the retained samples through the same spline
+        // as the material so a single box edge does not form a row of spikes.
+        let original = contactNodes.map { mid[$0] }
+        var moved = false
+        for i in bodies.indices {
+            if project(contactFaces, i, &mid) { moved = true }
+        }
+        if moved {
+            let delta = contactNodes.indices.map { mid[contactNodes[$0]] - original[$0] }
+            for i in interpolated {
+                var shift = DynamicsPoint.zero
+                for k in Int(starts[i])..<Int(starts[i + 1]) {
+                    shift += weights[k] * delta[Int(indices[k])]
+                }
+                mid[i] += shift
+            }
+        }
+
+        // Adjacent display and collision triangles share vertices. Revisit
+        // the local contact patch until the edges agree to Float precision.
+        let local = bounds.map { region in
+            faces.filter { t in
+                ContactBounds(mid[Int(t.x)], mid[Int(t.y)], mid[Int(t.z)]).touches(region, halfWidth)
+            }
+        }
+        for _ in 0..<16 {
+            var changed = false
+            for i in bodies.indices {
+                if project(local[i], i, &mid) { changed = true }
+                if project(contactFaces, i, &mid) { changed = true }
+            }
+            if !changed { break }
+        }
     }
 }

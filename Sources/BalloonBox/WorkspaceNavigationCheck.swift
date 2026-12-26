@@ -173,7 +173,9 @@ enum WorkspaceNavigationCheck {
         let onBalloon = try OffscreenCheck.value(viewport.project(middle), "project the inflatable balloon")
         let maximum = balloon.air(at: .max), empty = balloon.air(at: .deflated)
         func gas() -> SceneObject.Inflation? { scene.workspaceObject(id)?.inflation }
-        func run(_ seconds: Double) { for _ in 0..<Int(seconds * 60) { scene.advance(by: 1.0 / 60) } }
+        func run(_ seconds: Double) async {
+            for _ in 0..<Int(seconds * 60) { await scene.advanceOffscreen(by: 1.0 / 60) }
+        }
         func press(_ flags: NSEvent.ModifierFlags, at point: CGPoint) throws {
             try pointer(.leftMouseDown, at: point, flags: flags, viewport: viewport, window: window)
         }
@@ -191,7 +193,7 @@ enum WorkspaceNavigationCheck {
         let row = history.cursor
         try press(.option, at: onBalloon)
         try OffscreenCheck.require(gas()?.target == maximum, "Option-left on the balloon heads its gas for MAX")
-        run(0.5)
+        await run(0.5)
         let pumped = try OffscreenCheck.value(gas(), "pumped gas")
         try OffscreenCheck.require(pumped.air > normal.air, "holding the button pumps gas in")
         try modifiers([.option, .shift])
@@ -199,7 +201,7 @@ enum WorkspaceNavigationCheck {
         // Moving the pointer while held neither zooms nor stops the hold.
         try pointer(.leftMouseDragged, at: CGPoint(x: onBalloon.x + 40, y: onBalloon.y + 40), flags: [.option, .shift],
                     viewport: viewport, window: window)
-        run(0.25)
+        await run(0.25)
         let emptied = try OffscreenCheck.value(gas(), "emptied gas")
         try OffscreenCheck.require(emptied.air < pumped.air && emptied.target == empty && scene.editorCamera == camera,
                                    "the held balloon lets gas out, and the camera stays put")
@@ -209,13 +211,13 @@ enum WorkspaceNavigationCheck {
         let released = try OffscreenCheck.value(gas(), "released gas")
         try OffscreenCheck.require(released.target == released.air && history.cursor == row + 1 &&
                                    history.rows.last?.title == "充气", "release stops at the gas reached, as one 充气 row")
-        run(0.25)
+        await run(0.25)
         try OffscreenCheck.require(gas()?.air == released.air, "nothing moves the gas after release")
         try menu(.undo, in: window, history: history)
         try OffscreenCheck.require(gas() == normal, "one undo restores the gas from before the hold")
 
         try press([.option, .shift], at: onBalloon)
-        run(0.25)
+        await run(0.25)
         try release([.option, .shift], at: onBalloon)
         let deflated = try OffscreenCheck.value(gas(), "deflated gas")
         try OffscreenCheck.require(deflated.air < normal.air && deflated.target == deflated.air &&
@@ -224,10 +226,10 @@ enum WorkspaceNavigationCheck {
 
         // Undo while the button is still down ends the hold; the late release does nothing.
         try press(.option, at: onBalloon)
-        run(0.25)
+        await run(0.25)
         try menu(.undo, in: window, history: history)
         try release(.option, at: onBalloon)
-        run(0.25)
+        await run(0.25)
         try OffscreenCheck.require(gas() == normal && !history.canUndo, "Undo mid-hold takes back the whole hold")
 
         scene.isPaused = true

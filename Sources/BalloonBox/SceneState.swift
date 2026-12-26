@@ -2983,8 +2983,10 @@ final class SceneState {
         dynamicsDocument = document
         dynamicsClock = clock
         dynamicsSources = active
+        let drives = worldBalloonDrives(active)
         let items = active.compactMap {
-            SceneDynamicsInput.Item($0, held: manipulatedID, force: activeOpenSurfaceForce(for: $0.id))
+            SceneDynamicsInput.Item($0, held: manipulatedID, force: activeOpenSurfaceForce(for: $0.id),
+                                    drive: drives[$0.id])
         }
         var inside: [UUID: UUID] = [:]
         if reset {
@@ -3051,7 +3053,17 @@ final class SceneState {
     /// step must not change that quantity after the button was released.
     private func canPublishDynamics(_ result: SceneDynamicsResult, from submitted: [SceneObject],
                                     items: [SceneDynamicsInput.Item]) -> Bool {
+        let drives = worldBalloonDrives(submitted)
         for item in items {
+            if item.balloonBody != nil {
+                guard item.drive == drives[item.id], item.dragging == (manipulatedID == item.id) else { return false }
+                // A newly edited free pose supersedes both halves of the old contact response.
+                if !item.fixed && !item.dragging {
+                    guard let current = objectStorage.first(where: { $0.id == item.id }),
+                          item.pose == MembranePose(current), item.velocity == DynamicsPoint(current.velocity),
+                          item.angularVelocity == DynamicsPoint(current.angularVelocity) else { return false }
+                }
+            }
             if case let .wall(_, _, force) = item.source, force != activeOpenSurfaceForce(for: item.id) { return false }
         }
         for previous in submitted {
@@ -3074,7 +3086,7 @@ final class SceneState {
         func applyPose(_ id: UUID, position: DynamicsPoint, rotation: simd_quatd,
                        velocity: DynamicsPoint, spin: DynamicsPoint) {
             guard let i = updated.firstIndex(where: { $0.id == id }), !updated[i].fixed,
-                  manipulatedID != id, !updated[i].isBalloon || updated[i].inflation != nil,
+                  manipulatedID != id,
                   let before = submitted.first(where: { $0.id == id }),
                   MembranePose(before) == MembranePose(updated[i]) else { return }
             updated[i].position = SIMD3<Float>(position)
@@ -3100,8 +3112,7 @@ final class SceneState {
         for i in updated.indices {
             guard let gas = updated[i].inflation, gas.air != gas.target, updated[i].participatesInPhysics,
                   !result.snapshot.shells.contains(where: { $0.id == updated[i].id }) else { continue }
-            let amount = dt * gas.rate
-            let next = gas.air < gas.target ? min(gas.target, gas.air + amount) : max(gas.target, gas.air - amount)
+            let next = GasFlow.advance(gas.air, target: gas.target, rate: gas.rate, dt: dt)
             updated[i].kind.roundOpenBalloon?.publishDynamics(nil)
             updated[i].inflation?.air = next
         }
@@ -3136,9 +3147,9 @@ final class SceneState {
 
         simulationRemainder += min(delta, 12 * Self.step)
         guard simulationRemainder >= Self.step else { return }
-        // The preview balloons keep their force and anchor solver. In a scene with
-        // OPEN shells the world already integrates the rigid props and floor contacts.
-        let activeBalloons = activeBodies.filter { objects[$0].isBalloon && objects[$0].kind.roundOpenBalloon == nil }
+        // With OPEN present, one world owns every free pose and both ends of each contact.
+        // Local surface deformation and force footprints still advance below.
+        let activeBalloons = worldActive ? [] : activeBodies.filter { objects[$0].isBalloon && objects[$0].kind.roundOpenBalloon == nil }
         let hasFreeProp = activeBodies.contains { !objects[$0].isBalloon }
         let hasRigidMotion = !worldActive && activeBodies.count != activeBalloons.count
         let fixedObstacles = objects.filter {
@@ -3245,6 +3256,13 @@ final class SceneState {
         if !roundAnchorsNeedingValidation.isEmpty {
             schedulePlacementValidation(roundAnchors: roundAnchorsNeedingValidation)
         }
+    }
+
+    private func worldBalloonDrives(_ active: [SceneObject]) -> [UUID: FreeBalloonDynamics.Drive] {
+        let free = active.filter { $0.isBalloon && $0.inflation == nil && !$0.fixed && $0.id != manipulatedID }
+        var drives = freeBalloonDrives(free)
+        for id in drives.keys { drives[id]?.load = importedSurfaceForces[id]?.bodyLoad }
+        return drives
     }
 
     /// What drives each free balloon about to step (BX-33, BX-07): its sustained force, when one is
