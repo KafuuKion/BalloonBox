@@ -1,0 +1,27 @@
+Docs/Manual-Acceptance.md
+  s_1c599c96d6d3d8::t_a9bcdd603fc3c1 3
+  s_1c599c96d6d3d8::t_30d9f610d469ad 33-34,45
+Docs/Progress.md
+  s_1c599c96d6d3d8::t_28e003361e80b9 5
+  s_1c599c96d6d3d8::t_8d5384240f8b04 7-9
+Docs/Continuation-2026-12-26.md
+  s_1c599c96d6d3d8::t_856c8d61d18c00 5,22,24
+  s_1c599c96d6d3d8::t_41fcd5ff602d81 3,7,9,11-13,15,17,20,23
+  s_1c599c96d6d3d8::t_f94b9f9be412b4 18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "feb2c0b1c92d9f3dd9f8f8d1a8578e9b9e002968",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
