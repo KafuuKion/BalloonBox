@@ -2,7 +2,15 @@
 
 ## 当前接续
 
-12月26日23:08，最新本机验签版`ec9e370`。三族使用相同的物理计算。见[人工验收](Manual-Acceptance.md)、[实测与剩余问题](Fold-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。12月27日04:00前安全收尾。
+12月26日23:47，最新本机验签版`d4e19be`。三族共用物理计算。见[人工验收](Manual-Acceptance.md)、[接触与折叠实测](Fold-2026-12-26.md)、[三族新几何装载试验](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。12月27日04:00前安全收尾。
+
+## 12月26日23:47共用材料拟合压力项
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-234332.DOJnkL/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-234332.DOJnkL/BalloonBox-0.1.0-macOS-arm64-20261226-234332.DOJnkL.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-234332.DOJnkL/build-receipt.txt>)。本机临时签名。应用和Quick Look扩展严格验签、ZIP解包与归档回读通过。[三份样例](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/>)沿用原包。
+
+两种输入格式共用同一项压力误差。新Round候选最大气量从5284.904升降到55.629升。每秒2升完成无道具循环3337帧，固定和自由环形道具788帧未检出穿膜或换侧。原Round包完整循环2401帧的测量记录逐字节相同。
+
+三份新几何单独存放。新Treble候选直接导入后上环闭合，整体对齐试验已恢复开口，最大态开口仍偏大。原包在密集折叠时仍慢，Treble放空存在局部膜层自相交。
 
 ## 12月26日23:08贴地显示和本机样例
 
