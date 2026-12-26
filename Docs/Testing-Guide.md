@@ -245,9 +245,9 @@ VRM
 结果写在输出目录的 `onscreen-ui-check.md`（表格，每项一行 `pass` 或 `FAIL`）和 `onscreen-ui-check.json`；终端每项一行，以 `pass` 或 `FAIL` 开头。项目列表以 `OnscreenUICheck.swift` 为准。
 
 `--onscreen-frame-rate` 报告：
-- 编辑、环绕、接触、气球按压时实际上屏的 FPS 和超过 33 ms 的帧数；
+- 编辑、环绕、接触和气球按压时，分别记录RealityKit渲染回调、GPU完成和窗口刷新回调的频率及长帧数。
 - 拖动照片时每秒显示的新帧数，以及从拖动到显示的延迟；
-- `--round-open`：充放气气球（Round v11、Donut、Treble 交接包）选中时，以 5 L/s 充气、放开放气、旁放自由方块再充气（接触锁步）、顶上放固定方块再充气（凹陷）各 5 秒的 FPS，视口是否跟上当前气量，以及检查器读数是否显示（另存窗口截图）。
+- 使用`--round-open`时，依次检查每秒5升充气、放气、旁放自由方块充气和顶着固定方块充气，各测5秒。报告包含气量变化、视口跟随和检查器读数。`viewportMeshUpdates`按窗口刷新时观察到的视口已应用网格版本变化计数。`viewportMeshUpdatesPerSecond`按首次到末次更新之间的次数和时间计算。
 
 需求目标是编辑 60 FPS（BX-30），接触 30 FPS（BX-34）。
 

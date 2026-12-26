@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox-0.1.0-macOS-arm64-20261226-181109.4ntPrs.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/build-receipt.txt>)。产品源提交`fe0e849`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](OpenWorld-2026-12-26.md)
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-183008.ZTtlO0/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-183008.ZTtlO0/BalloonBox-0.1.0-macOS-arm64-20261226-183008.ZTtlO0.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-183008.ZTtlO0/build-receipt.txt>)。产品源提交`f43bd17`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](OpenWorld-2026-12-26.md)
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -27,6 +27,8 @@
 ## 3. 充放气、接触和形状
 
 用三族交接包从「添加对象」选择「导入充放气气球（Round v11、Donut、Treble）…」。逐族运行「排空」至「最大」再放气，观察各阶段的整体轮廓、颈部、卷口与眼部；再用固定物体挡住气球继续充气，移动物体观察接触、倒开和恢复过程。D到P、P到正常、正常到最大各段连贯，无突跳或异常形态；实际操作与画面跟手自然。
+
+用Treble对照[板边充气侧视](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/treble-review/Treble对比.html)，重点看上部在15至18升之间从板的侧边绕出时是否连续。侧视图可按气量拖动。
 
 分别在三族OPEN气球上选点施力，观察持续受力时形变和静置表现；调整参数后分别取消和应用，撤回、重做并保存重开，再清除施力；旋转气球后重新选点，观察选点位置、反馈和操作是否直观。
 

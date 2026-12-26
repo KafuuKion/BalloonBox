@@ -427,9 +427,7 @@ enum OnscreenFrameRate {
         state.isPaused = false
         try OffscreenCheck.require(!state.isPaused, "Round v11 physics resumes")
 
-        // The third pass pumps again with a free box on the floor just beside the balloon, which it meets as it grows:
-        // any free prop puts the gas on the contact lockstep (BB-D33), where each step waits for its contact wall to be
-        // built off the main actor.
+        // Pump again while a movable prop shares the simulation.
         let addFreeProp = { @MainActor () -> Void in
             state.isPaused = true
             let box = state.add(.box)
@@ -441,8 +439,7 @@ enum OnscreenFrameRate {
             state.selection = id
             state.isPaused = false
         }
-        // The fourth pass lets the gas out to Normal, then rests a fixed box on the top and pumps toward MAX: the wall
-        // dents under it (BB-D36), each new dent solved off the main actor, and the gas never waits on it (BX-49).
+        // Pump from Normal into a fixed box, measuring gas and mesh updates separately.
         let addFixedPropOnTop = { @MainActor () -> Void in
             state.isPaused = true
             state.removeObjectsFromScene(Set(state.objects.map(\.id)).subtracting([id]))
@@ -465,15 +462,14 @@ enum OnscreenFrameRate {
             state.isPaused = false
         }
         // The last column: whether the gas moves on most refreshes, so the viewport's lag behind it can be required.
-        // Under the fixed box it moves in a few steps, each published once its dent is solved.
         for (name, target, summary, setup, movesSteadily) in [
             ("round-open-inflate", balloon.air(at: .max), "Running: open balloon pumped from slack toward MAX at 5 L/s", nil, true),
             ("round-open-release", balloon.air(at: .deflated), "Running: the pumped balloon let go toward empty, mouth open", nil,
              true),
             ("round-open-inflate-free-prop", balloon.air(at: .max),
-             "Running: pumped from slack toward MAX at 5 L/s with a free box beside it (contact lockstep)", addFreeProp, true),
+             "Running: pumped from slack toward MAX at 5 L/s with a free box beside it", addFreeProp, true),
             ("round-open-inflate-fixed-prop-on-top", balloon.air(at: .max),
-             "Running: pumped from Normal toward MAX at 5 L/s under a fixed box resting on the top (dent or hold)",
+             "Running: pumped from Normal toward MAX at 5 L/s under a fixed box on top",
              addFixedPropOnTop, false),
         ] as [(String, Double, String, (@MainActor () -> Void)?, Bool)] {
             setup?()
@@ -483,33 +479,38 @@ enum OnscreenFrameRate {
             var last = before
             var refreshes = 0, sampledAt = 0
             var lags: [Double] = []
-            // Dents shown (BX-34: content updates while contact changes), first to last.
-            var revision = balloon.shown.revision
-            var dentTimes: [Date] = []
-            try await measure(name, summary, { _ in
+            // Count the revisions actually accepted by the live LowLevelMesh.
+            // New-world frames do not populate the legacy shown.dent field.
+            var revision = viewport.shownOpenRevision(for: id)
+            var updates: [Double] = []
+            try await measure(name, summary, { elapsed in
                 refreshes += 1
-                let shown = balloon.shown
-                if shown.revision != revision, shown.dent != nil { dentTimes.append(Date()) }
-                revision = shown.revision
+                if let next = viewport.shownOpenRevision(for: id), next != revision {
+                    revision = next
+                    updates.append(elapsed)
+                }
                 let air = state.workspaceObject(id)?.inflation?.air ?? last
                 let step = abs(air - last)
                 if air != last { changes += 1 }
                 last = air
-                // The mesh is built in the background, so the viewport trails the gas; measure by how many refreshes.
-                // The first change at least 30 refreshes after the last sample: under the lockstep the gas does not
-                // change on every refresh, so a fixed stride can miss every change.
+                // Sample on a gas change, since gas and display callbacks can run at different rates.
                 if refreshes - sampledAt >= 30, step > 0, let shown = viewport.shownRoundOpenAir(for: id) {
                     lags.append(abs(air - shown) / step)
                     sampledAt = refreshes
                 }
             }, {
                 let sorted = lags.sorted()
+                let rate: String
+                if let first = updates.first, let lastUpdate = updates.last, lastUpdate > first {
+                    rate = String(format: "%.1f", Double(updates.count - 1) / (lastUpdate - first))
+                } else {
+                    rate = "unsampled"
+                }
                 return ["loadSeconds": String(format: "%.2f", loadSeconds),
                         "gasLitres": String(format: "%.3f → %.3f", before * 1000, last * 1000),
                         "displayFramesWithGasChange": "\(changes)",
-                        "dentsShown": dentTimes.count < 2 ? "\(dentTimes.count)" : String(
-                            format: "%d, %.1f per second", dentTimes.count,
-                            Double(dentTimes.count - 1) / dentTimes.last!.timeIntervalSince(dentTimes.first!)),
+                        "viewportMeshUpdates": "\(updates.count)",
+                        "viewportMeshUpdatesPerSecond": rate,
                         "viewportTrailsGasByRefreshes": sorted.isEmpty ? "unsampled" : String(
                             format: "median %.1f, max %.1f over %d samples", sorted[sorted.count / 2], sorted.last!, sorted.count),
                         "paused": "\(state.isPaused)"]

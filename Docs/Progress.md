@@ -2,10 +2,10 @@
 
 ## 当前接续
 
-12月26日18:15已安全停工。产品源`fe0e849`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox-0.1.0-macOS-arm64-20261226-181109.4ntPrs.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/build-receipt.txt>)。原签名版`9d77f35`和中间版`588971f`均保留。构建任务已退出，计算锁已释放。
+12月26日18:39已安全收尾。Treble绕板回弹修正已发布到本机，产品源`f43bd17`。[BalloonBox.app](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-183008.ZTtlO0/BalloonBox.app)和[发行ZIP](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-183008.ZTtlO0/BalloonBox-0.1.0-macOS-arm64-20261226-183008.ZTtlO0.zip)已验签并回读。18:15版`fe0e849`和更早的签名版均保留。
 
-- 重叠高亮时可直接继续物理。三族同场、挡板接触、回弹中存档续算、快速换向、暂停编辑、摄影帧和Round同一次按住66次位置更新通过离屏检查。详见[本轮记录和证据](OpenWorld-2026-12-26.md)。
-- Treble在有限板边缘仍有局部快速回弹。下一步结合[集中验收](Manual-Acceptance.md)核对真实屏幕上的跟手感、呈现帧率及设备项目。
+- 15至18升的Treble绕板段，应用显示网格的最大单帧位移从15.40毫米降到1.05毫米。三族同场、重叠后继续、存档续算、快速换向及Round同一次按住66次输入已复验。见[本轮记录和证据](OpenWorld-2026-12-26.md)及[轮廓对比](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/treble-review/Treble对比.html)。
+- Round顶着固定方块充气时，[可见窗口实测](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGitf43bd17dd7af75a773e8325079aa53f0da6bef09_passive/passive/frames/onscreen-frame-rate.md)渲染回调60.1帧/秒，视口网格更新30.6次/秒。诊断窗口已关闭，本机计算已退出。手感与设备检查集中在[人工验收](Manual-Acceptance.md)。
 
 ## 12月26日原会话交接
 

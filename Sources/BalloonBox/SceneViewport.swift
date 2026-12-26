@@ -3445,6 +3445,7 @@ extension WorkspaceARView {
     func shownImportedMembraneSurface(for id: UUID) -> ImportedMembraneSurface? { importedMembraneVisuals[id]?.surface }
     /// The gas amount the inflatable balloon's viewport mesh was last built for (BX-42).
     func shownRoundOpenAir(for id: UUID) -> Double? { roundOpenVisuals[id]?.air }
+    func shownOpenRevision(for id: UUID) -> Int? { roundOpenVisuals[id]?.appliedRevision }
 
     var offscreenIsPreparingMembraneViewport: Bool { preparingMembraneViewport != nil }
 

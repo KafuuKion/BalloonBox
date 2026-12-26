@@ -21,9 +21,12 @@ final class RoundOpenViewportMesh {
     private var crystal: PhotoCrystalLatex?
     private var previewThickness: Double?
     private var bounds = BoundingBox(min: .zero, max: .zero)
-    /// The gas the shown vertices were built for, and the balloon's dent count then (BB-D36).
+    /// Gas and source revision of the last mesh accepted by this viewport.
     private(set) var air: Double
     private var dentRevision: Int
+#if BALLOONBOX_OFFSCREEN
+    var appliedRevision: Int { dentRevision }
+#endif
     private weak var balloonSource: OpenBalloon?
     private var building = false
     private var wanted: (air: Double, balloon: OpenBalloon)?

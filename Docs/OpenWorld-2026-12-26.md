@@ -63,3 +63,42 @@
 [BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/BalloonBox-0.1.0-macOS-arm64-20261226-181109.4ntPrs.zip>)、[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-181109.4ntPrs/build-receipt.txt>)。产品提交`fe0e849bbb677d0a55ae05b04412c1ad9a6ecc11`。发行包SHA-256为`881bb4e23549115feb622435b3dee3b58aa2cb2eb9aa76a12bb1618e703cfbf6`。本机临时签名。独立发行构建、应用和Quick Look扩展严格验签、ZIP严格回读、持久目录副本逐文件比对及再次验签均通过。正式App未启动，运行测试使用离屏诊断版。
 
 构建进程组最后一次采样为空，RSS为0，`native.lock`可独占获取。已完成本轮停工。两个对照版本和原始交接包均保留。后续从[开发进展](Progress.md)和[人工验收](Manual-Acceptance.md)进入。
+
+## 12月26日18:17恢复后的板边复查
+
+以`fe0e849`为基线，保持原签名版。新对照按三族中实际遇到的有限挡板接触来判断。独立计算取每帧物理中面位移，应用检查直接取视口和摄影使用的细分显示网格，分别比较。试验工具在`/tmp/bbx26/world/follow`。实测仍按前文的持久目录留档。
+
+- `incidentB/edge`逐子步跟踪第2423号物理节点。节点还贴在板底时，材料给出的目标已高过板底约31毫米。板边反力每次把它推回，脱开时它在一帧内向上移动约20毫米。单改扫掠分离判断、接触冲量分配和空气惯量均未改善整段表现。
+- `directA`直接保留绕卷口计算的受压姿态，解决了Treble板边跳动，但使正面受压的Round和Donut出现新的突跳。按当前压入量或接触力臂调整时，初始轻微倾斜可能被放大。均未合入。
+- `offsetA`按同一气量下自由膜的质量分布，计算质心偏离卷口轴对转动惯量的贡献，用于受压姿态和自由拟合间的连续分配。此比例随形态变化，旋转或平移整个气球不改变比例。对照覆盖Treble绕边、Donut正压及撤板、Round整段顶板充放气。精简计算后的候选为`balanced`。
+
+## 12月26日18:34有限挡板修正与复查
+
+提交`f43bd17dd7af75a773e8325079aa53f0da6bef09`改动`Dynamics/Material.swift`。在固定卷口或握住气球时，根据自由形态的质心偏移对绕卷口轴转动惯量的贡献，决定保留多少受压姿态。没有改变气量、步长或道具位置，也没有按气球名称分支。三族使用相同算法。
+
+[前后轮廓与逐帧位移](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/treble-review/Treble对比.html)使用应用实际发布的显示网格。固定板宽700毫米、厚20毫米，初始下表面比正常气量时的顶端高2毫米。每秒2升、60步，先放到排空再充到最大。对[原版](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGitfe0e849bbb677d0a55ae05b04412c1ad9a6ecc11_edgeBase/real/log.txt)和[新版](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGitfe0e849bbb677d0a55ae05b04412c1ad9a6ecc11_balanced/real/log.txt)逐帧比较同一版本中相邻两帧的同编号顶点。两次离屏应用的唯一源码差异是材料文件。表中取各段所有显示顶点的单帧最大位移。
+
+| 充气阶段 | 帧数 | 原版 | 新版 |
+| --- | ---: | ---: | ---: |
+| Treble绕板重点段，15至18升 | 90 | 15.40毫米 | 1.05毫米 |
+| 1升至最大，含上述重点段 | 732 | 15.40毫米 | 2.41毫米 |
+| 排空至1升，初始小气量段 | 29 | 10.79毫米 | 10.79毫米 |
+
+- `bench/trials/balanced/edge`中Round、Donut、Treble顶板充放气各2994、1777、1915帧，未检出物理中面穿板。Treble另做1088帧持压与撤板检查，撤板段单帧最大位移1.32毫米。`balanced120/edge`将挡板左移35毫米并改为每秒120步，3708帧无中面穿板，1升以上充气单帧最大位移1.21毫米。
+- [应用交互回归](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGitfe0e849bbb677d0a55ae05b04412c1ad9a6ecc11_balanced/group/log.txt)覆盖三族同场、重叠直接继续、暂停换向、退出重入、撤回重做、摄影、缩放、删除压具、回弹存档续算与刷新计时。Round同一次按住66次输入均更新，最深显示顶点进入球形道具小于0.00001毫米。
+- [签名回执](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-183008.ZTtlO0/build-receipt.txt)和[源文件核对](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/treble-review/equivalence.json)对应产品版及诊断版。ZIP摘要为`05b352e0b7a4a0a9dc0859fd0f7ce0ef275af19d58da8fd8bea3af37a2814cc3`。应用和Quick Look严格验签、ZIP解包回读及持久目录复核通过。诊断版另含命令分发和独立检查文件。
+
+## 12月26日18:38窗口实测与收尾
+
+旧诊断统计旧版凹陷记录，新物理的网格直接发布到视口。诊断版已改为观察视口实际接收的网格版本。使用产品源`f43bd17`、独立诊断程序、Round v11原包及隔离的工作区和缓存运行[可见窗口检查](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGitf43bd17dd7af75a773e8325079aa53f0da6bef09_passive/passive/frames/onscreen-frame-rate.md)。内建60Hz显示器，视口1800×1184像素，充放气速率每秒5升，各段采样5秒。下表分开记录渲染回调和视口内容更新。渲染回调没有逐张验证显示器最终呈现。
+
+| 场景 | 渲染帧/秒 | 视口网格更新/秒 | 运行中自动暂停 |
+| --- | ---: | ---: | --- |
+| 充气 | 59.7 | 59.6 | 无 |
+| 放气 | 60.2 | 59.3 | 无 |
+| 旁放自由方块充气 | 59.1 | 59.8 | 无 |
+| 顶着固定方块充气 | 60.1 | 30.6 | 无 |
+
+- 固定方块段从15.828升增至40.037升，153次视口网格更新，147次观察到气量改变。每秒更新次数由首末次更新间隔计算。四段气量跟随抽样的中位差均为0次刷新。
+- 临时测量窗口去掉显式激活调用并开启鼠标穿透，运行记录中`appActive`与`windowKey`仍为真，四段忽略的输入事件计数均为0。后续安排此类测试应按会占用前台处理。测量窗口已关闭。未启动正式发行App。
+- 新版产品使用上节的签名版。后续仓库调整只涉及诊断逻辑和文档。构建与运行任务均已退出，资源监控最后采样进程为空，共享计算锁已释放。
