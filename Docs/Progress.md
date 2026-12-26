@@ -2,9 +2,22 @@
 
 ## 当前接续
 
-12月26日22:26，最新验签版`cfe3b43`。三族共用物理计算。详见[折叠、眼孔与拖动实测](Fold-2026-12-26.md)及[人工验收](Manual-Acceptance.md)。12月27日04:00前安全收尾。
+12月26日22:44，最新验签版`b44205a`。三族共用物理计算。详见[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)、[折叠、眼孔与拖动实测](Fold-2026-12-26.md)及[人工验收](Manual-Acceptance.md)。12月27日04:00前安全收尾。
+
+## 12月26日22:44本机验签版
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/BalloonBox-0.1.0-macOS-arm64-20261226-224042.ScFEZy.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/build-receipt.txt>)。应用与Quick Look扩展严格验签、ZIP解包和归档回读通过。
+
+隐藏时舍弃尚未显示的计算结果和排队的时长。重新显示后沿用原来的运行选择和气量目标。运行中到达目标时刷新暂存。三族在[隔离目录复查](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/restore27/暂存回读.txt>)中，隐藏前、隐藏后和重开时的膜状态一致。充气与放气的6次到达均回读一致，分别只保留一份恢复记录。离屏调用覆盖隐藏状态切换、到达通知和暂存读写，快捷键和窗口操作见人工验收。
 
 [三族逐帧位移](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/neck26/逐帧位移.html>)覆盖无道具完整循环5313帧。每秒2升充气时，11.5-12.5升范围内三族底部160毫米的单帧位移最大0.435毫米。起充阶段另做三档速率对照。
+
+## 12月26日22:49物理目标索引
+
+已读取[独立物理目标索引](https://drive.google.com/file/d/1csWONPBZ04zG01NEII5UF6DN6xhp4OnY/view)的[本机副本](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/physical-index/BS3D-Current-Physical-Target-Index-20261226.verified.json>)，8892字节，SHA256为`d75b8564fe000aa28f32303c8be527196cbdc618289caa2c72013757cda802d1`。逐一读取三族四态、历史原件和目标信息，核对静态艺术索引与三份12月4日解开态原包，文件校验均一致。[容量、口径和校验记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/physical-index/evidence.txt>)。
+
+- Round最大态的几何中面封口容量由38.308升变为46.018升，增加20.13%。Treble最大态按真实颈部上方2毫米切面的几何腔体容量由24.309升变为27.282升，增加12.23%。两种口径分开使用。
+- Donut排空态当前静态目标为打结。解开态物理继续使用历史原件。其正常态有源配对信息，松弛和最大态有主体膜片资料。新索引记录独立几何目标与材料估计，气量与压力仍取原物理包。六族水晶材质试稿待人工验收。
 
 ## 12月26日22:22本机验签版
 

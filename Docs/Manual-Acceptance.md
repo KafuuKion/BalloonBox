@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-221833.y8sTVE/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-221833.y8sTVE/BalloonBox-0.1.0-macOS-arm64-20261226-221833.y8sTVE.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-221833.y8sTVE/build-receipt.txt>)。产品源提交`cfe3b43`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/BalloonBox-0.1.0-macOS-arm64-20261226-224042.ScFEZy.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-224042.ScFEZy/build-receipt.txt>)。产品源提交`b44205a`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -48,7 +48,7 @@
 
 - 在Finder用Quick Look预览项目，并通过「打开方式」或双击打开；将项目、照片和模型拖入工作区，确认处理顺序和当前项目状态符合预期。
 - 从上方当前发行版启动BalloonBox，在真实窗口拖动顶部中央短条，确认能移动窗口。
-- 在工作区窗口中分别按`⌘W`和`⌘H`，确认窗口隐藏、场景渲染停止；从Dock打开BalloonBox，或在「窗口」菜单选择「显示工作区」，确认窗口和渲染恢复。
+- 在工作区窗口中分别按`⌘W`和`⌘H`，确认窗口隐藏、场景渲染停止；从Dock打开BalloonBox，或在「窗口」菜单选择「显示工作区」，确认窗口和渲染恢复。还可在充气过程中隐藏窗口，隔几秒重新显示，观察气量从隐藏处继续。再用手动暂停的项目做一次，确认保留暂停状态。
 - 在真实菜单中核对「场景文件」「摄影」「工作区设置…」的快捷键；在3D视口、场景层级、深度编辑画布和文字框间切换焦点，检查同一按键按速查表作用。若曾设置自定义导航键，确认旧绑定仍优先且菜单不显示被占用的按键。
 - 在摄影灯光列表分别选中主光和补光行，按住Delete／⌫，确认按住期间的重复键事件留在对应灯控，不影响场景中的选中物体；文字输入框聚焦时仍照常输入和删除文字。
 - 按`⌘N`新建项目，添加一个可识别的物体后退出并重新启动BalloonBox，确认自动恢复上次打开的临时项目和编辑。再对有未保存更改的项目按`⌘N`，逐一操作原生新建确认弹窗中的「保存」「不保存」「取消」：取消保留当前项目，不保存经确认后新建并替换当前临时项目，保存则按普通项目流程先存成正式文件。
