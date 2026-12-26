@@ -460,7 +460,11 @@ struct BalloonWorkspaceView: View {
             state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
             panelActions.sceneHistory = state.sceneHistory
             fileDrop.prepareDeparture = prepareWorkspaceDeparture
-            fileDrop.onWorkspaceHide = checkpointOnHide
+            state.setWorkspaceHidden(fileDrop.isRenderingSuspended)
+            fileDrop.onWorkspaceVisibilityChange = { hidden in
+                state.setWorkspaceHidden(hidden)
+                if hidden { checkpointOnHide() }
+            }
             documentOpenEvents.workspace = fileDrop
             Task { @MainActor in documentOpenEvents.refreshWorkspaceMenus() }
             if recovery.beginStartup() {
@@ -475,6 +479,9 @@ struct BalloonWorkspaceView: View {
                 requestRecoveryCheckpoint()
             }
         }
+        .onChange(of: state.inflationCompletionRevision) {
+            if workspaceHasCommittedContents { requestRecoveryCheckpoint() }
+        }
         .onChange(of: canCheckpointWorkspace) { _, ready in
             if ready { scheduleRecoveryCheckpoint() }
         }
@@ -484,7 +491,7 @@ struct BalloonWorkspaceView: View {
             fileDrop.projectFileActions = nil
             fileDrop.editScene = nil
             fileDrop.focusPanels = nil
-            fileDrop.onWorkspaceHide = nil
+            fileDrop.onWorkspaceVisibilityChange = nil
             recovery.cancelScheduled()
             fileDrop.task?.cancel()
             state.sceneHistory?.cancelPendingImport()

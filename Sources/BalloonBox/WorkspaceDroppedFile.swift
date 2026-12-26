@@ -284,7 +284,7 @@ final class WorkspaceFileDrop {
     private(set) var hasWindow = false
     var task: Task<Void, Never>?
     @ObservationIgnored var prepareDeparture: (@MainActor () async -> Bool)?
-    @ObservationIgnored var onWorkspaceHide: (@MainActor () -> Void)?
+    @ObservationIgnored var onWorkspaceVisibilityChange: (@MainActor (Bool) -> Void)?
     private(set) var isRenderingSuspended = false
     private(set) var isReviewingDeparture = false
     @ObservationIgnored private var closeDelegate: WorkspaceCloseDelegate?
@@ -299,7 +299,7 @@ final class WorkspaceFileDrop {
     private func setSuspended(_ suspended: Bool) {
         guard isRenderingSuspended != suspended else { return }
         isRenderingSuspended = suspended
-        if suspended { onWorkspaceHide?() }
+        onWorkspaceVisibilityChange?(suspended)
     }
 
     func hideWorkspace() {

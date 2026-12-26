@@ -214,6 +214,9 @@ final class SceneState {
     /// Changes with the pose or motion of a placed object. A drag or running step changes only this,
     /// so views that show no pose can skip it; the workspace viewport applies poses itself.
     private(set) var objectPoseRevision = 0
+    // A long pump can finish well after the edit's autosave. Notify the
+    // workspace at the destination, without observing every moving frame.
+    private(set) var inflationCompletionRevision = 0
     /// Reading this observes both structure and pose. Readers that use identity, kind, size or
     /// display fields only should read `objectsIgnoringPose`.
     private(set) var objects: [SceneObject] {
@@ -2948,8 +2951,22 @@ final class SceneState {
 
     /// Plays character motions by displayed time. Animation is not physics (BX-03), so this runs while paused.
     func advanceMotionPlayback(by delta: Float) {
-        guard documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
+        guard !workspaceHidden, documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
         vrm.advanceMotions(by: Double(delta))
+    }
+
+    @ObservationIgnored private var workspaceHidden = false
+
+    // Hiding a window stops its display clock. An in-flight step and any
+    // merged ticks must not publish after the hide checkpoint is captured.
+    // Preserve the user's pump target and playback state for the next tick.
+    func setWorkspaceHidden(_ hidden: Bool) {
+        guard workspaceHidden != hidden else { return }
+        workspaceHidden = hidden
+        if hidden {
+            nextWorldTick = nil
+            if dynamicsTask != nil { dynamicsWorker = nil }
+        }
     }
 
     /// The published scene is the checkpoint. At most one step is in flight, so input
@@ -3101,6 +3118,12 @@ final class SceneState {
     private func applyDynamics(_ result: SceneDynamicsResult, from submitted: [SceneObject], dt: Double) -> [UUID: MembranePose] {
         var updated = objectStorage
         var published: [UUID: MembranePose] = [:]
+        var reachedTarget = false
+        func publishAir(_ air: Double, at index: Int) {
+            guard let gas = updated[index].inflation, gas.air != air else { return }
+            if air == gas.target { reachedTarget = true }
+            updated[index].inflation?.air = air
+        }
         func applyPose(_ id: UUID, position: DynamicsPoint, rotation: simd_quatd,
                        velocity: DynamicsPoint, spin: DynamicsPoint) {
             guard let i = updated.firstIndex(where: { $0.id == id }), !updated[i].fixed,
@@ -3121,7 +3144,7 @@ final class SceneState {
             guard let wall = result.walls[shell.id], let i = updated.firstIndex(where: { $0.id == shell.id }),
                   let balloon = updated[i].kind.roundOpenBalloon else { continue }
             balloon.publishDynamics(wall)
-            updated[i].inflation?.air = wall.state.air
+            publishAir(wall.state.air, at: i)
             applyPose(shell.id, position: shell.position, rotation: shell.rotation,
                       velocity: wall.velocity, spin: wall.angularVelocity)
         }
@@ -3132,18 +3155,19 @@ final class SceneState {
                   !result.snapshot.shells.contains(where: { $0.id == updated[i].id }) else { continue }
             let next = GasFlow.advance(gas.air, target: gas.target, rate: gas.rate, dt: dt)
             updated[i].kind.roundOpenBalloon?.publishDynamics(nil)
-            updated[i].inflation?.air = next
+            publishAir(next, at: i)
         }
         if updated != objectStorage { objects = updated }
         else if !result.walls.isEmpty {
             objectPoseRevision &+= 1
             if !placementPenetrationIDs.isEmpty { schedulePlacementValidation() }
         }
+        if reachedTarget { inflationCompletionRevision &+= 1 }
         return published
     }
 
     func advance(by delta: Float) {
-        guard !isPaused, documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
+        guard !workspaceHidden, !isPaused, documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
         validateRunningRoundAnchorPlacement()
         guard !isPaused else { return }
         vrm.advance(by: Double(delta))
