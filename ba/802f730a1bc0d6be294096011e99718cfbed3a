@@ -1,0 +1,19 @@
+Sources/BalloonBox/SceneState.swift
+  s_3dfdabfb74d881::t_d18f5ac559eddc 3123-3125,3129-3130,3138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "ba802f730a1bc0d6be294096011e99718cfbed3a",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
