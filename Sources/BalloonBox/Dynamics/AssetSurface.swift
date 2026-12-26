@@ -430,27 +430,41 @@ private extension AssetSurface {
         // material triangles already supply a common feasible surface.
         // Keep their incident fan on the linear subdivision instead of
         // pushing a curved interpolant back and forth between obstacles.
+        let nested = !splits.isEmpty && nodes.count + splits.count == stride
         var certified = [Bool]()
         if let plane = first.ground {
             let up = V(plane.x,plane.y,plane.z)
             var height = [Double](repeating:0,count:stride)
             for i in mid.indices { height[i] = simd_dot(linear[i],up) + plane.w }
-            var contact = [Bool](repeating:false,count:stride)
+            var room = [Double](repeating: .infinity, count: stride)
             for t in contactFaces {
                 let a = Int(t.x), b = Int(t.y), c = Int(t.z)
                 let h = min(height[a],height[b],height[c])
-                if h <= half {
-                    contact[a]=true;contact[b]=true;contact[c]=true
-                }
+                let gap = max(0, h - half)
+                room[a] = min(room[a], gap)
+                room[b] = min(room[b], gap)
+                room[c] = min(room[c], gap)
             }
-            if !splits.isEmpty && nodes.count+splits.count == stride {
+            if nested {
                 for (i,s) in splits.enumerated() {
-                    contact[nodes.count+i] = contact[Int(s.x)] && contact[Int(s.y)]
+                    room[nodes.count+i] = max(room[Int(s.x)], room[Int(s.y)])
                 }
             }
-            certified = contact
-            for i in mid.indices where contact[i] {
-                mid[i] = linear[i]
+            // The material fan stays linear at contact. Restore curvature
+            // continuously as clearance grows, so crossing the floor threshold
+            // cannot toggle a long smoothing displacement in a single frame.
+            certified = room.map { $0 == 0 }
+            for i in mid.indices {
+                if certified[i] {
+                    mid[i] = linear[i]
+                } else if room[i].isFinite {
+                    let offset = mid[i] - linear[i]
+                    let span = simd_length_squared(offset)
+                    if room[i] * room[i] < span {
+                        let t = room[i] / sqrt(span)
+                        mid[i] = linear[i] + t*t*(3-2*t)*offset
+                    }
+                }
             }
         }
 
@@ -480,10 +494,14 @@ private extension AssetSurface {
                         let axis = before.separation(from: obstacle, margin: .infinity)
                         if axis.gap >= -1e-10 { n = axis.n }
                     }
-                    // A display chord can straddle a rigid edge even if its
-                    // material samples are all outside. A closed mesh has
-                    // an exterior side even for such an intersecting start.
-                    if let outward = query.hierarchy.exterior(face) {
+                    // With nested subdivision the linear face lies on the
+                    // material surface. Keep its separating plane around an
+                    // edge. Projecting to a neighbour's face normal instead
+                    // can push the whole patch back and forth across the edge.
+                    // Independently resampled chords can already be inside a
+                    // closed obstacle, so still use exterior winding for those.
+                    if !nested || before.range(n).x < obstacle.range(n).y - 1e-10,
+                       let outward = query.hierarchy.exterior(face) {
                         let normal = query.inverse.act(outward)
                         if simd_dot(n,normal) < -1e-8 { n = normal }
                     }
