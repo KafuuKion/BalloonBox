@@ -1,0 +1,30 @@
+Docs/Manual-Acceptance.md
+  s_3dfdabfb74d881::t_f4c0182a14df42 3
+Docs/Crystal-2026-12-26.md
+  s_3dfdabfb74d881::t_f81e30db99ce6c 17-22
+Docs/Fold-2026-12-26.md
+  s_3dfdabfb74d881::t_f4c0182a14df42 222-229
+  s_3dfdabfb74d881::t_f81e30db99ce6c 218-221
+Docs/Geometry-2026-12-26.md
+  s_3dfdabfb74d881::t_da2c88255c1dcb 88-89
+  s_3dfdabfb74d881::t_5789f9cdd3ceaf 61-83
+  s_3dfdabfb74d881::t_f4c0182a14df42 84-87
+Docs/Progress.md
+  s_3dfdabfb74d881::t_f4c0182a14df42 5-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "ad19fcbe03f10968bc6b34541e8785b404fbdbfb",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
