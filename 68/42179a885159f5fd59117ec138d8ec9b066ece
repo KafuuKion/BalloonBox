@@ -1,0 +1,35 @@
+Docs/Progress.md
+  s_3dfdabfb74d881::t_ba88db38eb94a1 5,8
+  s_3dfdabfb74d881::t_a481d03d3099ee 7
+Docs/Manual-Acceptance.md
+  s_3dfdabfb74d881::t_a481d03d3099ee 3,31
+Sources/BalloonBox/SceneViewport.swift
+  s_3dfdabfb74d881::t_958f4cc439d6d6 3448
+Docs/OpenWorld-2026-12-26.md
+  s_3dfdabfb74d881::t_a481d03d3099ee 74-89
+  s_3dfdabfb74d881::t_d5f31197c7643c 66-73
+  s_3dfdabfb74d881::t_ba88db38eb94a1 90-104
+Docs/Testing-Guide.md
+  s_3dfdabfb74d881::t_ba88db38eb94a1 248,250
+Sources/BalloonBox/RoundOpenViewportMesh.swift
+  s_3dfdabfb74d881::t_958f4cc439d6d6 24,27-29
+Sources/BalloonBox/OnscreenFrameRate.swift
+  s_3dfdabfb74d881::t_cc9aa932935c86 496,503-508,513
+  s_3dfdabfb74d881::t_958f4cc439d6d6 430,442,470,472,482-486,488-491,512
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "6842179a885159f5fd59117ec138d8ec9b066ece",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
