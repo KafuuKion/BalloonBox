@@ -170,12 +170,15 @@ private struct PhotoLightDeleteKey: NSViewRepresentable {
         /// A click on a row does not make the popover the key window: AppKit sends the key to the workspace window
         /// under it (the popover's parent, whose first responder is then the popover), so keys aimed at either count.
         private func handles(_ event: NSEvent) -> Bool {
-            guard isActive, let key = event.specialKey, [.delete, .backspace, .deleteForward].contains(key),
+            guard let key = event.specialKey, [.delete, .backspace, .deleteForward].contains(key),
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
                   let window, window.isVisible, let target = NSApp.window(withWindowNumber: event.windowNumber),
                   target === window || target === window.parent,
                   !(target.firstResponder is NSText), !(window.firstResponder is NSText) else { return false }
             // The key and fill only switch off; either way ⌫ stays in the popover, away from the scene behind it.
+            // Consume repeats for both deletion paths; the first press and text editing keep their existing paths.
+            if event.isARepeat { return true }
+            guard isActive else { return false }
             delete?()
             return true
         }
