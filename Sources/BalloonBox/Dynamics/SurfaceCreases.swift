@@ -51,7 +51,7 @@ struct SurfaceCreases: Sendable {
         }
         // Spread the shading correction across the neighbouring material, with
         // a smooth falloff. The position solve below never visits this halo.
-        let radius = 16
+        let radius = 18
         if depth.contains(0) {
             for step in 1...radius {
                 for e in edges {
@@ -68,7 +68,7 @@ struct SurfaceCreases: Sendable {
         core = active
         movable = selected.prefix(active).map { depth[$0] == 0 && !locked[$0] }
         fade = selected.map {
-            let t = min(1, Float(radius - depth[$0]) / 8)
+            let t = min(1, Float(radius - depth[$0]) / Float(radius / 2))
             return t * t * (3 - 2 * t)
         }
         var local = [Int](repeating: -1, count: count)
@@ -94,22 +94,31 @@ struct SurfaceCreases: Sendable {
     /// normals used for wall offsets, contact and the original asset intact.
     func shade(_ normals: inout [F], weight: Float) {
         guard weight > 0, !vertices.isEmpty else { return }
-        var n = vertices.map { normals[$0] }, next = n
-        for _ in 0..<10 {
-            for i in n.indices {
-                var sum = n[i] * 2
-                for j in neighbours[i] {
-                    let cosine = max(0, simd_dot(n[i],n[j]))
-                    sum += n[j] * (cosine * cosine)
-                }
-                if simd_length_squared(sum) > 0 { next[i] = simd_normalize(sum) }
+        // Symmetric Gauss-Seidel diffusion reaches across the neighbourhood
+        // with fewer sweeps. Reverse the order after each pass so neither
+        // end of a fold consistently receives the older directions.
+        var n = vertices.map { normals[$0] }
+        func smooth(_ i: Int, _ field: inout [F]) {
+            let centre = field[i]
+            var sum = centre * 0.5
+            for j in neighbours[i] {
+                let normal = field[j]
+                let cosine = max(0,simd_dot(centre,normal))
+                sum += (cosine*cosine) * normal
             }
-            swap(&next, &n)
+            if simd_length_squared(sum) > 0 { field[i] = simd_normalize(sum) }
+        }
+        for _ in 0..<5 {
+            for i in n.indices { smooth(i,&n) }
+            for i in n.indices.reversed() { smooth(i,&n) }
         }
         for (i,v) in vertices.enumerated() where fade[i] > 0 {
             let base = normals[v]
-            guard simd_dot(base,n[i]) > 0 else { continue }
-            let direction = simd_normalize(base + (weight * fade[i]) * (n[i] - base))
+            // Fade out across near-opposing normals instead of switching
+            // sides as a sharp crease changes angle during inflation.
+            let facing = min(1, 2 * simd_dot(base,n[i]))
+            guard facing > 0 else { continue }
+            let direction = simd_normalize(base + (weight * fade[i] * facing) * (n[i] - base))
             normals[v] = direction
             normals[v+wall] = -direction
         }
