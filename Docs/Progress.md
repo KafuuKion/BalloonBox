@@ -2,11 +2,11 @@
 
 ## 当前接续
 
-12月26日本机首发已构建签名，构建基线为`9d77f35cfaf473d98996f7d1b1f043bc2ce8a02f`；新版[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/BalloonBox.app>)已持久留档，回执见[build-receipt.txt](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/build-receipt.txt>)。应用未启动。上一轮已验收水晶与高光，本轮7个产品源码差异未触及材质或摄影模块。完整设备验收见[人工验收](Manual-Acceptance.md)。
+12月26日约17:00更新。本机首发已构建签名，构建基线为`9d77f35cfaf473d98996f7d1b1f043bc2ce8a02f`；新版[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/BalloonBox.app>)已持久留档，回执见[build-receipt.txt](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/build-receipt.txt>)。应用未启动。上一轮已验收水晶与高光，本轮7个产品源码差异未触及材质或摄影模块。设备验收入口见[人工验收](Manual-Acceptance.md)。
 
-- drag03的66次输入中位偏差从0.298mm降至0.030mm；按住接触换向、首膜等待、松手收敛均为离屏数据，实际上屏还待验。Manual-Acceptance补充同次按住换向接触及两个灯控行按住Delete。
-- round03在0.15805L停止，未到D。m4fix压住Donut、Treble均达到MAX并持压4秒，但松板后未恢复；Treble末端残差0.19119N，即使done为真也未通过。
-- 下一步为round04/m6。发布包与持续接续的准确回执见[12月26日接续](Continuation-2026-12-26.md)。
+- round08cap为临时简化接线，1286帧、恒定2L/s，40.75秒实际运行推进21.43秒模拟时间；箱内方块无穿越、无脱腔。回充最大上跳0.275mm，暂停抬起42mm后恢复差0mm；Normal侧视仍见颈部双峰副鼓包，候选不合入。
+- m10pairs中Donut 0.02N残差达标；Treble和板压恢复未过，并发现双层远邻穿越。候选不合入。当前继续整体弹性恢复与双层远邻防穿。
+- Manual-Acceptance加入同次按住接触换向和主光、补光行按住Delete检查；上屏验收仍待。当前物理结果与依据见[12月26日接续](Continuation-2026-12-26.md)。
 
 ## 2026-12-15本轮工作
 
