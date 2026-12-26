@@ -78,6 +78,9 @@ private struct FoldPair {
     var ids: I4
     var edges: Bool
     var adjacent: Bool
+    // Store the three doubles separately to avoid SIMD3's extra padding.
+    var epoch: UInt32 = 0
+    var nx = 0.0, ny = 0.0, nz = 0.0
 }
 
 private struct FoldNode {
@@ -127,10 +130,34 @@ private struct FoldSolver {
     private var adjacency: [[Int32]]
     private var localDiameter: [Double]
     private var old: [V] = []
+    private var epoch: UInt32 = 0
+
     private var x: [V] = []
     private var h: [Double] = []
     private var inv: [Double] = []
     private var bias: [V] = []
+
+    // Every projection within a substep starts at the same previous pose.
+    // Check the actual input, including after a skipped iteration or reload.
+    // Only the starting axis depends exclusively on this pose. Endpoints,
+    // layers and thickness are read afresh on every visit.
+    private mutating func setStart(_ points: [V]) {
+        if old.count == points.count && !points.isEmpty {
+            let same = old.withUnsafeBytes { previous in
+                points.withUnsafeBytes { next in
+                    previous.baseAddress == next.baseAddress ||
+                        memcmp(previous.baseAddress!, next.baseAddress!, previous.count) == 0
+                }
+            }
+            if same { return }
+        }
+        old = points
+        epoch &+= 1
+        if epoch == 0 {
+            for i in pairs.indices { pairs[i].epoch = 0 }
+            epoch = 1
+        }
+    }
 
     init(_ shells: [DynamicsShell]) {
         center = shells.flatMap { $0.previous }
@@ -322,7 +349,7 @@ private struct FoldSolver {
         if shells.count == 1 {
             let s = shells[0]
             x = s.positions
-            old = s.previous
+            setStart(s.previous)
             h = s.thickness
             inv = s.inverseMass
             bias = s.bias
@@ -335,7 +362,7 @@ private struct FoldSolver {
                 base = end
             }
             x = shells.flatMap { $0.positions }
-            old = shells.flatMap { $0.previous }
+            setStart(shells.flatMap { $0.previous })
             h = shells.flatMap { $0.thickness }
             inv = shells.flatMap { $0.inverseMass }
             bias = shells.flatMap { $0.bias }
@@ -350,21 +377,21 @@ private struct FoldSolver {
                     start = end
                 }
             }
-            // Do not keep a COW reference to the world's mutable integration arrays.
-            x = []; old = []; h = []; inv = []; bias = []
+            // Only the immutable start pose is retained across sweeps.
+            x = []; h = []; inv = []; bias = []
         }
         for sweep in 0..<(final ? 3 : 1) {
             refresh()
             if !attempted.isEmpty { attempted.removeAll(keepingCapacity: true) }
             let before = projected
-            for pair in pairs { resolve(pair, measure: false, protect: final && sweep == 2) }
+            for index in pairs.indices { resolve(index, measure: false, protect: final && sweep == 2) }
             if projected == before { return }
         }
         guard final else { return }
         refresh()
         unresolved = 0
         maxPenetration = 0
-        for pair in pairs { resolve(pair, measure: true) }
+        for index in pairs.indices { resolve(index, measure: true) }
     }
 
     /// Only a real swept contact can start a patch. Near equal pressure,
@@ -475,7 +502,8 @@ private struct FoldSolver {
         return true
     }
 
-    private mutating func resolve(_ pair: FoldPair, measure: Bool, protect: Bool = false) {
+    private mutating func resolve(_ index: Int, measure: Bool, protect: Bool = false) {
+        let pair = pairs[index]
         let q = pair.ids
         let a = Int(q.x), b = Int(q.y), c = Int(q.z), d = Int(q.w)
         let ee = pair.edges
@@ -485,10 +513,30 @@ private struct FoldSolver {
             thickness = simd_min(thickness,local * 0.5)
         }
         let end = FoldGeometry(x[a],x[b],x[c],x[d])
-        let start = FoldGeometry(old[a],old[b],old[c],old[d])
         let reach = 2 * simd_reduce_max(thickness)
+        // Reuse precisely the plane that iteration zero of contact() would
+        // construct. Its current tail decides whether full CCD is still needed.
+        let cached = pair.epoch == epoch
+        let tail = cached ? end.separation(V(pair.nx,pair.ny,pair.nz),ee) : 0
+        if tail > reach && end.clears(tail,reach) { return }
+        let start = FoldGeometry(old[a],old[b],old[c],old[d])
         guard start.overlaps(end, ee, reach) else { return }
-        guard let hit = start.contact(end,ee,thickness,reach) else { return }
+        let hit: FoldHit
+        if tail > 0 {
+            guard let contact = end.endpointContact(ee,thickness) else { return }
+            hit = contact
+        } else {
+            var axis = V.zero
+            let contact = start.contact(end,ee,thickness,reach,&axis)
+            if !cached && axis != .zero {
+                pairs[index].epoch = epoch
+                pairs[index].nx = axis.x
+                pairs[index].ny = axis.y
+                pairs[index].nz = axis.z
+            }
+            guard let contact else { return }
+            hit = contact
+        }
         let w = hit.weights, n = hit.normal
         let penetration = hit.gap - simd_dot(n,end.vector(w))
         guard penetration > 1e-10 else { return }
@@ -600,15 +648,23 @@ private struct FoldGeometry {
         return r > 0 ? unit(simd_dot(p,e)/r) : 0
     }
 
-    private func separation(_ n: V, _ ee: Bool) -> Double {
+    @inline(__always)
+    func separation(_ n: V, _ ee: Bool) -> Double {
         let u = simd_dot(a-d,n), v = simd_dot(b-d,n), w = simd_dot(c-d,n)
         return ee ? min(u,v) - max(0,w) : u - max(0,v,w)
+    }
+
+    @inline(__always)
+    func clears(_ tail: Double, _ reach: Double) -> Bool {
+        let extent = simd_max(simd_abs(a-d),simd_max(simd_abs(b-d),simd_abs(c-d)))
+        let slack = (128 * Double.ulpOfOne) * max(reach,simd_reduce_max(extent))
+        return tail > reach + slack
     }
 
     /// Advance to the first possible loss of a separating plane. A plane with
     /// positive clearance at both ends separates the entire linear sweep.
     /// Close to a crossing use the incoming side, not the post-crossing normal.
-    func contact(_ end: Self, _ ee: Bool, _ thickness: W, _ reach: Double) -> FoldHit? {
+    func contact(_ end: Self, _ ee: Bool, _ thickness: W, _ reach: Double, _ initial: inout V) -> FoldHit? {
         var pose = self
         var time = 0.0
         for i in 0..<16 {
@@ -623,6 +679,7 @@ private struct FoldGeometry {
                 return FoldHit(weights: weights, normal: n, gap: simd_dot(simd_abs(weights),thickness))
             }
             let n = offset/distance
+            if i == 0 { initial = n }
             let tail = end.separation(n,ee)
             if tail > 0 {
                 // The sweep is clear. This same plane bounds the distance of
@@ -630,12 +687,7 @@ private struct FoldGeometry {
                 // interpolated half-thicknesses together are at most reach.
                 // Near the bound, keep the original closest-point calculation
                 // to absorb roundoff in the relative coordinates and weights.
-                if tail > reach {
-                    let extent = simd_max(simd_abs(end.a-end.d),
-                                          simd_max(simd_abs(end.b-end.d),simd_abs(end.c-end.d)))
-                    let slack = (128 * Double.ulpOfOne) * max(reach,simd_reduce_max(extent))
-                    if tail > reach + slack { return nil }
-                }
+                if tail > reach && end.clears(tail,reach) { return nil }
                 break
             }
             let startGap = pose.separation(n,ee)
@@ -650,8 +702,12 @@ private struct FoldGeometry {
             pose = Self(a + time*(end.a-a), b + time*(end.b-b),
                         c + time*(end.c-c), d + time*(end.d-d))
         }
-        let weights = end.closest(ee)
-        let delta = end.vector(weights)
+        return end.endpointContact(ee,thickness)
+    }
+
+    func endpointContact(_ ee: Bool, _ thickness: W) -> FoldHit? {
+        let weights = closest(ee)
+        let delta = vector(weights)
         let gap = simd_dot(simd_abs(weights),thickness)
         let d2 = simd_length_squared(delta)
         guard d2 < gap*gap && d2 > 0 else { return nil }
