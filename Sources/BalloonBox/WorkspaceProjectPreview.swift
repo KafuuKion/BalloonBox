@@ -73,9 +73,13 @@ final class WorkspaceProjectPreview {
             return ProjectPreviewSnapshot(capturing: image, source: .photography)?.encoded()
         }
         let saved = scene.savedProjectPreview
-        guard let viewport, viewport.window != nil, !viewport.isHiddenOrHasHiddenAncestor,
-              viewport.bounds.width > 0, viewport.bounds.height > 0,
-              let image = await Self.currentViewportImage(from: viewport) else { return saved }
+        guard let viewport, let window = viewport.window, !viewport.isHiddenOrHasHiddenAncestor,
+              viewport.bounds.width > 0, viewport.bounds.height > 0 else { return saved }
+        let documentRevision = scene.openedDocumentRevision
+        let image = await Self.currentViewportImage(from: viewport)
+        guard scene.openedDocumentRevision == documentRevision, self.viewport === viewport,
+              viewport.window === window else { return nil }
+        guard let image else { return saved }
         return ProjectPreviewSnapshot(capturing: image, source: .viewport)?.encoded() ?? saved
     }
 

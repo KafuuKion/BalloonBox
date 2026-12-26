@@ -7,13 +7,14 @@ import RealityKit
 import SwiftUI
 import simd
 
-/// What the real workspace actually presents in a visible, frontmost window: editing (BX-30, 60 FPS)
+/// Rendering throughput in a visible, frontmost workspace window: editing (BX-30, 60 FPS)
 /// and contact physics (BX-34, 30 FPS). Unlike the other diagnostics this shows a normal window for
 /// about a minute, then closes it and quits.
 ///
 /// Rendered frames come from the viewport's post-process callback (one per frame RealityKit encodes,
 /// with a pass-through blit) and the completion of that command buffer on the GPU. A display link on
 /// the window, which also sends the synthetic input, gives the refresh the main thread actually saw.
+/// Neither GPU completion nor a display link confirms that a particular drawable was presented.
 @MainActor
 enum OnscreenFrameRate {
     private static let measuredSeconds: Double = 5
@@ -138,26 +139,30 @@ enum OnscreenFrameRate {
         var updates: (any Cancellable)?
         // The photography layout replaces the viewport; the frame log follows the one in the window.
         func attach(_ view: WorkspaceARView) {
+            let mount = frames.advanceViewportGeneration()
             arView.renderCallbacks.postProcess = nil
             updates?.cancel()
             arView = view
             view.renderCallbacks.postProcess = { @Sendable context in
                 let now = CACurrentMediaTime()
-                let recording = frames.rendered(at: now, onMain: pthread_main_np() != 0)
+                let submission = frames.rendered(at: now, onMain: pthread_main_np() != 0, mount: mount)
                 if let blit = context.commandBuffer.makeBlitCommandEncoder() {
                     blit.copy(from: context.sourceColorTexture, to: context.targetColorTexture)
                     blit.endEncoding()
                 }
-                if recording {
-                    context.commandBuffer.addCompletedHandler { buffer in frames.completed(at: buffer.gpuEndTime, encodedAt: now) }
+                if let submission {
+                    context.commandBuffer.addCompletedHandler { buffer in
+                        frames.completed(at: buffer.gpuEndTime, encodedAt: now, submission: submission)
+                    }
                 }
             }
             updates = view.scene.subscribe(to: SceneEvents.Update.self) { @Sendable _ in
-                frames.updated(at: CACurrentMediaTime())
+                frames.updated(at: CACurrentMediaTime(), mount: mount)
             }
         }
         attach(arView)
         defer {
+            _ = frames.advanceViewportGeneration()
             updates?.cancel()
             arView.renderCallbacks.postProcess = nil
         }
@@ -175,7 +180,7 @@ enum OnscreenFrameRate {
             let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let process = processCPUSeconds()
             let fieldTexts = LiveCoordinateTextField.shownTextChanges, readoutTexts = LiveReadoutLabel.shownTextChanges
-            frames.begin()
+            frames.begin(at: start)
             busy.begin(at: start)
             driver.begin(at: start, step: step)
             try await Task.sleep(for: .seconds(measuredSeconds))
@@ -1091,8 +1096,16 @@ private final class PhotoDragLog {
 
 /// Frames the viewport rendered, written from RealityKit's render thread.
 private final class RenderLog: @unchecked Sendable {
+    struct Submission: Sendable {
+        let interval: UInt64
+        let mount: UInt64
+    }
+
     private let lock = NSLock()
     private var recording = false
+    private var interval: UInt64 = 0
+    private var mountGeneration: UInt64 = 0
+    private var startTime: Double = 0
     private var renders: [Double] = []
     private var gpuEnds: [Double] = []
     private var latencies: [Double] = []
@@ -1101,8 +1114,17 @@ private final class RenderLog: @unchecked Sendable {
 
     var renderThreadIsMain: Bool? { lock.withLock { firstThreadIsMain } }
 
-    func begin() {
+    func advanceViewportGeneration() -> UInt64 {
         lock.withLock {
+            mountGeneration &+= 1
+            return mountGeneration
+        }
+    }
+
+    func begin(at time: Double) {
+        lock.withLock {
+            interval &+= 1
+            startTime = time
             recording = true
             renders = []
             gpuEnds = []
@@ -1118,24 +1140,32 @@ private final class RenderLog: @unchecked Sendable {
         }
     }
 
-    func rendered(at time: Double, onMain: Bool) -> Bool {
+    func rendered(at time: Double, onMain: Bool, mount: UInt64) -> Submission? {
         lock.withLock {
+            guard mount == mountGeneration else { return nil }
             if firstThreadIsMain == nil { firstThreadIsMain = onMain }
-            if recording { renders.append(time) }
-            return recording
+            // A callback that entered before begin must not join its new interval just by waiting for the lock.
+            guard recording, time >= startTime else { return nil }
+            renders.append(time)
+            return Submission(interval: interval, mount: mount)
         }
     }
 
-    func completed(at gpuEnd: Double, encodedAt time: Double) {
+    func completed(at gpuEnd: Double, encodedAt time: Double, submission: Submission) {
         lock.withLock {
-            guard recording, gpuEnd > 0 else { return }
+            // GPU completion is a diagnostic sample, not a frame presentation.
+            guard recording, submission.interval == interval,
+                  submission.mount == mountGeneration, gpuEnd > 0 else { return }
             gpuEnds.append(gpuEnd)
             latencies.append(gpuEnd - time)
         }
     }
 
-    func updated(at time: Double) {
-        lock.withLock { if recording { updates.append(time) } }
+    func updated(at time: Double, mount: UInt64) {
+        lock.withLock {
+            guard recording, mount == mountGeneration, time >= startTime else { return }
+            updates.append(time)
+        }
     }
 }
 
