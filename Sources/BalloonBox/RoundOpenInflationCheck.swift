@@ -375,6 +375,22 @@ enum RoundOpenInflationCheck {
     }
 
     private static func cavity(of wall: ImportedRigidContact) -> (point: SIMD3<Double>, clearance: Double) {
+        // A step along an inward normal can exit through another fold.
+        // Check only candidates that improve the fit. The signed solid angle
+        // distinguishes a cavity from open space and a ring's through-hole.
+        func inside(_ point: SIMD3<Double>) -> Bool {
+            var halfAngle = 0.0
+            for index in wall.triangles.indices {
+                let face = wall[index]
+                let a = simd_normalize(face.a - point)
+                let b = simd_normalize(face.b - point)
+                let c = simd_normalize(face.c - point)
+                let denominator = 1 + simd_dot(a,b) + simd_dot(b,c) + simd_dot(c,a)
+                halfAngle += atan2(simd_dot(a,simd_cross(b,c)), denominator)
+            }
+            return abs(halfAngle) > .pi
+        }
+
         var best = (point: SIMD3<Double>.zero, clearance: 0.0)
         for face in stride(from: 0, to: wall.triangles.count, by: 7) {
             let t = wall[face]
@@ -383,7 +399,7 @@ enum RoundOpenInflationCheck {
                 let p = (t.a + t.b + t.c) / 3 - depth * outward
                 guard let hit = wall.sphereContact(at: p, radius: 0.2) else { continue }
                 let distance = 0.2 - hit.depth
-                if distance >= 0.8 * depth, distance > best.clearance { best = (p, distance) }
+                if distance >= 0.8 * depth, distance > best.clearance, inside(p) { best = (p, distance) }
             }
         }
         return best
