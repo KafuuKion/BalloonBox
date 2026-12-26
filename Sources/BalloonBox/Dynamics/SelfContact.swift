@@ -171,6 +171,7 @@ private struct FoldSolver {
     private var old: [V] = []
     private var epoch: UInt32 = 0
 
+    private var crossedPlane = false
     private var x: [V] = []
     private var h: [Double] = []
     private var inv: [Double] = []
@@ -382,6 +383,7 @@ private struct FoldSolver {
 
     mutating func solve(_ shells: [DynamicsShell], final: Bool, freePose: [[V]]?) {
         let separationOnly = freePose != nil
+        crossedPlane = false
         projected = 0
         unresolved = 0
         maxPenetration = 0
@@ -441,7 +443,9 @@ private struct FoldSolver {
             for index in pairs.indices {
                 resolve(index, measure: false, protect: separationOnly || sweep > 0, separationOnly: separationOnly)
             }
-            if separationOnly { closeFolds() }
+            // Repair a persistent crossing before the next rigid projection.
+            // A fold away from the tool can be under pressure too.
+            if final && sweep + 1 == limit && (separationOnly || crossedPlane) { closeFolds() }
             if projected == before { return }
         }
         guard final else { return }
@@ -454,41 +458,72 @@ private struct FoldSolver {
     // A rigid projection can drive a whole edge through a neighbouring
     // triangle even when the closest endpoint samples have switched sides.
     // Refit only the face tree at the coupled pose, excluding adjacent faces.
-    private mutating func closeFolds() {
-        let base = vertices + 1
-        var boxes = [ContactBounds](repeating: ContactBounds(.zero,.zero,.zero), count: faces-vertices)
-        for k in base...faces {
-            let left = nodes[k].left
-            if left < 0 {
-                let t = leaves[~left]
-                boxes[k-base] = ContactBounds(x[Int(t.x)],x[Int(t.y)],x[Int(t.z)])
-            } else {
-                boxes[k-base] = boxes[left-base].union(boxes[k-1-base])
-            }
+    private struct FaceNode {
+        let left: Int
+        var span = 0.0
+        var low = SIMD2<Double>.zero
+        var high = SIMD2<Double>.zero
+        var z = SIMD2<Double>.zero
+
+        @inline(__always)
+        func touches(_ other: Self) -> Bool {
+            let xy = simd_max(low-other.high,other.low-high)
+            let depth = z + SIMD2(other.z.y,other.z.x)
+            return simd_reduce_max(simd_max(xy,depth)) <= 0
         }
-        scan(faces,faces,boxes,base)
     }
 
-    private mutating func scan(_ i: Int, _ j: Int, _ boxes:[ContactBounds], _ base:Int) {
-        let l = nodes[i].left, r = nodes[j].left
+    // Reuse a tightly packed view of the material triangles, with the
+    // traversal metadata next to the coordinates used in every query.
+    private var endpoints: [FaceNode] = []
+
+    private mutating func closeFolds() {
+        if endpoints.isEmpty {
+            let base = vertices+1
+            endpoints = nodes[base...faces].map {
+                FaceNode(left: $0.left < 0 ? $0.left : $0.left-base)
+            }
+        }
+        for k in endpoints.indices {
+            let left = endpoints[k].left
+            if left < 0 {
+                let t = leaves[~left]
+                let b = ContactBounds(x[Int(t.x)],x[Int(t.y)],x[Int(t.z)])
+                endpoints[k].low = SIMD2(b.low.x,b.low.y)
+                endpoints[k].high = SIMD2(b.high.x,b.high.y)
+                endpoints[k].z = SIMD2(b.low.z,-b.high.z)
+            } else {
+                let a = endpoints[left], b = endpoints[k-1]
+                let low = simd_min(a.low,b.low), high = simd_max(a.high,b.high)
+                let z = simd_min(a.z,b.z)
+                endpoints[k].low = low
+                endpoints[k].high = high
+                endpoints[k].z = z
+                endpoints[k].span = simd_reduce_add(V(high.x-low.x,high.y-low.y,-z.y-z.x))
+            }
+        }
+        scan(endpoints.count-1,endpoints.count-1)
+    }
+
+    private mutating func scan(_ i: Int, _ j: Int) {
+        let a = endpoints[i], b = endpoints[j], l = a.left, r = b.left
         if i == j {
             guard l >= 0 else { return }
-            scan(l,l,boxes,base)
-            scan(l,i-1,boxes,base)
-            scan(i-1,i-1,boxes,base)
+            scan(l,l)
+            scan(l,i-1)
+            scan(i-1,i-1)
             return
         }
-        let a = boxes[i-base], b = boxes[j-base]
-        guard a.touches(b,0) else { return }
-        if l >= 0 && (r < 0 || simd_reduce_add(a.high-a.low)>simd_reduce_add(b.high-b.low)) {
-            scan(l,j,boxes,base)
-            scan(i-1,j,boxes,base)
+        guard a.touches(b) else { return }
+        if l >= 0 && (r < 0 || a.span > b.span) {
+            scan(l,j)
+            scan(i-1,j)
         } else if r >= 0 {
-            scan(i,r,boxes,base)
-            scan(i,j-1,boxes,base)
+            scan(i,r)
+            scan(i,j-1)
         } else {
             let u = leaves[~l], v = leaves[~r]
-            for k in 0..<3 where u[k]==v.x || u[k]==v.y || u[k]==v.z { return }
+            for k in 0..<3 where u[k] == v.x || u[k] == v.y || u[k] == v.z { return }
             separateFaces(u,v)
         }
     }
@@ -712,6 +747,7 @@ private struct FoldSolver {
             return
         }
         if !layers.isEmpty && projectPatch(a,d) { return }
+        if penetration >= hit.gap { crossedPlane = true }
         if protect && penetration >= hit.gap && protectSide(q,ee,start,n,thickness) {
             projected += 1
             return

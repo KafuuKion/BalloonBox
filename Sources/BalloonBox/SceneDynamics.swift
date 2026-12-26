@@ -161,7 +161,8 @@ struct SceneDynamicsInput: Sendable {
         }
         let id: UUID
         let source: Source
-        let pose: MembranePose
+        var pose: MembranePose
+        var startPose: MembranePose?
         let velocity: DynamicsPoint
         let angularVelocity: DynamicsPoint
         let size: DynamicsPoint
@@ -253,10 +254,17 @@ actor SceneDynamics {
         held.removeAll()
         loaded.removeAll()
         world = DynamicsWorld(floor: 0)
-        for item in input.items {
+        var initial = input.items
+        for index in initial.indices {
+            if let pose = initial[index].startPose {
+                initial[index].pose = pose
+                last[initial[index].id] = pose
+            }
+        }
+        for item in initial {
             if let body = item.body(inside: input.inside[item.id]) { world.add(body: body) }
         }
-        for item in input.items {
+        for item in initial {
             guard case let .wall(balloon, gas, _) = item.source, let asset = balloon.assetForDynamics(id: item.id) else { continue }
             let shell = asset.makeShell(air: gas.air)
             if let saved = balloon.dynamicsState, saved.air == gas.air, saved.positions.count == shell.positions.count {

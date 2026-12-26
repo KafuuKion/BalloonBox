@@ -351,7 +351,9 @@ final class SceneState {
     private(set) var importedSurfaceAnchorRevision = UUID()
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
-    @ObservationIgnored private(set) var simulationClockRevision = UUID()
+    @ObservationIgnored private(set) var simulationClockRevision = UUID() {
+        didSet { pendingDragOrigins.removeAll() }
+    }
     // Ready, detached render buffers are workspace state, independent of undo snapshots.
     @ObservationIgnored private var readyMembraneViewport: ImportedModel.PreparedMembraneViewport?
     private(set) var listSelectionIDs: Set<UUID> = []
@@ -2919,6 +2921,10 @@ final class SceneState {
         guard let object = workspaceObject(id) else { return }
         manipulatedID = id
         manipulationStart = RigidPlacement(object)
+        // A first drag can start and end before a new world receives its first tick.
+        if !paused, object.participatesInPhysics, pendingDragOrigins[id] == nil {
+            pendingDragOrigins[id] = object
+        }
         prepareRoundPadRefinement(for: object)
     }
 
@@ -2948,6 +2954,7 @@ final class SceneState {
 
     /// The published scene is the checkpoint. At most one step is in flight, so input
     /// always replaces the next intent rather than queuing stale mouse samples.
+    @ObservationIgnored private var pendingDragOrigins: [UUID: SceneObject] = [:]
     @ObservationIgnored private var dynamicsWorker: SceneDynamics?
     @ObservationIgnored private var dynamicsSources: [SceneObject] = []
     @ObservationIgnored private var dynamicsDocument: UUID?
@@ -2966,6 +2973,7 @@ final class SceneState {
             nextWorldTick = nil
             dynamicsWorker = nil
             dynamicsSources = []
+            pendingDragOrigins.removeAll()
             return false
         }
         guard dynamicsTask == nil else {
@@ -2984,15 +2992,25 @@ final class SceneState {
         dynamicsClock = clock
         dynamicsSources = active
         let drives = worldBalloonDrives(active)
-        let items = active.compactMap {
-            SceneDynamicsInput.Item($0, held: manipulatedID, force: activeOpenSurfaceForce(for: $0.id),
-                                    drive: drives[$0.id])
+        var placed = active
+        let items = active.indices.compactMap { index -> SceneDynamicsInput.Item? in
+            let object = active[index]
+            var item = SceneDynamicsInput.Item(object, held: manipulatedID, force: activeOpenSurfaceForce(for: object.id),
+                                              drive: drives[object.id])
+            // Classify sides and build contacts at the press pose, then sweep to the
+            // current intent in the same step. A running world already has that pose.
+            if reset, let start = pendingDragOrigins[object.id], Self.sameDynamicsSources([start], [object]) {
+                placed[index] = start
+                item?.startPose = MembranePose(start)
+            }
+            return item
         }
+        pendingDragOrigins.removeAll()
         var inside: [UUID: UUID] = [:]
         if reset {
-            for wall in active where wall.inflation != nil {
+            for wall in placed where wall.inflation != nil {
                 let saved = wall.kind.roundOpenBalloon?.dynamicsState?.inside ?? []
-                for prop in active where !prop.isBalloon && inside[prop.id] == nil {
+                for prop in placed where !prop.isBalloon && inside[prop.id] == nil {
                     let prior = saved.contains(prop.id)
                     let centreInside = PropRigidDynamics.isInside(prop, inflatable: wall)
                     if centreInside == prior {
