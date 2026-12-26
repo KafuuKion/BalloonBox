@@ -116,17 +116,16 @@ final class DynamicsContacts {
             // the resulting rigid frame, without exchanging momentum twice.
             if correctionPeak > 1e-8 && !meshes.isEmpty {
                 stabilizing = true
-                // A small lift can transfer a residual to another patch.
-                // Follow improving normal gaps until every face clears.
-                var last = Double.infinity
+                // A small lift can transfer a residual to another patch with
+                // a larger normal gap. Stop when no feature moved; the sweep
+                // budget still bounds the cost of incompatible supports.
                 for _ in 0..<16 {
                     let before = projected
                     correctionPeak = 0
                     for b in bodies where meshes[ObjectIdentifier(b)] != nil {
                         for s in shells { softPair(s,b,dt,false) }
                     }
-                    if before == projected || correctionPeak >= last { break }
-                    last = correctionPeak
+                    if before == projected { break }
                 }
                 stabilizing = false
             }
