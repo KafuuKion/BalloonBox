@@ -1,0 +1,25 @@
+Sources/BalloonBox/ImportedModel.swift
+  s_3dfdabfb74d881::t_d92537bc98e7fd 262,274-286,295
+Sources/BalloonBox/SceneDocumentPanels.swift
+  s_3dfdabfb74d881::t_d92537bc98e7fd 269
+Sources/BalloonBox/WorkspaceView.swift
+  s_3dfdabfb74d881::t_d92537bc98e7fd 1669
+Sources/BalloonBox/SceneState.swift
+  s_3dfdabfb74d881::t_d92537bc98e7fd 4562,4565-4567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "f28520b6fbd97d8f43590ad9c805edb9b362e6c9",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
