@@ -17,6 +17,7 @@ final class DynamicsMaterial {
     private var increment: [V]
     private var cachedAir: Double?
     private var compressed: [V]?
+    private var supportShare = 0.0
     private var load: [Int: V] = [:]
     private var loadStep = 0.0
     private var loadPins: [Bool] = []
@@ -76,6 +77,9 @@ final class DynamicsMaterial {
             if changed { gas.setReference(s) }
             let wasCompressed = compressed != nil
             compressed = BroadCompression.target(s, bodies: bodies, dt: dt, stiffnessPerMass: 0.024 * frequencySquared)
+            if compressed != nil && (changed || !wasCompressed) {
+                supportShare = Self.offsetMomentFraction(s)
+            }
             if changed || wasCompressed || compressed != nil {
                 let goal = compressed ?? s.reference
                 for k in edges.indices {
@@ -103,10 +107,44 @@ final class DynamicsMaterial {
         // Divide the implicit bulk correction between the material/contact sweeps.
         let scale = frequencySquared * h * (0.002 + 0.022 * taut) * gasShare * gasShare
         let fraction = 1 - pow(1 + scale, -1 / Double(sweeps))
-        if let d = DynamicsFit.direction(current: s.positions, reference: compressed ?? s.reference, weights: (s.attached || s.dragging) ? weights : s.mass) {
+        if var d = DynamicsFit.direction(current: s.positions, reference: compressed ?? s.reference, weights: (s.attached || s.dragging) ? weights : s.mass) {
+            // A broad contact already has a pose about the rim. For an
+            // eccentric shell, fitting that target as a free body again
+            // pulls an overhanging patch back through the edge of the tool.
+            if let support = compressed, s.attached || s.dragging, supportShare > 0 {
+                for i in d.indices {
+                    d[i] += supportShare * (support[i] - s.positions[i] - d[i])
+                }
+            }
             projectEdges(s, direction: d, h: h, fraction: fraction, taut: taut)
         }
         gas.project(s, dt: dt, iteration: iteration, bodies: bodies)
+    }
+
+    /// Parallel-axis contribution to the polar moment about the mouth.
+    /// Use the unloaded geometry at this gas amount. A ratio measured on the
+    /// dented mesh would amplify a small tilt even under a centred load.
+    private static func offsetMomentFraction(_ shell: DynamicsShell) -> Double {
+        let rim = shell.mouth, x = shell.reference
+        guard !rim.isEmpty else { return 0 }
+        let centre = rim.reduce(V.zero) { $0 + x[Int($1)] } / Double(rim.count)
+        var normal = V.zero
+        for i in rim.indices {
+            let a = x[Int(rim[i])] - centre
+            let b = x[Int(rim[(i + 1) % rim.count])] - centre
+            normal += simd_cross(a, b)
+        }
+        guard simd_length_squared(normal) > 0 else { return 0 }
+        let axis = simd_normalize(normal)
+        var first = V.zero, second = 0.0, mass = 0.0
+        for i in x.indices {
+            let r = simd_cross(x[i] - centre, axis)
+            let m = shell.mass[i]
+            first += m * r
+            second += m * simd_length_squared(r)
+            mass += m
+        }
+        return second > 0 ? simd_length_squared(first) / (mass * second) : 0
     }
 
     private func projectEdges(_ s: DynamicsShell, direction d: [V], h: Double,
