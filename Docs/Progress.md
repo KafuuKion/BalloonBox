@@ -2,7 +2,19 @@
 
 ## 当前接续
 
-12月26日21:01，最新验签版为`e28a09e`。继续核对密集折叠中膜面相交的深度和局部回弹。12月27日04:00前安全收尾。
+12月26日21:17，最新验签版为`41481e2`。下一步处理Treble近乎放空时的局部折层。12月27日04:00前安全收尾。
+
+## 12月26日21:17本机验签版
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-211407.l25hZ4/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-211407.l25hZ4/BalloonBox-0.1.0-macOS-arm64-20261226-211407.l25hZ4.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-211407.l25hZ4/build-receipt.txt>)。三族共用同一套物理计算。应用、Quick Look扩展、ZIP解包和归档文件校验通过。保留[眼孔受光改进](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/surface21/眼孔与上环对照.html>)并更新[放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/closure/放空与回充剖面.html>)。
+
+固定环形道具回充时，Round和Treble最大单帧位移分别降至14.66和15.85毫米。六组环形道具回充结束时未检出膜自身相交。Treble固定和自由放空时仍有392和19对相交。详见[实测、用时和改动](Fold-2026-12-26.md)及[人工验收](Manual-Acceptance.md)。
+
+## 12月26日21:04静态形态索引
+
+[云端静态形态目录](https://drive.google.com/file/d/1cQb-e7W-1I7hI0_FJQ8eWrhksnsQ9tJ_/view)和[机器索引](https://drive.google.com/file/d/1s6bGFfNTOJctRWIfMzRp6rqE3IvJ4W32/view)由云端任务同步。本机回读了[20:58的索引副本](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/static-index/BS3D-Current-Static-Art-20261226.verified.json)的28条记录，SHA256为`ed38a8e795f4f84fd3dec7d2e4ef142a5fe4e45e9046a6b6966a26de107e8b42`，与同步值相同。索引对应BalloonSpace 2D提交`815efb9`，七族各四态。19个静态形态已更新通过，5个沿用原形，Heart四态保留旧版。云端验收包括Round正常气量去横纹和Donut最大气量颈部加长14毫米。
+
+静态形态与充放气资料分别保留。Donut排空态在新索引中为打结，其他27态为解开。当前物理求解继续使用12月4日的三份解开态交接包，不能把打结静态图形作为解开态的气嘴边界。
 
 ## 12月26日21:01本机验签版
 
