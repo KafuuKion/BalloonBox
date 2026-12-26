@@ -2,7 +2,11 @@
 
 ## 当前接续
 
-12月26日20:37，本机最新验签版`53f1fd1`。继续分析环形道具回充时的局部回弹和膜自身相交，实验与签名版分开保存。12月27日04:00前安全收尾。
+12月26日21:01，最新验签版为`e28a09e`。继续核对密集折叠中膜面相交的深度和局部回弹。12月27日04:00前安全收尾。
+
+## 12月26日21:01本机验签版
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-205728.5oJSUf/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-205728.5oJSUf/BalloonBox-0.1.0-macOS-arm64-20261226-205728.5oJSUf.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-205728.5oJSUf/build-receipt.txt>)。沿用20:37版的通用物理计算和[放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/folds/53f1fd1/放空与回充剖面.html>)。[眼孔与上环对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/surface21/眼孔与上环对照.html>)包含五个气量和两种视角下的局部受光改进。Treble最大气量时眼孔右下方长褶的局部对比度由5.547降到4.119，运行时外壁背向对保持0，孔口右端仍有小尖角。应用与Quick Look扩展严格验签、ZIP解包回读和归档校验均通过。见[实测与性能](Fold-2026-12-26.md)和[人工验收](Manual-Acceptance.md)。
 
 ## 12月26日20:37本机验签版
 
