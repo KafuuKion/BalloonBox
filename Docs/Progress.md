@@ -2,7 +2,13 @@
 
 ## 当前接续
 
-12月26日22:10，本机最新验签版`e4ef2ea`。三族共用同一套物理计算。交接和已知余项见[折叠、受光和运行记录](Fold-2026-12-26.md)，实机观感与设备操作见[人工验收](Manual-Acceptance.md)。12月27日04:00前安全收尾。
+12月26日22:22，最新验签版`cfe3b43`。三族共用物理计算。详见[折叠、眼孔与拖动实测](Fold-2026-12-26.md)及[人工验收](Manual-Acceptance.md)。12月27日04:00前安全收尾。
+
+## 12月26日22:22本机验签版
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-221833.y8sTVE/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-221833.y8sTVE/BalloonBox-0.1.0-macOS-arm64-20261226-221833.y8sTVE.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-221833.y8sTVE/build-receipt.txt>)。应用与Quick Look扩展严格验签、ZIP解包及归档校验通过。[贴地横拖对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/contact25/贴地横拖对照.html>)可按帧比较实际接触。
+
+保留重开即拖动的起点，修复拖动自由环形道具时贴地膜片被两个接触面反复推回的问题。五组共100帧拖动、1322帧充放气，均无道具穿膜或换侧。原有三族环形道具直接放空和回充的1628帧记录、6次重开及57份状态文件与22:10版一致。Treble放空时仍有膜层自相交，密集折叠时更新较慢，眼孔右端仍有小尖角。
 
 ## 12月26日22:10本机验签版
 
