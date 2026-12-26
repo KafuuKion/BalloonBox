@@ -2,13 +2,21 @@
 
 ## 当前接续
 
-12月26日21:17，最新验签版为`41481e2`。下一步处理Treble近乎放空时的局部折层。12月27日04:00前安全收尾。
+12月26日22:10，本机最新验签版`e4ef2ea`。三族共用同一套物理计算。交接和已知余项见[折叠、受光和运行记录](Fold-2026-12-26.md)，实机观感与设备操作见[人工验收](Manual-Acceptance.md)。12月27日04:00前安全收尾。
+
+## 12月26日22:10本机验签版
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-220556.zZ9kmB/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-220556.zZ9kmB/BalloonBox-0.1.0-macOS-arm64-20261226-220556.zZ9kmB.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-220556.zZ9kmB/build-receipt.txt>)。应用、Quick Look扩展、ZIP解包及归档回读通过。[放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/resolved23/放空与回充剖面.html>)按本版更新。[眼孔与上环受光对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/surface21/眼孔与上环对照.html>)沿用同一显示算法。
+
+已修复部分充气保存重开后立即拖动导致的道具穿膜。三族24帧拖动、858帧充放气均通过，另测Treble在两次更新间按下再松手8次，全部抵达目标位置。
+
+直接读取应用中面，固定和自由环形道具回充到正常时，三族六份快照均未检出自相交。Treble直接放空时固定环和自由环分别有272、6对自相交。另测每次到目标后保持1秒，Treble自由环回充结束时的自相交由21:17版的227对降为0，固定环放空后保持1秒仍有214对。更早签名版及静态形态索引见下方。
 
 ## 12月26日21:17本机验签版
 
 [BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-211407.l25hZ4/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-211407.l25hZ4/BalloonBox-0.1.0-macOS-arm64-20261226-211407.l25hZ4.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-211407.l25hZ4/build-receipt.txt>)。三族共用同一套物理计算。应用、Quick Look扩展、ZIP解包和归档文件校验通过。保留[眼孔受光改进](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/surface21/眼孔与上环对照.html>)并更新[放空与回充剖面](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/closure/放空与回充剖面.html>)。
 
-固定环形道具回充时，Round和Treble最大单帧位移分别降至14.66和15.85毫米。六组环形道具回充结束时未检出膜自身相交。Treble固定和自由放空时仍有392和19对相交。详见[实测、用时和改动](Fold-2026-12-26.md)及[人工验收](Manual-Acceptance.md)。
+固定环形道具回充时，Round和Treble最大单帧位移分别降至14.66和15.85毫米。独立求解的六组回充结束快照未检出膜自身相交。直接采集应用中面后，Treble固定环回充结束有3对轻微相交，固定和自由放空时有320和19对。详见[实测、用时和改动](Fold-2026-12-26.md)及[人工验收](Manual-Acceptance.md)。
 
 ## 12月26日21:04静态形态索引
 
