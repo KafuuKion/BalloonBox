@@ -195,6 +195,7 @@ final class DynamicsContacts {
                 subset = fresh
             }
         }
+        var floorPlanes = [Int: V]()
         var next = 0, cursor = 0
         while next < s.triangles.count {
             if let subset {
@@ -261,7 +262,28 @@ final class DynamicsContacts {
                                 let tangent = V(n.x,0,n.z)
                                 let w = s.inverseMass[index], v = body.inverseMass
                                 let mobility = w * simd_length_squared(tangent) + v * n.y * n.y
-                                if v > 0 && mobility > 0 {
+                                if v == 0 && mobility > 0 {
+                                    // The tool follows its prescribed pose. If two faces
+                                    // press a point against the floor, slide along their
+                                    // common feasible wedge instead of undoing the first
+                                    // horizontal correction with the second.
+                                    let axis = simd_normalize(tangent)
+                                    var direction = axis
+                                    if let prior = floorPlanes[index], simd_dot(axis,prior) < 0 {
+                                        let edge = V(prior.z,0,-prior.x)
+                                        direction = simd_dot(edge,axis) < 0 ? -edge : edge
+                                    }
+                                    let rate = simd_dot(direction,tangent)
+                                    if rate > 0 {
+                                        // Stop at the end of the finite feature even
+                                        // when its supporting plane is nearly level.
+                                        let edge = shape.range(direction).y - simd_dot(point,direction) + thickness[k]
+                                        let step = min(max(0,edge),(depth - n.y*dy)/rate)
+                                        movement = direction * step
+                                        movement.y = dy
+                                        floorPlanes[index] = axis
+                                    }
+                                } else if v > 0 && mobility > 0 {
                                     let impulse = (depth - n.y * dy) / mobility
                                     movement = (impulse*w)*tangent
                                     movement.y = dy
