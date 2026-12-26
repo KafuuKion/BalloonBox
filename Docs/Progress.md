@@ -2,11 +2,11 @@
 
 ## 当前接续
 
-12月26日恢复本机物理续研，须在北京时间12月27日04:00前安全停工。
+12月26日本机首发已构建签名，构建基线为`9d77f35cfaf473d98996f7d1b1f043bc2ce8a02f`；新版[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/BalloonBox.app>)已持久留档，回执见[build-receipt.txt](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-162015.Nz7s2Q/build-receipt.txt>)。应用未启动。上一轮已验收水晶与高光，本轮7个产品源码差异未触及材质或摄影模块。完整设备验收见[人工验收](Manual-Acceptance.md)。
 
-- 已分别提交`18be90c`、`fff0aca`、`b7790c9`和`ba464f4`，覆盖预览/帧诊断、V17与hold-clear、灯光列表按键和按住拖动重采样。
-- native02保存副本、清空/故障注入与V17离屏验证通过；拖动同次按住换向和收敛时间改善为离屏结果。m1两族板压100秒未到MAX且保留压板；PhotoLightListControls未实测真实按键。
-- 实际界面成像与完整物理仍待验，round02与m3待续。基线、回执路径和BalloonSpace参考方向见[12月26日接续](Continuation-2026-12-26.md)。
+- drag03的66次输入中位偏差从0.298mm降至0.030mm；按住接触换向、首膜等待、松手收敛均为离屏数据，实际上屏还待验。Manual-Acceptance补充同次按住换向接触及两个灯控行按住Delete。
+- round03在0.15805L停止，未到D。m4fix压住Donut、Treble均达到MAX并持压4秒，但松板后未恢复；Treble末端残差0.19119N，即使done为真也未通过。
+- 下一步为round04/m6。发布包与持续接续的准确回执见[12月26日接续](Continuation-2026-12-26.md)。
 
 ## 2026-12-15本轮工作
 
