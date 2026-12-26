@@ -1,0 +1,19 @@
+Sources/BalloonBox/Dynamics/SelfContact.swift
+  s_3dfdabfb74d881::t_b1d092c439a839 81-83,133-134,140-161,352,365,380-381,387,394,505-506,517-522,524-539,651-652,657-663,667,682,690,705-710
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "756478e26c1152bcf13868598b54adc9f0f8412e",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
