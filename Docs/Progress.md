@@ -2,7 +2,15 @@
 
 ## 当前接续
 
-12月27日01:17，最新本机验签版`58d947d`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+12月27日01:34，最新本机验签版`d08da11`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+
+## 12月27日01:34单球保持与本机验收样例
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-013115.3uqANW/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-013115.3uqANW/BalloonBox-0.1.0-macOS-arm64-20261227-013115.3uqANW.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-013115.3uqANW/build-receipt.txt>)。本机临时签名，应用、Quick Look扩展及ZIP解包回读通过。
+
+- [三球同场充放气](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/三球同场充放气.bbproj>)、[清透粉](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/ClearPink.bbproj>)和[全部7份项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/>)替代下文历史项目。另一份构建已恢复18个对象和4张背景。原件须保留在本机可读取的位置。
+- 「保持当前气量」只影响选中气球，支持撤回与重做。气量与气体体积分列，额外显示道具的腔内占用。
+- 继续处理通用求解的密集折叠性能、Treble放空时局部自相交及最大态眼孔尖角。新几何显示候选独立保留。
 
 ## 12月27日01:12多球同时充放气
 
