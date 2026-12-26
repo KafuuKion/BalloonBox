@@ -259,6 +259,7 @@ struct ImportedModel: Equatable {
         let id: UUID
         let resource: SceneDocument.Resource
         let isLoaded: Bool
+        let isOpenBalloon: Bool
     }
 
     /// Match just the chosen directory and the original containing folder beside it.
@@ -270,7 +271,19 @@ struct ImportedModel: Equatable {
         func fingerprint(_ url: URL) async -> String? {
             let key = url.standardizedFileURL.resolvingSymlinksInPath()
             if let cached = fingerprints[key] { return cached }
-            let result = await resourceFingerprint(url)
+            let result: String?
+            if url.pathExtension.lowercased() == "zip" {
+                // OPEN identifies the four ordered endpoint payloads, independent of ZIP compression.
+                // Leave the folder scope active until the background read has finished.
+                let worker = Task.detached(priority: .userInitiated) {
+                    try OpenBalloonPackage.load(from: url).fingerprint
+                }
+                result = await withTaskCancellationHandler {
+                    try? await worker.value
+                } onCancel: { worker.cancel() }
+            } else {
+                result = await resourceFingerprint(url)
+            }
             fingerprints[key] = .some(result)
             return result
         }
@@ -279,7 +292,7 @@ struct ImportedModel: Equatable {
         for request in requests {
             try Task.checkCancellation()
             let resource = request.resource
-            guard (resource.filename as NSString).pathExtension.lowercased() == "usdz",
+            guard (resource.filename as NSString).pathExtension.lowercased() == (request.isOpenBalloon ? "zip" : "usdz"),
                   let expected = resource.sha256?.lowercased() else { continue }
             let previous = try? resource.resolve()
             if request.isLoaded, let previous {

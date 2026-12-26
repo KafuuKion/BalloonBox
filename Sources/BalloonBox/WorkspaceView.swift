@@ -1666,7 +1666,7 @@ struct BalloonWorkspaceView: View {
         do {
             guard let count = try await state.recoverModelOriginals(in: folder) else { return }
             if count == 0 {
-                sceneFileMessage = "未找到可恢复的唯一 USDZ 原件。"
+                sceneFileMessage = "未找到同名且内容指纹唯一匹配的USDZ原件或气球ZIP交接包。"
             } else {
                 if photography.showsPreview { photography.refresh() }
                 sceneFileMessage = "已恢复 \(count) 个对象的原件引用。保存项目后会记住新路径。"

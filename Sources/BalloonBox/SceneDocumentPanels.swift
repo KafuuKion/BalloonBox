@@ -266,7 +266,7 @@ enum SceneDocumentPanels {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.prompt = "查找原件"
-        panel.message = "请选择存放 USDZ 原件的文件夹。只采用文件名与内容指纹一致的唯一原件。"
+        panel.message = "请选择存放USDZ原件或缺失的充放气气球ZIP交接包的文件夹。只采用文件名与内容指纹一致的唯一原件。"
         return await selectedURL(from: panel)
     }
 

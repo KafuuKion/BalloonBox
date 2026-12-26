@@ -4559,10 +4559,12 @@ extension SceneState {
         return try await asyncEdit("从文件夹恢复原件") {
             let loaded = objects.compactMap { object -> ImportedModel.FolderRecoveryRequest? in
                 guard case .imported(let model) = object.kind, let resource = model.sceneResource else { return nil }
-                return .init(id: object.id, resource: resource, isLoaded: true)
+                return .init(id: object.id, resource: resource, isLoaded: true, isOpenBalloon: false)
             }
             let missing = unavailableResources.compactMap { object -> ImportedModel.FolderRecoveryRequest? in
-                object.resource.map { .init(id: object.id, resource: $0, isLoaded: false) }
+                object.resource.map {
+                    .init(id: object.id, resource: $0, isLoaded: false, isOpenBalloon: object.kind == .roundOpenBalloon)
+                }
             }
             let matches = try await ImportedModel.folderRecoveryCandidates(for: loaded + missing, in: folder)
             let originals = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0.resource) })
