@@ -1,0 +1,21 @@
+Sources/BalloonBox/SceneDynamics.swift
+  s_3dfdabfb74d881::t_22ffbcbc3dd964 260,267,310-311
+Sources/BalloonBox/OpenBalloonSurfaceForce.swift
+  s_3dfdabfb74d881::t_22ffbcbc3dd964 72-112,115,165-167,175,177,185,192-193,196-197,207,212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "8f4580f1a94b975444aba365d4377e97f32ca95c",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
