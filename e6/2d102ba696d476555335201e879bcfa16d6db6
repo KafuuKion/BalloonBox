@@ -1,0 +1,19 @@
+Sources/BalloonBox/Dynamics/Contacts.swift
+  s_3dfdabfb74d881::t_e471f103fe1c34 119-121,128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "e62d102ba696d476555335201e879bcfa16d6db6",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
