@@ -2,7 +2,14 @@
 
 ## 当前接续
 
-12月26日23:47，最新本机验签版`d4e19be`。三族共用物理计算。见[人工验收](Manual-Acceptance.md)、[接触与折叠实测](Fold-2026-12-26.md)、[三族新几何装载试验](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。12月27日04:00前安全收尾。
+12月27日00:06，最新本机验签版`c7c3e1c`。见[人工验收](Manual-Acceptance.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+
+## 12月27日00:06清透粉与本机验签版
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-000300.kc2PTU/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-000300.kc2PTU/BalloonBox-0.1.0-macOS-arm64-20261227-000300.kc2PTU.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-000300.kc2PTU/build-receipt.txt>)。本机临时签名。应用及Quick Look扩展严格验签、ZIP解包和归档回读通过。[四态对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/清透粉与原三色对照.html>)和[清透粉同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/ClearPink.bbproj>)。
+
+- 12月26日23:46用户已认可六族24态水晶方向，取代下文的待验收状态。新增「水晶乳胶（清透粉）」可选预设，原项目与默认透粉保留。三族同场已通过保存重开、撤销和重做。CPU与Metal四态比较，排空态有两个像素的通道差超过5/255。
+- 三族共用物理计算。密集折叠的两次换序比较和新几何对齐试验均保留在独立副本中。密集时求解仍慢，原Treble放空时折层有局部自相交，最大态眼孔有小尖角。新Treble候选的上环对齐还需兼顾旧缓存重绘差异。
 
 ## 12月26日23:47共用材料拟合压力项
 
