@@ -2,7 +2,13 @@
 
 ## 当前接续
 
-12月27日01:34，最新本机验签版`d08da11`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+12月27日01:40，最新本机验签版`f28520b`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+
+## 12月27日01:40批量恢复充放气交接包
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-013650.qgCw3D/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-013650.qgCw3D/BalloonBox-0.1.0-macOS-arm64-20261227-013650.qgCw3D.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-013650.qgCw3D/build-receipt.txt>)。本机临时签名，应用、Quick Look扩展及ZIP解包回读通过。
+
+「场景文件」的「从文件夹恢复原件…」一次找回缺失的气球ZIP和USDZ道具，整批可撤回。旧三球项目及气球与道具混合项目均已验证。已按原件指纹为本机正式应用补齐Donut和Treble的两份d12拟合缓存，共42267593字节，见[缓存回读](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/recovery51/cache.txt>)。[恢复方式和实测结果](Scene-Document.md#从文件夹找回气球交接包)。
 
 ## 12月27日01:34单球保持与本机验收样例
 
