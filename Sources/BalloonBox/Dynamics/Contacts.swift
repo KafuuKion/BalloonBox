@@ -116,12 +116,17 @@ final class DynamicsContacts {
             // the resulting rigid frame, without exchanging momentum twice.
             if correctionPeak > 1e-8 && !meshes.isEmpty {
                 stabilizing = true
-                for _ in 0..<3 {
+                // A small lift can transfer a residual to another patch.
+                // Follow improving normal gaps until every face clears.
+                var last = Double.infinity
+                for _ in 0..<16 {
                     let before = projected
+                    correctionPeak = 0
                     for b in bodies where meshes[ObjectIdentifier(b)] != nil {
                         for s in shells { softPair(s,b,dt,false) }
                     }
-                    if before == projected { break }
+                    if before == projected || correctionPeak >= last { break }
+                    last = correctionPeak
                 }
                 stabilizing = false
             }
@@ -209,7 +214,11 @@ final class DynamicsContacts {
             let start = ContactPrimitive(s.previous[i],s.previous[j],s.previous[k])
             func projectFace(_ tri: ContactPrimitive, _ q: ContactPrimitive, _ q0: ContactPrimitive,
                              _ feature: ContactObstacle) -> Bool {
-                if stabilizing && tri.separation(from: q,margin:0).gap >= 0 { return false }
+                if stabilizing {
+                    let separation = tri.separation(from: q, margin: 0)
+                    if separation.gap >= 0 { return false }
+                    correctionPeak = max(correctionPeak,-separation.gap)
+                }
                 guard var contact = tri.contact(from: q, before: start, previousBody: q0, margin: margin, planeOnly: true)
                 else { return false }
                 if let mesh, let face = feature.face {
@@ -242,7 +251,29 @@ final class DynamicsContacts {
                         guard s.inverseMass[index] > 0 && fraction == 1 else { continue }
                         var movement = depth * n
                         if let ground, movement.y < 0 {
-                            movement.y = max(movement.y,min(0,ground+thickness[k]-point.y))
+                            let dy = min(0,ground+thickness[k]-point.y)
+                            if movement.y < dy {
+                                movement.y = dy
+                                // The floor removes the vertical degree of freedom.
+                                // Close the outstanding gap with in-plane sliding
+                                // and, for a free prop, its vertical displacement.
+                                // Both corrections enter the geometric bias.
+                                let tangent = V(n.x,0,n.z)
+                                let w = s.inverseMass[index], v = body.inverseMass
+                                let mobility = w * simd_length_squared(tangent) + v * n.y * n.y
+                                if v > 0 && mobility > 0 {
+                                    let impulse = (depth - n.y * dy) / mobility
+                                    movement = (impulse*w)*tangent
+                                    movement.y = dy
+                                    let lift = -impulse * v * n.y
+                                    body.position.y += lift
+                                    body.bias.y += lift
+                                    if k < 2 {
+                                        shape = feature.primitive(previous: false)
+                                        support = shape.range(n).y
+                                    }
+                                }
+                            }
                         }
                         s.positions[index] += movement
                         s.bias[index] += movement

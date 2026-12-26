@@ -433,12 +433,15 @@ private struct FoldSolver {
         // During the final coupled contact iterations clear actual
         // side changes only. Sliding near a fold should not continually
         // pump a thickness offset back into a supporting rigid object.
-        let limit = final ? 3 : 1
+        let limit = final && !separationOnly ? 3 : 1
         for sweep in 0..<limit {
             refresh()
             if !attempted.isEmpty { attempted.removeAll(keepingCapacity: true) }
             let before = projected
-            for index in pairs.indices { resolve(index, measure: false, protect: separationOnly || (final && sweep >= 1), separationOnly: separationOnly) }
+            for index in pairs.indices {
+                resolve(index, measure: false, protect: separationOnly || sweep > 0, separationOnly: separationOnly)
+            }
+            if separationOnly { closeFolds() }
             if projected == before { return }
         }
         guard final else { return }
@@ -446,6 +449,93 @@ private struct FoldSolver {
         unresolved = 0
         maxPenetration = 0
         for index in pairs.indices { resolve(index, measure: true) }
+    }
+
+    // A rigid projection can drive a whole edge through a neighbouring
+    // triangle even when the closest endpoint samples have switched sides.
+    // Refit only the face tree at the coupled pose, excluding adjacent faces.
+    private mutating func closeFolds() {
+        let base = vertices + 1
+        var boxes = [ContactBounds](repeating: ContactBounds(.zero,.zero,.zero), count: faces-vertices)
+        for k in base...faces {
+            let left = nodes[k].left
+            if left < 0 {
+                let t = leaves[~left]
+                boxes[k-base] = ContactBounds(x[Int(t.x)],x[Int(t.y)],x[Int(t.z)])
+            } else {
+                boxes[k-base] = boxes[left-base].union(boxes[k-1-base])
+            }
+        }
+        scan(faces,faces,boxes,base)
+    }
+
+    private mutating func scan(_ i: Int, _ j: Int, _ boxes:[ContactBounds], _ base:Int) {
+        let l = nodes[i].left, r = nodes[j].left
+        if i == j {
+            guard l >= 0 else { return }
+            scan(l,l,boxes,base)
+            scan(l,i-1,boxes,base)
+            scan(i-1,i-1,boxes,base)
+            return
+        }
+        let a = boxes[i-base], b = boxes[j-base]
+        guard a.touches(b,0) else { return }
+        if l >= 0 && (r < 0 || simd_reduce_add(a.high-a.low)>simd_reduce_add(b.high-b.low)) {
+            scan(l,j,boxes,base)
+            scan(i-1,j,boxes,base)
+        } else if r >= 0 {
+            scan(i,r,boxes,base)
+            scan(i,j-1,boxes,base)
+        } else {
+            let u = leaves[~l], v = leaves[~r]
+            for k in 0..<3 where u[k]==v.x || u[k]==v.y || u[k]==v.z { return }
+            separateFaces(u,v)
+        }
+    }
+
+    @inline(never)
+    private mutating func separateFaces(_ u:T,_ v:T) {
+        let a = ContactPrimitive(x[Int(u.x)],x[Int(u.y)],x[Int(u.z)])
+        let b = ContactPrimitive(x[Int(v.x)],x[Int(v.y)],x[Int(v.z)])
+        let hit = a.separation(from:b, margin:0)
+        guard hit.gap < -1e-10 else { return }
+        let n = hit.n
+        var lo = a.range(n).x, hi = b.range(n).y
+        var upper = Double.infinity, lower = -Double.infinity
+        let ids = SIMD8<Int32>(u.x,u.y,u.z,v.x,v.y,v.z,0,0)
+        var offset = SIMD8<Double>.zero
+        for k in 0..<6 {
+            let i = Int(ids[k])
+            let radius = min(h[i],-hit.gap) * 0.5
+            let value = simd_dot(x[i],n) + (k<3 ? -radius : radius)
+            offset[k] = value
+            if k<3 { lo = min(lo,value) } else { hi = max(hi,value) }
+            if inv[i] > 0 { continue }
+            if k<3 { upper = min(upper,value) } else { lower = max(lower,value) }
+        }
+        guard upper >= lower else { return }
+        for _ in 0..<12 {
+            let mid = 0.5*(lo+hi)
+            var sum = 0.0
+            for k in 0..<6 {
+                let i = Int(ids[k]), delta = mid-offset[k]
+                if inv[i] > 0 { sum += (k<3 ? max(0,delta):min(0,delta)) / inv[i] }
+            }
+            if sum>0 { hi=mid } else { lo=mid }
+        }
+        let plane = max(lower,min(upper,(lo+hi)*0.5))
+        let prior = ContactPrimitive(old[Int(u.x)],old[Int(u.y)],old[Int(u.z)])
+        let priorB = ContactPrimitive(old[Int(v.x)],old[Int(v.y)],old[Int(v.z)])
+        let biasFraction = min(1,max(0,priorB.range(n).y-prior.range(n).x)/(-hit.gap))
+        for k in 0..<6 {
+            let i = Int(ids[k])
+            guard inv[i]>0 else { continue }
+            let dx = plane-offset[k]
+            let move = (k<3 ? max(0,dx):min(0,dx))*n
+            x[i] += move
+            bias[i] += biasFraction*move
+        }
+        projected += 1
     }
 
     /// Only a real swept contact can start a patch. Near equal pressure,
