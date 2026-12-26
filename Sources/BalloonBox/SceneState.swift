@@ -840,14 +840,17 @@ final class SceneState {
         guard let old = objects[index].inflation, old != inflation else { return }
         // Only elapsed time collected for this pump direction belongs to it.
         let oldDelta = old.target - old.air, newDelta = inflation.target - inflation.air
-        if oldDelta == 0 || newDelta == 0 || oldDelta.sign != newDelta.sign { nextWorldTick = nil }
+        if oldDelta == 0 || newDelta == 0 || oldDelta.sign != newDelta.sign {
+            if dynamicsTask != nil && oldDelta != 0 { interruptedPumps.insert(id) }
+            nextWorldTick?.volume[id] = 0
+            if nextWorldTick?.volume.values.contains(where: { $0 > 0 }) != true { nextWorldTick = nil }
+        }
         objects[index].inflation = inflation
     }
 
     func setInflationRate(_ rate: Double, for id: UUID) {
         guard let index = objects.firstIndex(where: { $0.id == id }), objects[index].inflation != nil,
               rate.isFinite, rate > 0, objects[index].inflation?.rate != rate else { return }
-        nextWorldTick = nil
         objects[index].inflation?.rate = rate
     }
 
@@ -2977,15 +2980,34 @@ final class SceneState {
     @ObservationIgnored private var dynamicsDocument: UUID?
     @ObservationIgnored private var dynamicsClock: UUID?
     @ObservationIgnored private(set) var dynamicsTask: Task<Void, Never>?
-    @ObservationIgnored private var nextWorldTick: Float?
+    // A busy worker accumulates time once for the scene, but flow separately
+    // for each pump. An edit must not erase another balloon's elapsed time.
+    private struct WorldTick {
+        var duration: Float = 0
+        var volume: [UUID: Double] = [:]
+
+        @MainActor mutating func append(_ delta: Float, from active: [SceneObject]) {
+            let end = min(duration + delta, Float(SimulationClockView.longestUpdate))
+            guard end > duration else { return }
+            for object in active {
+                guard let gas = object.inflation, gas.air != gas.target else { continue }
+                volume[object.id, default: 0] += gas.rate * Double(end - duration)
+            }
+            duration = end
+        }
+    }
+    @ObservationIgnored private var nextWorldTick: WorldTick?
+    // A release followed immediately by a new press may restore the old
+    // target. The old step still predates that press.
+    @ObservationIgnored private var interruptedPumps = Set<UUID>()
     private var unavailableShell: (document: UUID, object: UUID)?
 
     private func stopShellAfterPlacement(_ object: SceneObject) {
         object.kind.roundOpenBalloon?.stopDynamics()
     }
 
-    private func advanceWorld(by delta: Float) -> Bool {
-        let active = objects.filter(\.participatesInPhysics)
+    private func advanceWorld(by delta: Float, interval: WorldTick? = nil) -> Bool {
+        var active = objects.filter(\.participatesInPhysics)
         guard active.contains(where: { $0.inflation != nil }) else {
             nextWorldTick = nil
             dynamicsWorker = nil
@@ -2996,8 +3018,17 @@ final class SceneState {
         guard dynamicsTask == nil else {
             // Merge elapsed display time, not intent. There is one pending update,
             // using the same interruption budget as the display clock, never a frame queue.
-            nextWorldTick = min((nextWorldTick ?? 0) + delta, Float(SimulationClockView.longestUpdate))
+            var tick = nextWorldTick ?? WorldTick()
+            tick.append(delta, from: active)
+            nextWorldTick = tick
             return true
+        }
+        interruptedPumps.removeAll(keepingCapacity: true)
+        if let interval {
+            for i in active.indices {
+                let amount = interval.volume[active[i].id] ?? 0
+                active[i].inflation?.rate = amount / Double(delta)
+            }
         }
         let document = openedDocumentRevision
         let clock = simulationClockRevision
@@ -3048,19 +3079,20 @@ final class SceneState {
         dynamicsTask = Task { [weak self] in
             let result = await worker.step(input)
             guard let self else { return }
+            var replay: WorldTick?
             defer {
                 self.dynamicsTask = nil
-                let next = self.nextWorldTick
-                self.nextWorldTick = nil
-                if let next, !self.isPaused, self.documentOperationDepth == 0,
+                let next = replay ?? self.nextWorldTick
+                if replay == nil { self.nextWorldTick = nil }
+                if let next, !self.workspaceHidden, !self.isPaused, self.documentOperationDepth == 0,
                    self.openedDocumentRevision == document, self.simulationClockRevision == clock {
-                    _ = self.advanceWorld(by: next)
+                    _ = self.advanceWorld(by: next.duration, interval: next)
                 }
             }
             guard self.dynamicsWorker === worker, !self.isPaused, self.documentOperationDepth == 0,
                   self.openedDocumentRevision == document, self.simulationClockRevision == clock,
                   Self.sameDynamicsSources(active, self.objects.filter(\.participatesInPhysics)),
-                  self.canPublishDynamics(result, from: active, items: items)
+                  self.canPublishDynamics(result, from: active, items: items, delta: delta, replay: &replay)
             else {
                 self.dynamicsWorker = nil
                 return
@@ -3087,7 +3119,7 @@ final class SceneState {
     /// Stop and reverse apply to the gas the user actually saw. An older in-flight
     /// step must not change that quantity after the button was released.
     private func canPublishDynamics(_ result: SceneDynamicsResult, from submitted: [SceneObject],
-                                    items: [SceneDynamicsInput.Item]) -> Bool {
+                                    items: [SceneDynamicsInput.Item], delta: Float, replay: inout WorldTick?) -> Bool {
         let drives = worldBalloonDrives(submitted)
         for item in items {
             if item.balloonBody != nil {
@@ -3101,16 +3133,33 @@ final class SceneState {
             }
             if case let .wall(_, _, force) = item.source, force != activeOpenSurfaceForce(for: item.id) { return false }
         }
+        var superseded = false
         for previous in submitted {
             guard let current = objectStorage.first(where: { $0.id == previous.id }),
-                  previous.fixed == current.fixed else { return false }
-            if previous.inflation != current.inflation {
-                // Sliding a target farther in the same direction may keep a step that
-                // fits the new interval. A reversal or release discards the old step.
-                guard let gas = current.inflation, gas.air == previous.inflation?.air,
-                      gas.rate == previous.inflation?.rate, let next = result.walls[current.id]?.state.air,
-                      Self.isBetween(next, gas.air, gas.target) else { return false }
+                  previous.fixed == current.fixed, previous.inflation?.air == current.inflation?.air else { return false }
+            // A rate change affects future time. Keep the completed step if
+            // it still fits between the displayed gas and the latest target.
+            if let gas = current.inflation, let old = previous.inflation,
+               old.target != gas.target || interruptedPumps.contains(previous.id) {
+                let next = result.walls[current.id]?.state.air
+                    ?? GasFlow.advance(old.air, target: old.target, rate: old.rate, dt: Double(delta))
+                if next != gas.air && (interruptedPumps.contains(previous.id) || !Self.isBetween(next, gas.air, gas.target)) {
+                    superseded = true
+                }
             }
+        }
+        if superseded {
+            // Contacts couple the objects. Recompute from the last published
+            // state, carrying only flow still requested in the same direction.
+            var tick = WorldTick(duration: delta)
+            for before in submitted {
+                guard let old = before.inflation, old.air != old.target, old.rate > 0, !interruptedPumps.contains(before.id),
+                      let gas = objectStorage.first(where: { $0.id == before.id })?.inflation,
+                      gas.air != gas.target, (old.target - old.air).sign == (gas.target - gas.air).sign else { continue }
+                tick.volume[before.id] = old.rate * Double(delta)
+            }
+            if !tick.volume.isEmpty { replay = tick }
+            return false
         }
         return true
     }
@@ -3153,7 +3202,8 @@ final class SceneState {
         for i in updated.indices {
             guard let gas = updated[i].inflation, gas.air != gas.target, updated[i].participatesInPhysics,
                   !result.snapshot.shells.contains(where: { $0.id == updated[i].id }) else { continue }
-            let next = GasFlow.advance(gas.air, target: gas.target, rate: gas.rate, dt: dt)
+            guard let old = submitted.first(where: { $0.id == updated[i].id })?.inflation else { continue }
+            let next = GasFlow.advance(old.air, target: old.target, rate: old.rate, dt: dt)
             updated[i].kind.roundOpenBalloon?.publishDynamics(nil)
             publishAir(next, at: i)
         }
