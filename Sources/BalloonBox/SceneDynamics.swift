@@ -37,6 +37,16 @@ struct SceneShellState: Codable, Equatable, Sendable {
         let bounds = ContactBounds(low: low, high: high)
         // Include room for the cubic lobes beyond the control cage.
         let padding = 0.25 * simd_reduce_max(high - low) + (thickness.max() ?? 0)
+        // Where a material triangle is supported by the floor, bind the
+        // display mesh to that plane before fitting the adjacent tool.
+        var ground: SIMD4<Double>?
+        if let floor = world.floor {
+            let axis = inverse.act([0, 1, 0]), offset = origin.y - floor
+            let bottom = positions.reduce(Double.infinity) { min($0, simd_dot(axis,$1) + offset) }
+            if bottom >= 0 && bottom <= (thickness.max() ?? 0) * 0.5 {
+                ground = SIMD4(axis,offset)
+            }
+        }
         var nearby = [SurfaceContact]()
         for body in bodies {
             let centre = inverse.act(body.position - origin)
@@ -48,7 +58,7 @@ struct SceneShellState: Codable, Equatable, Sendable {
                 contact = SurfaceContact(centre: centre, half: half, rotation: simd_normalize(inverse * body.rotation).vector)
             case .mesh:
                 if let hierarchy = world.contactMesh(for: body), body.radius > 0 {
-                    let query = SurfaceMeshQuery(body: body, hierarchy: hierarchy, origin: origin, inverse: inverse)
+                    let query = SurfaceMeshQuery(body: body, hierarchy: hierarchy, origin: origin, inverse: inverse, ground: ground)
                     if bounds.touches(query.region, padding) { queries.append(query) }
                 }
                 continue
@@ -382,9 +392,22 @@ actor SceneDynamics {
             }
             state.peerPlanes = peerPlanes[shell.id]
             let queries = state.captureSurfaceContacts(world, origin: shell.position, inverse: local)
+            if let plane = queries.first?.ground {
+                state.peerPlanes = (state.peerPlanes ?? []) + [plane]
+            }
             let mesh = asset.mesh(state.localFrame(id: shell.id, scale: balloon.volumeScale, fixed: shell.fixed),
                                   contacts: state.surfaceContacts ?? [], peerPlanes: state.peerPlanes ?? [],
                                   queries: queries, capture: { state.meshPatch = $0 })
+            // The rim can be held well above the floor while another part
+            // of the same wall touches down. Preserve intentional placements
+            // below the floor, and bound only the drawing's overshoot.
+            if state.supportPlane == nil, let floor = world.floor {
+                let up = local.act([0, 1, 0]), h = shell.position.y - floor
+                if mesh.positions.contains(where: { simd_dot(up, DynamicsPoint($0)) + h < 0 }),
+                   shell.positions.allSatisfy({ $0.y >= floor }) {
+                    state.supportPlane = SIMD4(up, h)
+                }
+            }
             var wall = SceneWall(state: state, mesh: mesh)
             if !shell.fixed && !shell.dragging, let body = world.shells.first(where: { $0.id == shell.id }),
                let motion = DynamicsFit.rigidMotion(shell.velocities, current: shell.positions, weights: body.mass) {

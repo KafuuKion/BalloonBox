@@ -189,18 +189,26 @@ struct AssetSurface: Sendable {
             }
         }
         var creaseBounds = contacts
+        var offsets = [Float]()
         if let meshPatch, meshPatch.stride == stride {
-            for sample in meshPatch.samples { mid[sample.index] = sample.middle }
+            for sample in meshPatch.samples {
+                mid[sample.index] = sample.middle
+                if let offset = sample.clearance {
+                    if offsets.isEmpty { offsets = Array(repeating: .infinity, count: stride) }
+                    offsets[sample.index] = Float(offset)
+                }
+            }
             creaseBounds += meshPatch.creaseBounds
         } else if !queries.isEmpty {
-            let patch = fitMeshes(&mid, walls: walls, nodes: nodes, triangles: triangles, queries: queries)
+            let patch = fitMeshes(&mid, walls: walls, nodes: nodes, triangles: triangles, queries: queries, offsets: &offsets)
             creaseBounds += patch.creaseBounds
             capture(patch)
         }
         let directions = ShellOpenFit.vertexNormals(mid, faces)
         for i in 0..<stride where starts[i] != starts[i + 1] {
             let n = SIMD3<Float>(directions[i])
-            let p = SIMD3<Float>(mid[i]), half = n * (0.5 * walls[i])
+            let radius = 0.5 * walls[i]
+            let p = SIMD3<Float>(mid[i]), half = n * (offsets.isEmpty ? radius : min(radius,offsets[i]))
             positions[i] = p + half
             positions[i + stride] = p - half
             normals[i] = n
@@ -299,6 +307,7 @@ struct SurfaceMeshPatch: Codable, Equatable, Sendable {
     struct Sample: Codable, Equatable, Sendable {
         let index: Int
         let middle: DynamicsPoint
+        var clearance: Double? = nil
     }
     let stride: Int
     let samples: [Sample]
@@ -307,12 +316,13 @@ struct SurfaceMeshPatch: Codable, Equatable, Sendable {
 
     var valid: Bool {
         stride > 0 && samples.count <= stride && samples.allSatisfy {
-            $0.index >= 0 && $0.index < stride && simd_length_squared($0.middle).isFinite
+            $0.index >= 0 && $0.index < stride && simd_length_squared($0.middle).isFinite &&
+                ($0.clearance.map { $0.isFinite && $0 >= 0 } ?? true)
         } && creaseBounds.allSatisfy(\.valid)
     }
 
     func scaled(by s: Double) -> Self {
-        Self(stride: stride, samples: samples.map { Sample(index: $0.index, middle: s * $0.middle) },
+        Self(stride: stride, samples: samples.map { Sample(index: $0.index, middle: s * $0.middle, clearance: $0.clearance.map { s * $0 }) },
              creaseBounds: creaseBounds.map { $0.scaled(by: s) })
     }
 }
@@ -324,6 +334,7 @@ struct SurfaceMeshQuery {
     let hierarchy: ContactMesh
     let origin: V
     let inverse: simd_quatd
+    let ground: SIMD4<Double>?
 
     var bound: SurfaceContact {
         SurfaceContact(centre: inverse.act(body.position - origin), half: V(repeating: body.radius), rotation: nil)
@@ -397,7 +408,7 @@ private extension AssetSurface {
     }
 
     func fitMeshes(_ mid: inout [V], walls: [Float], nodes: [V], triangles: [T],
-                   queries: [SurfaceMeshQuery]) -> SurfaceMeshPatch {
+                   queries: [SurfaceMeshQuery], offsets: inout [Float]) -> SurfaceMeshPatch {
         let bounds = queries.map(\.bound)
         // A physical crossing must stay observable, including after an edit.
         // Do not project against an obstacle that cuts the material cage.
@@ -414,6 +425,34 @@ private extension AssetSurface {
         let linear = referenceSurface(mid, nodes: nodes, triangles: triangles,
                                       region: ContactBounds(low: region.low - pad, high: region.high + pad))
         let original = mid
+
+        // Where the wall lies between the floor and a mesh face, the
+        // material triangles already supply a common feasible surface.
+        // Keep their incident fan on the linear subdivision instead of
+        // pushing a curved interpolant back and forth between obstacles.
+        var certified = [Bool]()
+        if let plane = first.ground {
+            let up = V(plane.x,plane.y,plane.z)
+            var height = [Double](repeating:0,count:stride)
+            for i in mid.indices { height[i] = simd_dot(linear[i],up) + plane.w }
+            var contact = [Bool](repeating:false,count:stride)
+            for t in contactFaces {
+                let a = Int(t.x), b = Int(t.y), c = Int(t.z)
+                let h = min(height[a],height[b],height[c])
+                if h <= half {
+                    contact[a]=true;contact[b]=true;contact[c]=true
+                }
+            }
+            if !splits.isEmpty && nodes.count+splits.count == stride {
+                for (i,s) in splits.enumerated() {
+                    contact[nodes.count+i] = contact[Int(s.x)] && contact[Int(s.y)]
+                }
+            }
+            certified = contact
+            for i in mid.indices where contact[i] {
+                mid[i] = linear[i]
+            }
+        }
 
         // Test the complete display triangle, starting at its unrounded
         // material position. A small feature can sit between all vertices,
@@ -452,9 +491,27 @@ private extension AssetSurface {
                     for corner in 0..<3 {
                         let index = Int(t[corner])
                         guard starts[index] != starts[index + 1] else { continue }
+                        if !certified.isEmpty && certified[index] { continue }
                         let gap = simd_dot(points[index], n) - support
                         if gap < h[corner] - 1e-10 {
-                            points[index] += (h[corner] - gap) * n
+                            var step = (h[corner] - gap) * n
+                            if let plane = first.ground {
+                                let up = V(plane.x,plane.y,plane.z)
+                                let headroom = simd_dot(points[index],up) + plane.w - h[corner]
+                                let cosine = simd_dot(n,up)
+                                if headroom + simd_dot(step,up) < 0 {
+                                    let axis = n - cosine * up
+                                    let d = simd_length_squared(axis)
+                                    let shortfall = h[corner] - gap + cosine * headroom
+                                    step = -headroom * up
+                                    if d > 0 && shortfall > 0 {
+                                        let direction = axis / sqrt(d)
+                                        let end = obstacle.range(direction).y - simd_dot(points[index],direction) + h[corner]
+                                        step += min(max(0,end),shortfall / sqrt(d))*direction
+                                    }
+                                }
+                            }
+                            points[index] += step
                             changedAt[index] = pass + 1
                             changed = true
                         }
@@ -478,14 +535,15 @@ private extension AssetSurface {
                 }
             }
         }
+        let base = mid
         let chords = nearby(contactFaces, mid)
         var moved = false
         for i in active.indices {
             if project(chords[i], active[i], &mid, 0) { moved = true }
         }
         if moved {
-            let delta = contactNodes.map { mid[$0] - original[$0] }
-            for i in interpolated {
+            let delta = contactNodes.map { mid[$0] - base[$0] }
+            for i in interpolated where certified.isEmpty || !certified[i] {
                 var shift = V.zero
                 for k in range(i) { shift += weights[k] * delta[Int(indices[k])] }
                 mid[i] += shift
@@ -500,9 +558,34 @@ private extension AssetSurface {
             }
             if !changed { break }
         }
+        // The physical middle can be clear while the normal offset is
+        // wider than the available gap. Bound the optical interfaces
+        // without changing the material thickness or pressure.
+        if !certified.isEmpty {
+            offsets = Array(repeating: .infinity, count: stride)
+            for k in active.indices {
+                for t in chords[k] + samples[k] {
+                    let a = Int(t.x), b = Int(t.y), c = Int(t.z)
+                    guard certified[a] || certified[b] || certified[c] else { continue }
+                    let f = ContactPrimitive(mid[a],mid[b],mid[c])
+                    let margin = 0.5 * max(walls[a],walls[b],walls[c])
+                    let reserve = 2 * Float(simd_reduce_max(simd_abs(f.centre))).ulp
+                    let limit = Double(margin + reserve)
+                    active[k].visit(f.bounds,limit) { obstacle, _ in
+                        let gap = f.separation(from: obstacle, margin:limit).gap
+                        guard gap >= 0, gap < limit else { return }
+                        let reach = max(0,Float(gap)-reserve)
+                        for j in [a,b,c] { offsets[j] = min(offsets[j],reach) }
+                    }
+                }
+            }
+        }
         var patch = [SurfaceMeshPatch.Sample]()
-        for i in mid.indices where mid[i] != original[i] {
-            patch.append(.init(index: i, middle: mid[i]))
+        for i in mid.indices {
+            let cap = !offsets.isEmpty && offsets[i] < walls[i] * 0.5 ? Double(offsets[i]) : nil
+            if mid[i] != original[i] || cap != nil {
+                patch.append(.init(index: i, middle: mid[i], clearance: cap))
+            }
         }
         return SurfaceMeshPatch(stride: stride, samples: patch, creaseBounds: bounds)
     }
