@@ -343,7 +343,7 @@ enum PropRigidDynamics {
     }
 
     /// Use the same finite colliders and depth tolerance as the rigid step.
-    /// In a paused placement both bodies stay put until the user clears the pair.
+    /// Overlapping fixed tools remain at the edited pose and are highlighted too.
     static func propPenetrations(in objects: [SceneObject]) -> Set<UUID> {
         let props = objects.compactMap { object -> (id: UUID, body: Body)? in
             guard !object.isBalloon, object.supportsFixing,
@@ -351,13 +351,11 @@ enum PropRigidDynamics {
             return (object.id, body)
         }
         var affected: Set<UUID> = []
-        for index in props.indices where props[index].body.isMovableProp {
+        for index in props.indices {
             let (id, body) = props[index]
-            for other in props.indices {
+            for other in props.indices where other > index {
                 let (obstacleID, obstacle) = props[other]
-                // The rigid step visits each pair of free props only once.
-                guard !obstacle.isMovableProp || other > index,
-                      let hit = contact(body, obstacle) else { continue }
+                guard let hit = contact(body, obstacle) else { continue }
                 // The solver publishes positions as Float. A settled contact
                 // can round just beyond its solved depth at the stored pose.
                 let centres = simd_max(simd_abs(body.position), simd_abs(obstacle.position))

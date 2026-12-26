@@ -174,6 +174,8 @@ final class PhotoPreviewDelivery {
     struct SimulationSample {
         private let avatarPoses: [UUID]
         private let membraneGeometry: UUID
+        private let openRevisions: [UUID: Int]
+        let openSurfaces: [UUID: PhotoMesh]
         let objects: [SceneObject]
         let avatars: [VRMPhotoSubject]
 
@@ -185,10 +187,22 @@ final class PhotoPreviewDelivery {
             avatars = vrm.subjects
             avatarPoses = avatars.map(\.poseID)
             objects = scene.objects
+            // A pressure release changes the geometry even at constant gas and pose.
+            // Keep this immutable sample paired with its original rigid transforms until rendering.
+            var revisions = [UUID: Int](), surfaces = [UUID: PhotoMesh]()
+            for object in objects {
+                guard let balloon = object.kind.roundOpenBalloon, let air = object.inflation?.air else { continue }
+                let sample = balloon.viewportSample(air: air)
+                revisions[object.id] = sample.revision
+                surfaces[object.id] = sample.dentMesh
+            }
+            openRevisions = revisions
+            openSurfaces = surfaces
         }
 
         func matchesRenderedContent(_ other: SimulationSample) -> Bool {
-            membraneGeometry == other.membraneGeometry && avatarPoses == other.avatarPoses &&
+            membraneGeometry == other.membraneGeometry && openRevisions == other.openRevisions &&
+                avatarPoses == other.avatarPoses &&
                 objects.elementsEqual(other.objects) { a, b in
                     a.id == b.id && a.kind == b.kind && a.name == b.name && a.size == b.size &&
                         a.position == b.position && a.rotationDegrees == b.rotationDegrees && a.inflation?.air == b.inflation?.air
@@ -418,7 +432,7 @@ final class PhotoPreviewDelivery {
                                     revision: Revision) throws -> (PhotoBackground.RenderRequest, PhotoPreviewSize) {
         let request = try photography.prepareRender(objects: sample.objects, mode: .preview,
             avatars: sample.avatars, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces)
+            importedMembranes: scene.importedMembraneSurfaces, openSurfaces: sample.openSurfaces)
         return (request, Self.dragSize(revision, native: request.nativeSize))
     }
 
@@ -497,7 +511,7 @@ final class PhotoPreviewDelivery {
                              camera: WorkspaceCamera) throws -> PhotoBackground.RenderRequest {
         try photography.prepareRender(objects: sample.objects, mode: photography.renderMode,
             avatars: sample.avatars, workspaceCamera: camera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces)
+            importedMembranes: scene.importedMembraneSurfaces, openSurfaces: sample.openSurfaces)
     }
 
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,

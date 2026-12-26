@@ -102,16 +102,18 @@ enum WorkspaceSurfacePicker {
         let direction = inverse.act(direction)
         // Pad the bounds for rounding in translated and rotated imports.
         let padding = simd_reduce_max(simd_abs(origin)).ulp * 8
-        let halfSize = object.size / 2 + SIMD3<Float>(repeating: padding)
+        let wall = object.kind.roundOpenBalloon?.dynamicsBounds
+        let lower = (wall?.lower ?? -object.size / 2) - padding
+        let upper = (wall?.upper ?? object.size / 2) + padding
         var near = minimum
         var far = maximum
         for axis in 0..<3 {
             if direction[axis] == 0 {
-                if abs(origin[axis]) > halfSize[axis] { return false }
+                if origin[axis] < lower[axis] || origin[axis] > upper[axis] { return false }
                 continue
             }
-            let start = (-halfSize[axis] - origin[axis]) / direction[axis]
-            let end = (halfSize[axis] - origin[axis]) / direction[axis]
+            let start = (lower[axis] - origin[axis]) / direction[axis]
+            let end = (upper[axis] - origin[axis]) / direction[axis]
             near = max(near, min(start, end))
             far = min(far, max(start, end))
             if near > far { return false }

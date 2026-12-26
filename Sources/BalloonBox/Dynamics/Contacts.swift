@@ -1,0 +1,417 @@
+import Foundation
+import simd
+
+/// Position-level unilateral constraints. Each endpoint maps the same contact displacement
+/// impulse into nodal displacements or rigid translation and rotation, never into both.
+final class DynamicsContacts {
+    typealias V = DynamicsPoint
+    private let selfContact = DynamicsSelfContact()
+    private var meshes: [ObjectIdentifier: ContactMesh] = [:]
+    private var correctionPeak = 0.0
+    private var ground: Double?
+    private struct Pair: Hashable { let a, b: UUID }
+    private var placementChanged = true
+    private var checkedFolds = false
+    private var easing: [Pair: Double] = [:]
+    func recheckPlacement() { placementChanged = true }
+
+    /// Only overlaps present in the edited pose get a short separation interval.
+    /// The instantaneous velocity constraint remains active throughout that interval.
+    private func separationFraction(_ key: Pair, _ a0: ContactPrimitive,
+                                    _ b0: ContactPrimitive, _ dt: Double) -> Double {
+        if placementChanged && easing[key] == nil && a0.separation(from: b0,margin: 0).gap < 0 {
+            easing[key] = 0.24
+        }
+        guard let remaining = easing[key] else { return 1 }
+        return min(1,dt/remaining)
+    }
+    private(set) var projected = 0
+    private(set) var unresolved = 0
+    private(set) var maxPenetration = 0.0
+    var hasActivity: Bool {
+        projected != 0 || unresolved != 0 || (checkedFolds && selfContact.unresolved != 0)
+    }
+
+    func begin(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double) {
+        ground = floor
+        checkedFolds = false
+        if placementChanged { easing.removeAll(keepingCapacity: true) }
+        else if !easing.isEmpty { easing = easing.compactMapValues { $0 > dt ? $0-dt : nil } }
+        if !meshes.isEmpty {
+            meshes = meshes.filter { id,_ in bodies.contains { ObjectIdentifier($0) == id } }
+        }
+        for b in bodies {
+            if case .mesh(let vertices,let triangles) = b.shape, meshes[ObjectIdentifier(b)] == nil {
+                meshes[ObjectIdentifier(b)] = ContactMesh(vertices: vertices,triangles: triangles)
+            }
+        }
+        projected = 0
+        unresolved = 0
+        maxPenetration = 0
+    }
+
+    func projectExternal(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double) {
+        solve(shells, bodies, floor, dt, audit: false)
+        placementChanged = false
+    }
+
+    func project(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double, iteration: Int) {
+        projectExternal(shells: shells, bodies: bodies, floor: floor, dt: dt)
+        checkedFolds = true
+        selfContact.project(shells: shells, dt: dt, iteration: iteration)
+        projected += selfContact.projected
+    }
+
+    func finish(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double) {
+        if checkedFolds && (selfContact.projected > 0 || selfContact.unresolved > 0) {
+            selfContact.project(shells: shells, dt: dt, iteration: -1)
+            projected += selfContact.projected
+        }
+        if !bodies.isEmpty || floor != nil {
+            // A closing fold can push a node back through its prop. Resolve the coupled
+            // prop and floor support to convergence without re-fitting unrelated folds.
+            var last = Double.infinity
+            for pass in 0..<6 {
+                correctionPeak = 0
+                solve(shells, bodies, floor, dt, audit: false)
+                if let floor {
+                    for b in bodies where b.inverseMass > 0 { b.support(on: floor, dt: dt) }
+                }
+                if correctionPeak < 1e-8 || (pass > 1 && correctionPeak >= last) { break }
+                last = correctionPeak
+            }
+            solve(shells, bodies, floor, dt, audit: true)
+        }
+        if checkedFolds {
+            unresolved += selfContact.unresolved
+            maxPenetration = max(maxPenetration,selfContact.maxPenetration)
+        }
+    }
+
+    private func report(_ depth: Double) {
+        if depth > 1e-8 { unresolved += 1 }
+        maxPenetration = max(maxPenetration,depth)
+    }
+
+    private func solve(_ shells: [DynamicsShell], _ bodies: [DynamicsBody], _ floor: Double?,
+                       _ dt: Double, audit: Bool) {
+        for i in bodies.indices {
+            let a = bodies[i]
+            for j in (i+1)..<bodies.count {
+                let b = bodies[j]
+                if a.inverseMass == 0 && b.inverseMass == 0 { continue }
+                rigidPair(a,b,dt,audit)
+            }
+            for shell in shells { softPair(shell,a,dt,audit) }
+        }
+        guard let floor else { return }
+        for s in shells {
+            for i in s.positions.indices where s.inverseMass[i] > 0 {
+                let level = floor+0.5*s.thickness[i]
+                let depth = level-s.positions[i].y
+                if depth <= 0 { continue }
+                if audit { report(depth); continue }
+                correctionPeak = max(correctionPeak,depth)
+                var slip = s.positions[i]-s.previous[i]
+                slip.y = 0
+                let oldDepth = min(depth,max(0,level-s.previous[i].y))
+                let friction = min(1,0.45*(depth-oldDepth)/max(1e-15,simd_length(slip)))
+                s.positions[i] += V(0,depth,0)-friction*slip
+                s.bias[i].y += oldDepth
+                projected += 1
+            }
+        }
+    }
+
+    private func softPair(_ s: DynamicsShell, _ body: DynamicsBody, _ dt: Double, _ audit: Bool) {
+        let pair = Pair(a: s.id,b: body.id)
+        let mesh = meshes[ObjectIdentifier(body)]
+        let obstacle = ContactObstacle(body: body,face: nil)
+        let old = mesh == nil ? obstacle.primitive(previous: true) : nil
+        var current = mesh == nil ? obstacle.primitive(previous: false) : nil
+        if let q = current, let previous = old, q.form == .box, body.inverseMass == 0,
+           !placementChanged, easing[pair] == nil,
+           solveBroadFace(s,body,q,previous,dt,audit) { return }
+        var region = current.map { $0.bounds.union(old!.bounds) }
+        let movable = body.inverseMass > 0
+        for t in s.triangles {
+            let i = Int(t.x), j = Int(t.y), k = Int(t.z)
+            let a = s.positions[i], b = s.positions[j], c = s.positions[k]
+            let thickness = V(s.thickness[i],s.thickness[j],s.thickness[k])*0.5
+            let margin = simd_reduce_max(thickness)
+            let before = ContactBounds(s.previous[i],s.previous[j],s.previous[k])
+            let sweep = ContactBounds(a,b,c).union(before)
+            if let region, !sweep.touches(region,margin) { continue }
+            let start = ContactPrimitive(s.previous[i],s.previous[j],s.previous[k])
+            func projectFace(_ tri: ContactPrimitive, _ q: ContactPrimitive, _ q0: ContactPrimitive) -> Bool {
+                guard var contact = tri.contact(from: q, before: start, previousBody: q0, margin: margin, planeOnly: q.form == .box)
+                else { return false }
+                let fraction = separationFraction(pair,start,q0,dt)
+                if fraction < 1 && contact.gap < 0 {
+                    // An edited pose has no incident sweep. If the closest exit would
+                    // invert the wall, use its oriented side, including internal props.
+                    var side = simd_cross(start.edge(0),start.edge(1))
+                    if body.inside != s.id { side = -side }
+                    if simd_dot(side,contact.n) < 0 && simd_length_squared(side) > 1e-28 {
+                        let n = simd_normalize(side)
+                        contact.n = n
+                        contact.gap = tri.range(n).x-q.range(n).y
+                        contact.point = tri.support(-n,near: q.support(n,near: tri.centre))
+                    }
+                }
+                if q.form == .box {
+                    // A straddling edge can keep cutting a box after the nearest point was
+                    // corrected. Constrain all incident nodes behind the separating plane.
+                    let n = contact.n
+                    var support = q.range(n).y
+                    var active = false
+                    for k in 0..<3 {
+                        let point = tri.frame[k]
+                        let depth = thickness[k]+support-simd_dot(n,point)
+                        if depth <= 1e-12 { continue }
+                        if audit { report(depth); continue }
+                        var w = V.zero
+                        w[k] = 1
+                        resolve(.membrane(s,t,w),.rigid(body,point-body.position),n,depth,dt,fraction)
+                        // A floor reaction can move the box more than the film. The next
+                        // corner of this face must see its updated supporting plane.
+                        if movable { support = obstacle.primitive(previous: false).range(n).y }
+                        active = true
+                    }
+                    return active
+                }
+                let w = tri.weights(contact.point)
+                let depth = simd_dot(w,thickness)-contact.gap
+                if depth <= 1e-12 { return false }
+                if audit { report(depth); return false }
+                resolve(.membrane(s,t,w),.rigid(body,contact.point-body.position),contact.n,depth,dt,fraction)
+                return true
+            }
+            if let mesh {
+                mesh.visit(sweep,margin: margin,body: body) { face in
+                    let part = ContactObstacle(body: body,face: face)
+                    let tri = ContactPrimitive(s.positions[i],s.positions[j],s.positions[k])
+                    _ = projectFace(tri,part.primitive(previous: false),part.primitive(previous: true))
+                }
+            } else if projectFace(ContactPrimitive(a,b,c),current!,old!), movable {
+                current = obstacle.primitive(previous: false)
+                region = current!.bounds.union(old!.bounds)
+            }
+        }
+    }
+
+    /// If the entire swept membrane fits inside the footprint of a fixed box face,
+    /// that face is a plane. Each vertex then needs a single independent constraint.
+    private func solveBroadFace(_ s: DynamicsShell, _ body: DynamicsBody, _ box: ContactPrimitive,
+                                _ old: ContactPrimitive, _ dt: Double, _ audit: Bool) -> Bool {
+        guard body.previousRotation.vector == body.rotation.vector else { return false }
+        var lo = V(repeating: .infinity), hi = -lo
+        let rotation = box.frame.transpose
+        for i in s.positions.indices {
+            let a = rotation*(s.positions[i]-box.centre)
+            let b = rotation*(s.previous[i]-old.centre)
+            lo = simd_min(lo,simd_min(a,b))
+            hi = simd_max(hi,simd_max(a,b))
+        }
+        let reach = simd_max(-lo,hi)
+        for k in 0..<3 {
+            let u = (k+1)%3, v = (k+2)%3
+            guard reach[u] <= box.half[u], reach[v] <= box.half[v],
+                  lo[k] >= 0 || hi[k] <= 0 else { continue }
+            let n = lo[k] >= 0 ? box.frame[k] : -box.frame[k]
+            let support = simd_dot(n,box.centre)+box.half[k]
+            for i in s.positions.indices {
+                let p = s.positions[i]
+                let depth = support+0.5*s.thickness[i]-simd_dot(p,n)
+                if depth <= 1e-12 { continue }
+                if audit { report(depth); continue }
+                let t = DynamicsTriangle(repeating: Int32(i))
+                resolve(.membrane(s,t,V(1,0,0)),.rigid(body,p-body.position),n,depth,dt)
+            }
+            return true
+        }
+        return false
+    }
+
+    private func rigidPair(_ a: DynamicsBody, _ b: DynamicsBody, _ dt: Double, _ audit: Bool) {
+        let reach = a.radius+b.radius
+        let path = simd_length(a.position-a.previousPosition)+simd_length(b.position-b.previousPosition)
+        if simd_length_squared(a.position-b.position) > (reach+path)*(reach+path) { return }
+        let mesh = meshes[ObjectIdentifier(b)]
+        if mesh == nil && meshes[ObjectIdentifier(a)] != nil {
+            rigidPair(b,a,dt,audit)
+            return
+        }
+        for x in ContactObstacle.parts(a) {
+            let oldP = x.primitive(previous: true)
+            let sweep = oldP.bounds.union(x.primitive(previous: false).bounds)
+            func projectPair(_ face: DynamicsTriangle?) {
+                let y = ContactObstacle(body: b,face: face)
+                let p = x.primitive(previous: false), q = y.primitive(previous: false)
+                let oldQ = y.primitive(previous: true)
+                guard sweep.touches(q.bounds.union(oldQ.bounds),0),
+                      let c = p.contact(from: q, before: oldP, previousBody: oldQ, margin: 0),
+                      c.gap < 0 else { return }
+                if audit { report(-c.gap); return }
+                let fraction = separationFraction(Pair(a: a.id,b: b.id),oldP,oldQ,dt)
+                resolve(.rigid(a,c.point-a.position),.rigid(b,c.point-b.position),c.n,-c.gap,dt,fraction)
+            }
+            if let mesh { mesh.visit(sweep,margin: 0,body: b) { projectPair($0) } }
+            else { projectPair(nil) }
+        }
+    }
+
+    private enum Endpoint {
+        case membrane(DynamicsShell,DynamicsTriangle,V)
+        case rigid(DynamicsBody,V)
+
+        var travel: V {
+            switch self {
+            case let .membrane(s,t,w):
+                let a = Int(t.x), b = Int(t.y), c = Int(t.z)
+                return w.x*(s.positions[a]-s.previous[a]) + w.y*(s.positions[b]-s.previous[b])
+                    + w.z*(s.positions[c]-s.previous[c])
+            case let .rigid(b,r):
+                return b.position-b.previousPosition+r-b.previousRotation.act(b.rotation.inverse.act(r))
+            }
+        }
+
+        func inverseMass(_ n: V) -> Double {
+            switch self {
+            case let .membrane(s,t,w):
+                let inverse = V(s.inverseMass[Int(t.x)],s.inverseMass[Int(t.y)],s.inverseMass[Int(t.z)])
+                let mobility = w*inverse
+                // Avoid the singular lever when the contact lies almost entirely on pins.
+                return simd_reduce_min(inverse) == 0 ? simd_reduce_max(mobility) : simd_dot(w,mobility)
+            case let .rigid(b,r):
+                if b.inverseMass == 0 { return 0 }
+                let moment = simd_cross(r,n)
+                return b.inverseMass+simd_dot(moment,b.inverseInertia*moment)
+            }
+        }
+
+        func apply(_ movement: V, bias: V, dt: Double) {
+            switch self {
+            case let .membrane(s,t,w):
+                for k in 0..<3 where w[k] > 0 {
+                    let i = Int(t[k])
+                    let scale = w[k]*s.inverseMass[i]
+                    s.positions[i] += scale*movement
+                    s.bias[i] += scale*bias
+                }
+            case let .rigid(b,r):
+                let impulse = (movement-bias)/dt
+                b.contactImpulse += impulse
+                b.contactAngularImpulse += simd_cross(r,impulse)
+                guard b.inverseMass > 0 else { return }
+                let inertia = b.inverseInertia
+                b.position += b.inverseMass*movement
+                b.bias += b.inverseMass*bias
+                let angular = inertia*simd_cross(r,movement)
+                b.angularBias += inertia*simd_cross(r,bias)
+                let angle = simd_length(angular)
+                if angle > 1e-14 {
+                    b.rotation = simd_normalize(simd_quatd(angle: angle,axis: angular/angle)*b.rotation)
+                }
+            }
+        }
+    }
+
+    private func resolve(_ a: Endpoint, _ b: Endpoint, _ n: V, _ gapDepth: Double,
+                         _ dt: Double, _ fraction: Double = 1) {
+        let total = a.inverseMass(n)+b.inverseMass(n)
+        guard total > 0 else { return }
+        let relative = a.travel-b.travel
+        let normal = simd_dot(relative,n)
+        // The remaining overlap is measured from the preceding pose, so visiting
+        // a contact several times cannot compound its scheduled correction.
+        let previous = max(0,gapDepth+normal)
+        let depth = gapDepth-(1-fraction)*previous
+        guard depth > 1e-12 else { return }
+        correctionPeak = max(correctionPeak,depth)
+        let old = min(depth,previous*fraction)
+        if n.y < 0, let ground, case let .membrane(s,t,w) = a,
+           case let .rigid(body,_) = b, body.inverseMass > 0 {
+            // Eliminate vertical motion of the nodes supported by the ground. Solving
+            // the two normals separately would push the film straight back into the box.
+            let inv = V(s.inverseMass[Int(t.x)],s.inverseMass[Int(t.y)],s.inverseMass[Int(t.z)])
+            let dy = V(ground + 0.5*s.thickness[Int(t.x)] - s.positions[Int(t.x)].y,
+                       ground + 0.5*s.thickness[Int(t.y)] - s.positions[Int(t.y)].y,
+                       ground + 0.5*s.thickness[Int(t.z)] - s.positions[Int(t.z)].y)
+            let vertical = w*inv*n.y
+            var locked = V.zero
+            var impulse = depth/total
+            for _ in 0..<3 {
+                var changed = false
+                for k in 0..<3 where vertical[k] < 0 && locked[k] == 0 && impulse*vertical[k] < dy[k] {
+                    locked[k] = 1
+                    changed = true
+                }
+                if !changed { break }
+                let freeMass = total - n.y*simd_dot(locked*w,vertical)
+                impulse = (depth - n.y*simd_dot(locked*w,dy))/freeMass
+            }
+            if impulse > depth/total {
+                let fraction = old/depth
+                let normalMove = n*impulse
+                // Sliding friction along the common tangent preserves both normal gaps.
+                var tangent = V(n.z,0,-n.x)
+                if simd_length_squared(tangent) < 1e-24 { tangent = V(relative.x,0,relative.z) }
+                var move = normalMove
+                if simd_length_squared(tangent) > 1e-24 {
+                    tangent = simd_normalize(tangent)
+                    let slip = simd_dot(tangent,relative)
+                    let friction = min(0.4*impulse*(1-fraction),abs(slip)/(a.inverseMass(tangent)+b.inverseMass(tangent)))
+                    move -= tangent*(slip < 0 ? -friction : friction)
+                }
+                for k in 0..<3 where vertical[k] < 0 {
+                    let i = Int(t[k]), scale = w[k]*inv[k]
+                    var delta = scale*move, offset = scale*fraction*normalMove
+                    if locked[k] > 0 {
+                        delta.y = dy[k]
+                        offset.y = min(max(0,dy[k]),max(0,ground+0.5*s.thickness[i]-s.previous[i].y))
+                    }
+                    s.positions[i] += delta
+                    s.bias[i] += offset
+                }
+                b.apply(-move,bias: -fraction*normalMove,dt: dt)
+                projected += 1
+                return
+            }
+        }
+        let bias = n*(old/total)
+        var movement = n*(depth/total)
+        let slip = relative-normal*n
+        let length = simd_length(slip)
+        if length > 1e-12 && old < depth {
+            let tangent = slip/length
+            let friction = min(0.4*(depth-old)/total,length/(a.inverseMass(tangent)+b.inverseMass(tangent)))
+            movement -= tangent*friction
+        }
+        a.apply(movement,bias: bias,dt: dt)
+        b.apply(-movement,bias: -bias,dt: dt)
+        projected += 1
+    }
+}
+
+private struct ContactObstacle {
+    let body: DynamicsBody
+    let face: DynamicsTriangle?
+
+    static func parts(_ body: DynamicsBody) -> [Self] {
+        if case .mesh(_,let faces) = body.shape { return faces.map { Self(body: body,face: $0) } }
+        return [Self(body: body,face: nil)]
+    }
+
+    func primitive(previous: Bool) -> ContactPrimitive {
+        let p = previous ? body.previousPosition : body.position
+        let r = previous ? body.previousRotation : body.rotation
+        switch body.shape {
+        case .sphere(let radius): return ContactPrimitive(centre: p,radius: radius)
+        case .box(let half): return ContactPrimitive(centre: p,rotation: r,half: half)
+        case .mesh(let v,_):
+            let t = face!
+            return ContactPrimitive(p+r.act(v[Int(t.x)]),p+r.act(v[Int(t.y)]),p+r.act(v[Int(t.z)]))
+        }
+    }
+}

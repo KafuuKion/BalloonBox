@@ -38,6 +38,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // version. A scene without them keeps its earlier version and bytes.
     private static let freeBalloonDynamicsVersion = 22
     private static let openSurfaceForceVersion = 23
+    private static let dynamicsVersion = 24
 
     private struct ObliquePayloadPresence: Decodable {
         struct Press: Decodable {
@@ -457,6 +458,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let objectID: UUID
             let air: Double
             let nodes: Data
+            // V24 stores the live shell in place of the legacy wall projection.
+            var dynamics: SceneShellState?
+
+            init(objectID: UUID, dynamics: SceneShellState) {
+                self.objectID = objectID
+                air = dynamics.air
+                nodes = Data()
+                frozenFloor = nil
+                self.dynamics = dynamics
+            }
+
             // A photography-only balloon can be moved after leaving physics. Its saved floor
             // correction is in membrane coordinates, independent of its new scene placement.
             let frozenFloor: SIMD4<Double>?
@@ -487,6 +499,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
             }
 
             fileprivate var isValid: Bool {
+                if let state = dynamics {
+                    return nodes.isEmpty && frozenFloor == nil && air == state.air &&
+                        !state.positions.isEmpty && state.valid(count: state.positions.count) &&
+                        Set(state.inside).count == state.inside.count
+                }
                 if let floor = drawingFloor {
                     let n = floor.normal
                     let lengthSquared = n.x * n.x + n.y * n.y + n.z * n.z
@@ -559,6 +576,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         fileprivate func isValid(for objects: [Object]) -> Bool {
             guard anchorsMatchSources(in: objects), heldPadsMatchSources(in: objects) else { return false }
             let kinds = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.kind) })
+            let airByID = Dictionary(uniqueKeysWithValues: objects.compactMap { object in
+                object.inflation.map { (object.id, $0.air) }
+            })
+            for wall in openWalls ?? [] {
+                guard let state = wall.dynamics else { continue }
+                guard airByID[wall.objectID] == state.air,
+                      state.inside.allSatisfy({ kinds[$0]?.isBalloon == false }) else { return false }
+            }
             let freeBodies = Set(objects.filter { !$0.fixed }.map(\.id))
             let imported = importedMembranes ?? []
             let doublePresses = importedDoublePresses ?? []
@@ -887,7 +912,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion ||
                 version == Self.avatarSurfaceAnchorsVersion || version == Self.combinedCheckpointVersion ||
                 version == Self.genericBalloonSurfaceVersion || version == Self.freeBalloonDynamicsVersion ||
-                version == Self.openSurfaceForceVersion else {
+                version == Self.openSurfaceForceVersion || version == Self.dynamicsVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -1026,6 +1051,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
                                         checkpoint: Checkpoint?) -> Int {
+        if checkpoint?.openWalls?.contains(where: { $0.dynamics != nil }) == true { return dynamicsVersion }
         if checkpoint?.openSurfaceForces?.isEmpty == false { return openSurfaceForceVersion }
         if usesFreeBalloonDynamics(objects: objects, checkpoint: checkpoint) { return freeBalloonDynamicsVersion }
         if usesGenericBalloonSurface(objects: objects, checkpoint: checkpoint) { return genericBalloonSurfaceVersion }

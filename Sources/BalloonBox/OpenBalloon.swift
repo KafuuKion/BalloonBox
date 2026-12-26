@@ -69,6 +69,46 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     private var dentBases: [(air: Double, base: ShellDent.Base, drawing: DentDrawing)] = []
     /// The dent the scene shows, the newest dent solved (the next solve starts from it), and the newest request with
     /// its outcome once solved.
+    // Reuse fitted curves and stencils when the user stops the pump, pauses,
+    // repositions a tool or undoes an edit. They depend only on source and scale.
+    private var dynamicsAsset: (id: UUID, asset: AssetShell)?
+    func assetForDynamics(id: UUID) -> AssetShell? {
+        if let cached = lock.withLock({ dynamicsAsset }), cached.id == id { return cached.asset }
+        guard let asset = AssetShell(self, id: id) else { return nil }
+        lock.withLock { dynamicsAsset = (id, asset) }
+        return asset
+    }
+
+    private var committed: SceneWall?
+    private var committedContact: ImportedRigidContact?
+    var dynamicsState: SceneShellState? { lock.withLock { committed?.state } }
+    var dynamicsBounds: (lower: SIMD3<Float>, upper: SIMD3<Float>)? {
+        lock.withLock { committed.map { ($0.lower, $0.upper) } }
+    }
+
+    /// Publish one immutable mesh for inspection, photography, hit testing and the viewport.
+    func publishDynamics(_ wall: SceneWall?) {
+        lock.withLock {
+            committed = wall
+            committedContact = nil
+            shownDent = nil
+            shownKey = nil
+            shownTools = []
+            dentRevision &+= 1
+        }
+    }
+
+    /// Leaving physics keeps the deformed shape but ends all motion, including
+    /// the per-node momentum which is absent from the editor's rigid velocity fields.
+    func stopDynamics() {
+        lock.withLock {
+            guard let count = committed?.state.velocities.count else { return }
+            committed?.state.velocities = Array(repeating: .zero, count: count)
+            committed?.velocity = .zero
+            committed?.angularVelocity = .zero
+        }
+    }
+
     private var shownDent: Dent?
     private var lastDent: ShellDent.Dent?
     private var shownTools: [UUID] = []
@@ -201,6 +241,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     }
 
     func gasReadout(air: Double) -> (volume: Double, pressure: Double)? {
+        if let state = dynamicsState, state.air == air { return (state.volume, state.pressure) }
         if let dent = lock.withLock({ shownDent }), dent.air == air, dent.surfaceForce != nil, !dent.draped {
             return (dent.result.volume * volumeScale, dent.result.pressure)
         }
@@ -249,14 +290,17 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
 
     /// Both walls in object space (Y up, metres, mouth at `mouth`), dented when the shown dent is at this gas.
     func mesh(air: Double) -> PhotoMesh? {
-        if let dented = lock.withLock({ shownDent?.air == air ? shownDent?.mesh : nil }) { return dented }
+        if let mesh = viewportSample(air: air).dentMesh { return mesh }
         return undentedMesh(air: air)
     }
 
     /// A viewport can use a dent immediately. If it needs to build an undented mesh, this revision
     /// belongs to the same selection of the display source and can be checked after that work.
     func viewportSample(air: Double) -> (revision: Int, dentMesh: PhotoMesh?) {
-        lock.withLock { (dentRevision, shownDent?.air == air ? shownDent?.mesh : nil) }
+        lock.withLock {
+            if let committed, committed.state.air == air { return (dentRevision, committed.mesh) }
+            return (dentRevision, shownDent?.air == air ? shownDent?.mesh : nil)
+        }
     }
 
     /// Both walls at `air` without a dent.
@@ -346,6 +390,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     func builtContactSurface(air: Double, useShownDent: Bool = true) -> ImportedRigidContact? {
         lock.withLock {
             contactWanted = true
+            if useShownDent, let committed, committed.state.air == air {
+                if committedContact == nil { committedContact = contactTopology.surface(of: committed.mesh) }
+                return committedContact
+            }
             if useShownDent, let shownDent, shownDent.air == air { return shownDent.contact }
             return recentContacts.last(where: { $0.air == air })?.surface
         }
@@ -621,15 +669,18 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let dent: Dent?
         let key: [Double]?
         var tools: [UUID] = []
+        var dynamics: SceneWall? = nil
     }
 
-    var shownWall: ShownWall { lock.withLock { ShownWall(dent: shownDent, key: shownKey, tools: shownTools) } }
+    var shownWall: ShownWall { lock.withLock { ShownWall(dent: shownDent, key: shownKey, tools: shownTools, dynamics: committed) } }
 
     /// Shows `wall` again (undo, redo, a reopened project; BB-D52), and the next solve starts from it, as from the dent
     /// it was: a wall wrapping a prop inside keeps it inside. A solve still running for the state left is not shown.
     func restore(_ wall: ShownWall) {
         lock.withLock {
-            if shownDent != nil || wall.dent != nil { dentRevision &+= 1 }
+            if shownDent != nil || wall.dent != nil || committed != nil || wall.dynamics != nil { dentRevision &+= 1 }
+            committed = wall.dynamics
+            committedContact = nil
             shownDent = wall.dent
             shownKey = wall.key
             shownTools = wall.tools

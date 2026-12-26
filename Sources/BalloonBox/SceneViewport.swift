@@ -792,7 +792,7 @@ final class WorkspaceARView: ARView {
     private func updateInflation(of object: SceneObject) {
         guard let visual = roundOpenVisuals[object.id], let air = object.inflation?.air,
               let balloon = object.kind.roundOpenBalloon else { return }
-        visual.request(air: air, from: balloon, gesture: state?.heldDentGesture(for: object.id))
+        visual.request(air: air, from: balloon)
     }
 
     private func updatePlacement(of object: SceneObject, on entity: Entity) {

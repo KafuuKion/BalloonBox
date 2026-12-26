@@ -1574,14 +1574,14 @@ final class PhotoBackground {
                        allowHiddenStudio: Bool = false, workspaceCamera: WorkspaceCamera? = nil,
                        membraneSurfaces: [UUID: MembraneSnapshot] = [:],
                        importedMembranes: [UUID: ImportedMembraneSurface] = [:],
-                       useOriginalDepth: Bool = false) throws -> RenderRequest {
+                       openSurfaces: [UUID: PhotoMesh]? = nil, useOriginalDepth: Bool = false) throws -> RenderRequest {
         try Task.checkCancellation()
         guard let source = previewPhoto ?? (allowHiddenStudio && isStudio ? Self.studioPhoto : nil) else {
             throw PhotoCheckError("请先导入照片背景。")
         }
         let photoDepth = useOriginalDepth ? source.depth.map { PhotoDepthSnapshot(map: $0, scale: depthScale) } : compositingDepth
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
-                                                                    importedMembranes: importedMembranes)
+                                                                    importedMembranes: importedMembranes, openSurfaces: openSurfaces)
         let fixedPhoto = photo != nil
         let photo = source.replacingDepth(photoDepth?.map)
         let camera = renderingCamera(workspaceCamera: workspaceCamera)
@@ -1657,7 +1657,8 @@ final class PhotoBackground {
     }
 
     static func photoObjects(for objects: [SceneObject], membraneSurfaces: [UUID: MembraneSnapshot],
-                             importedMembranes: [UUID: ImportedMembraneSurface] = [:])
+                             importedMembranes: [UUID: ImportedMembraneSurface] = [:],
+                             openSurfaces: [UUID: PhotoMesh]? = nil)
         throws -> ([PhotoObject], [String]) {
         var projection: [PhotoObject] = []
         var incomplete: [String] = []
@@ -1691,7 +1692,9 @@ final class PhotoBackground {
             case .vrm:
                 continue  // The immutable VRM snapshot supplies its geometry to this render.
             case .roundOpen(let balloon):
-                guard let air = object.inflation?.air, let surface = balloon.mesh(air: air) else {
+                guard let air = object.inflation?.air,
+                      let surface = openSurfaces?[object.id] ??
+                        (openSurfaces == nil ? balloon.mesh(air: air) : balloon.undentedMesh(air: air)) else {
                     incomplete.append(object.name)
                     continue
                 }

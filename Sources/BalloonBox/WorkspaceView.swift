@@ -85,7 +85,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func selectPenetratingPlacement(_ id: UUID) {
-        guard state.isPaused, state.placementPenetrationIDs.contains(id), state.listSelectionIDs != [id] else { return }
+        guard state.placementPenetrationIDs.contains(id), state.listSelectionIDs != [id] else { return }
         state.edit("选择对象") { state.selectWorkspaceRows([id]) }
     }
 
@@ -313,9 +313,9 @@ struct BalloonWorkspaceView: View {
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
                 .allowsHitTesting(false)
             }
-            if state.isPaused, let hold = state.physicsHold {
+            if let notice = state.physicsNotice {
                 HStack {
-                    Label(hold.message, systemImage: "pause.circle")
+                    Label(notice, systemImage: "exclamationmark.triangle")
                         .allowsHitTesting(false)
                     if !state.placementPenetrationIDs.isEmpty {
                         Menu("选择穿模物体") {
@@ -335,7 +335,7 @@ struct BalloonWorkspaceView: View {
             }
             if !affected.isEmpty {
                 let names = affected.map(\.name).joined(separator: "、")
-                Label("「\(names)」的弹簧骨因锚点穿入暂停。可移开或停用锚点。", systemImage: "exclamationmark.triangle")
+                Label("「\(names)」的锚点与人物碰撞体重叠。", systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .padding(8)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
@@ -1602,7 +1602,6 @@ struct BalloonWorkspaceView: View {
     }
 
     private var physicsToolbar: some View {
-        let hold = state.isPaused ? state.physicsHold : nil
         let key = WorkspaceKeyboardNavigation.shared.hint(for: .togglePhysics)
         return HStack {
             Button {
@@ -1613,8 +1612,8 @@ struct BalloonWorkspaceView: View {
                     systemImage: state.isPaused ? "play.fill" : "pause.fill"
                 )
             }
-            .disabled(editingBusy || !state.canTogglePhysicsPaused)
-            .help(hold?.message ?? ((state.isPaused ? "继续场景物理。" : "暂停场景物理，仍可布置对象。") + key))
+            .disabled(editingBusy)
+            .help((state.isPaused ? "继续场景物理。" : "暂停场景物理，仍可布置对象。") + key)
             physicsRelinkMenu
         }
     }
@@ -1631,13 +1630,12 @@ struct BalloonWorkspaceView: View {
                 Label("重新关联物理原件", systemImage: "link")
             }
             .disabled(editingBusy || filePickerVisible)
-            .help("重新关联阻止继续物理的模型原件")
+            .help("重新关联缺失的模型原件")
         }
     }
 
     private var physicsRelinkChoices: [(record: SceneDocument.Object, title: String)] {
-        guard state.isPaused else { return [] }
-        return state.physicsResumeBlockers.map { record in
+        return state.unavailablePhysicsModels.map { record in
             let filename = record.resource?.filename ?? record.name
             let detail = state.workspaceRows.firstIndex { $0.id == record.id }.map { " · 场景第\($0 + 1)项" } ?? ""
             return (record, filename + detail)
@@ -1645,7 +1643,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func relinkPhysicsResource(_ record: SceneDocument.Object) async {
-        guard state.isPaused, state.physicsResumeBlockers.contains(record) else { return }
+        guard state.unavailablePhysicsModels.contains(record) else { return }
         await relinkResource(record)
     }
 
@@ -2717,7 +2715,7 @@ private struct DoublePressTrialSetup: View {
                 }
             }
             .disabled(!state.canRemoveDoublePressTrial(for: balloonID))
-            Text("解除绑定前，请移开两件压具，等待膜恢复原形，打开试验气室并暂停。")
+            Text("解除绑定前，请移开两件压具，等待膜恢复原形，打开试验气室。")
                 .foregroundStyle(.secondary)
         } else {
             let candidates = state.doublePressTrialCandidates()
@@ -2733,11 +2731,11 @@ private struct DoublePressTrialSetup: View {
                         let applied = state.edit("绑定双压具试验") {
                             state.configureDoublePressTrial(for: balloonID, tools: [first, second])
                         }
-                        failure = applied == true ? nil : "请撤开压具、等待膜恢复原形，保持气室开放并暂停后再绑定。"
+                        failure = applied == true ? nil : "请撤开压具、等待膜恢复原形，保持气室开放后再绑定。"
                     }
-                    .disabled(!state.isPaused || first == second ||
+                    .disabled(first == second ||
                         !candidates.contains { $0.id == first } || !candidates.contains { $0.id == second })
-                    Text("暂停并绑定。进行封闭双压具试验时，请在压入之前将「试验气室」设为封闭。")
+                    Text("进行封闭双压具试验时，请在压入之前将「试验气室」设为封闭。")
                         .foregroundStyle(.secondary)
                 }
             }

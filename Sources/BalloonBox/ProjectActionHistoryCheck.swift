@@ -235,15 +235,15 @@ enum ProjectActionHistoryCheck {
         try await reopened.open(JSONDecoder().decode(SceneDocument.self, from: encoded))
         try OffscreenCheck.require(reopened.workspaceObject(box)?.size == flat, "save and reopen keep the resized box")
 
-        // Paused, widening the box into its free neighbour flags both and holds physics, as a move does (BX-23).
+        // Paused, widening the box into its free neighbour flags both without blocking physics, as a move does (BX-23).
         scene.editSize([1.8, 0.3, 0.5], for: box)
         scene.isPaused = false
-        try OffscreenCheck.require(scene.isPaused && scene.penetrationHighlightIDs == [box, other] &&
-                                   scene.physicsHold?.blocksResume == true,
-                                   "a paused resize into another object highlights both and blocks resume")
+        try OffscreenCheck.require(!scene.isPaused && scene.penetrationHighlightIDs == [box, other] &&
+                                   scene.physicsNotice != nil,
+                                   "a paused resize into another object highlights both and resumes")
         try await history.undo()
         scene.isPaused = false
-        try OffscreenCheck.require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty, "undoing the resize clears the hold")
+        try OffscreenCheck.require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty, "undoing the resize clears the overlap")
 
         // Free, the flattened box settles on the floor at its new half height: the collider follows the size.
         scene.setFixed(false, for: box)

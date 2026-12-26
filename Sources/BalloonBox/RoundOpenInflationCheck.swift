@@ -182,7 +182,7 @@ enum RoundOpenInflationCheck {
     }
 
     /// Props meet the drawn wall (BB-D33), with the 0.7 m preset box: how closely the contact wall follows the drawn one;
-    /// a paused crossing is highlighted and holds physics (BX-23); a fixed box stops the running gas short of it, or, for a
+    /// a paused crossing is highlighted without interrupting playback (BX-23); a fixed box stops the running gas short of it, or, for a
     /// wall that dents (BB-D36), presses a dent into it (`checkDent`); a free box dropped on the wall rests on it (in the
     /// dent its weight presses, for a wall that dents), one beside it is pushed out as the gas rises, and neither is flagged
     /// when paused.
@@ -246,16 +246,17 @@ enum RoundOpenInflationCheck {
             return scene.placementPenetrationIDs.isSuperset(of: [id, box])
         }
 
-        // Paused: 2 cm into the wall is highlighted and holds physics; 2 cm above is clear.
+        // Paused: 2 cm into the wall is highlighted and can resume; 2 cm above is clear.
         scene.setPosition(boxAt(bottom: wallTop - 0.02), for: box)
         let crossing = flagged()
         scene.isPaused = false
-        let held = scene.isPaused
+        let resumed = !scene.isPaused
+        scene.isPaused = true
         scene.setPosition(boxAt(bottom: wallTop + 0.02), for: box)
         let clear = !flagged() && scene.placementPenetrationIDs.isEmpty
         lines.append("- paused: the box 2 cm into the Normal wall is highlighted with it " + (crossing ? "yes" : "NO") +
-                     " and holds physics " + (held ? "yes" : "NO") + "; 2 cm above it is clear " + (clear ? "yes" : "NO"))
-        if !crossing || !held || !clear { failures.append("a paused crossing of the inflatable wall is not judged as BX-23 asks") }
+                     " and resumes " + (resumed ? "yes" : "NO") + "; 2 cm above it is clear " + (clear ? "yes" : "NO"))
+        if !crossing || !resumed || !clear { failures.append("a paused crossing of the inflatable wall is not judged as BX-23 asks") }
 
         if balloon.dents {
             lines += try await checkDent(scene: scene, balloon: balloon, id: id, box: box, boxAt: boxAt, wallTop: wallTop,

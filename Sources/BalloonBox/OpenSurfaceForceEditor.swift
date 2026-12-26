@@ -60,11 +60,6 @@ struct OpenSurfaceForceEditor: View {
                 Text(scene.isPaused ? "暂停时保留当前形变；继续物理后推进。" : "改动在「应用施力」后生效。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let object = scene.workspaceObject(objectID), let balloon = object.kind.roundOpenBalloon,
-               let air = object.inflation?.air, !balloon.supportsSurfaceForce(at: air) {
-                Text("低于松弛端点时暂不施力，充气达到松弛端点后恢复。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             if failed { Text("请输入有效数值并重新选点。").font(.caption).foregroundStyle(.secondary) }
         }
         .onAppear { reload() }

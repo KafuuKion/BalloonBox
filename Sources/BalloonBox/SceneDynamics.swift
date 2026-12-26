@@ -1,0 +1,282 @@
+import Foundation
+import simd
+
+/// A committed physical frame in the object's coordinate system, including its scale.
+/// Like SceneObject.Inflation, air is normalized to the source model. Other units are SI.
+struct SceneShellState: Codable, Equatable, Sendable {
+    let positions: [DynamicsPoint]
+    var velocities: [DynamicsPoint]
+    let thickness: [Double]
+    let air: Double
+    let volume: Double
+    let pressure: Double
+    let occupiedVolume: Double
+    var inside: [UUID]
+    /// Material-space strain is independent of scale and rigid placement. Its UUID
+    /// identifies the original load, even after the board is removed and the shell rebounds.
+    var compression: [DynamicsCompression]? = nil
+
+    func resized(by scale: Double) -> Self {
+        let volumeScale = scale * scale * scale
+        return Self(positions: positions.map { scale * $0 },
+                    velocities: Array(repeating: .zero, count: velocities.count),
+                    thickness: thickness.map { scale * $0 }, air: air, volume: volume * volumeScale,
+                    pressure: pressure, occupiedVolume: occupiedVolume, inside: [], compression: compression)
+    }
+
+    func localFrame(id: UUID, scale: Double, fixed: Bool) -> DynamicsSnapshot.Shell {
+        .init(id: id, position: .zero, rotation: simd_quatd(real: 1, imag: .zero),
+              fixed: fixed, dragging: false, positions: positions, velocities: velocities, thickness: thickness,
+              air: air * scale, target: air * scale, volume: volume, pressure: pressure,
+              occupiedVolume: occupiedVolume, asleep: false, compression: compression ?? [])
+    }
+
+    func valid(count: Int) -> Bool {
+        count == positions.count && count == velocities.count && count == thickness.count &&
+            air.isFinite && air > 0 && volume.isFinite && volume >= 0 && pressure.isFinite &&
+            occupiedVolume.isFinite && occupiedVolume >= 0 &&
+            (compression ?? []).allSatisfy(\.valid) &&
+            thickness.allSatisfy { $0.isFinite && $0 > 0 } &&
+            positions.allSatisfy { simd_length_squared($0).isFinite } &&
+            velocities.allSatisfy { simd_length_squared($0).isFinite }
+    }
+}
+
+struct SceneWall: Sendable {
+    var state: SceneShellState
+    let mesh: PhotoMesh
+    let lower: SIMD3<Float>
+    let upper: SIMD3<Float>
+
+    init(state: SceneShellState, mesh: PhotoMesh, velocity: DynamicsPoint = .zero, angularVelocity: DynamicsPoint = .zero) {
+        self.state = state
+        self.mesh = mesh
+        self.velocity = velocity
+        self.angularVelocity = angularVelocity
+        var low = SIMD3<Float>(repeating: .infinity), high = -low
+        for p in mesh.positions {
+            low = simd_min(low, p)
+            high = simd_max(high, p)
+        }
+        lower = low
+        upper = high
+    }
+
+    var velocity = DynamicsPoint.zero
+    var angularVelocity = DynamicsPoint.zero
+}
+
+extension OpenBalloon {
+    func restoreDynamics(_ state: SceneShellState, object: SceneObject) -> Bool {
+        guard state.air == object.inflation?.air, let asset = assetForDynamics(id: object.id),
+              state.valid(count: asset.nodeCount) else { return false }
+        let mesh = asset.mesh(state.localFrame(id: object.id, scale: volumeScale, fixed: object.fixed))
+        publishDynamics(SceneWall(state: state, mesh: mesh,
+                                  velocity: DynamicsPoint(object.velocity), angularVelocity: DynamicsPoint(object.angularVelocity)))
+        return true
+    }
+}
+
+/// Main actor converts editor resources into value types. No RealityKit entities, views
+/// or mutable scene arrays cross the boundary.
+struct SceneDynamicsInput: Sendable {
+    struct Item: Sendable {
+        enum Source: Sendable {
+            case wall(OpenBalloon, SceneObject.Inflation, OpenBalloonSurfaceForce?)
+            case sphere(Double)
+            case box(DynamicsPoint)
+            case mesh(ImportedRigidContact)
+        }
+        let id: UUID
+        let source: Source
+        let pose: MembranePose
+        let velocity: DynamicsPoint
+        let angularVelocity: DynamicsPoint
+        let size: DynamicsPoint
+        let fixed: Bool
+        let dragging: Bool
+
+        init?(_ object: SceneObject, held: UUID?, force: OpenBalloonSurfaceForce?) {
+            guard object.participatesInPhysics else { return nil }
+            switch object.kind {
+            case .roundOpen(let balloon):
+                guard let gas = object.inflation else { return nil }
+                source = .wall(balloon, gas, force)
+            case .sphere: source = .sphere(Double(object.collisionRadius))
+            case .box: source = .box(DynamicsPoint(object.size) / 2)
+            case .imported(let model):
+                guard let shape = model.rigidContact, !shape.isEmpty else { return nil }
+                source = .mesh(shape)
+            case .balloon: source = .sphere(Double(object.collisionRadius))
+            case .vrm: return nil
+            }
+            id = object.id
+            pose = MembranePose(object)
+            velocity = DynamicsPoint(object.velocity)
+            angularVelocity = DynamicsPoint(object.angularVelocity)
+            size = DynamicsPoint(object.size)
+            // The preview and imported soft balloons retain their dedicated motion/anchor solver.
+            fixed = object.fixed || (object.isBalloon && object.inflation == nil)
+            dragging = held == object.id
+        }
+
+        func body(inside: UUID?) -> DynamicsBody? {
+            let shape: DynamicsShape
+            let mass: Double
+            let inertia: DynamicsPoint
+            if case .sphere(let r) = source {
+                shape = .sphere(radius: r)
+                mass = 4 * .pi * r * r * r / 3
+                inertia = DynamicsPoint(repeating: mass * 0.4 * r * r)
+            } else {
+                switch source {
+                case .box(let half): shape = .box(half: half)
+                case .mesh(let mesh):
+                    shape = .mesh(vertices: mesh.surfaceVertices.map { DynamicsPoint($0) }, triangles: mesh.surfaceTriangles)
+                default: return nil
+                }
+                // Same mass, box inertia and editor pivot as the existing rigid-prop tool.
+                let d = simd_max(size, DynamicsPoint(repeating: 0.001))
+                mass = d.x * d.y * d.z
+                let s = d * d
+                inertia = (mass / 12) * DynamicsPoint(s.y + s.z, s.x + s.z, s.x + s.y)
+            }
+            return DynamicsBody(id: id, shape: shape, position: pose.origin, rotation: pose.rotation,
+                                mass: mass, inertia: inertia, fixed: fixed, inside: inside,
+                                velocity: velocity, angularVelocity: angularVelocity)
+        }
+    }
+
+    let items: [Item]
+    let dt: Double
+    let reset: Bool
+    /// Initial placement only. During a sweep the world owns which side a body is on.
+    let inside: [UUID: UUID]
+}
+
+struct SceneDynamicsResult: Sendable {
+    let snapshot: DynamicsSnapshot
+    let walls: [UUID: SceneWall]
+}
+
+actor SceneDynamics {
+    private var world = DynamicsWorld(floor: 0)
+    private var assets = [UUID: AssetShell]()
+    private var last = [UUID: MembranePose]()
+    private var held = Set<UUID>()
+    private var loaded = Set<UUID>()
+
+    private func rebuild(_ input: SceneDynamicsInput) {
+        assets.removeAll()
+        last.removeAll()
+        held.removeAll()
+        loaded.removeAll()
+        world = DynamicsWorld(floor: 0)
+        for item in input.items {
+            if let body = item.body(inside: input.inside[item.id]) { world.add(body: body) }
+        }
+        for item in input.items {
+            guard case let .wall(balloon, gas, _) = item.source, let asset = balloon.assetForDynamics(id: item.id) else { continue }
+            let shell = asset.makeShell(air: gas.air)
+            if let saved = balloon.dynamicsState, saved.air == gas.air, saved.positions.count == shell.positions.count {
+                shell.positions = saved.positions
+                shell.velocities = saved.velocities
+                shell.thickness = saved.thickness
+                shell.compression = saved.compression ?? []
+            } else if let old = balloon.shown.dent, old.air == gas.air {
+                // V23 and earlier saved drawn walls. Start from the middle of the two
+                // displayed surfaces so a wrapped object isn't left outside on resume.
+                let positions = asset.middle(of: old.mesh)
+                if positions.count == shell.positions.count { shell.positions = positions }
+            }
+            shell.position = item.pose.origin
+            shell.rotation = item.pose.rotation
+            shell.referenceRotation = shell.rotation
+            shell.referenceTranslation = shell.position
+            shell.positions = shell.positions.map(item.pose.world)
+            shell.previous = shell.positions
+            shell.reference = shell.reference.map(item.pose.world)
+            shell.velocities = shell.velocities.map { item.pose.rotation.act($0) }
+            shell.referenceAir = nil
+            assets[item.id] = asset
+            world.add(shell: shell)
+        }
+    }
+
+    private func applyForce(_ force: OpenBalloonSurfaceForce, item: SceneDynamicsInput.Item,
+                            balloon: OpenBalloon, air: Double, into commands: inout [DynamicsCommand]) {
+        guard let asset = assets[item.id], let shell = world.shells.first(where: { $0.id == item.id }),
+              let mesh = balloon.mesh(air: air), let patch = force.patch(in: mesh, stopped: { false }),
+              let magnitude = force.load.totalNewtons(effectiveSquareMetres: patch.area),
+              let direction = ImportedSurfaceForce.Control.unit(force.localDirection) else { return }
+        var weights = [Double](repeating: 0, count: shell.positions.count)
+        for vertex in patch.vertexAreas.keys.sorted() {
+            asset.accumulateForce(at: vertex, weight: patch.vertexAreas[vertex]!, into: &weights)
+        }
+        let load = item.pose.rotation.act(direction) * (magnitude / patch.area)
+        for i in weights.indices where weights[i] != 0 {
+            commands.append(.force(id: item.id, node: i, value: weights[i] * load))
+        }
+        loaded.insert(item.id)
+    }
+
+    func step(_ input: SceneDynamicsInput) -> SceneDynamicsResult {
+        if input.reset { rebuild(input) }
+        var commands = [DynamicsCommand]()
+        for item in input.items {
+            let id = item.id
+            let moved = last[id].map { $0 != item.pose } ?? false
+            last[id] = item.pose
+            commands.append(.fix(id: id, fixed: item.fixed))
+            if moved || (item.dragging && !held.contains(id)) {
+                if let shell = world.shells.first(where: { $0.id == id }), !shell.attached {
+                    // Editor placement stops inherited translation and spin without suppressing local deformation.
+                    _ = DynamicsFit.removeRigid(&shell.velocities, current: shell.positions, weights: shell.mass)
+                }
+                commands.append(.move(id: id, position: item.pose.origin, rotation: item.pose.rotation))
+            }
+            if item.dragging {
+                held.insert(id)
+            } else if held.remove(id) != nil || moved {
+                commands.append(.release(id: id, velocity: item.velocity, angularVelocity: item.angularVelocity))
+            }
+            if case let .wall(balloon, gas, force) = item.source {
+                commands.append(.inflate(id: id, target: gas.target * balloon.volumeScale, rate: gas.rate * balloon.volumeScale))
+                if loaded.remove(id) != nil { commands.append(.clearForces(id: id)) }
+                if let force { applyForce(force, item: item, balloon: balloon, air: gas.air, into: &commands) }
+                world.shells.first(where: { $0.id == id })?.acceleration = item.fixed || item.dragging ? .zero : [0, -Double(FreeBalloonDynamics.previewGravity), 0]
+            }
+        }
+        let snapshot = world.step(dt: input.dt, commands: commands)
+        var walls = [UUID: SceneWall]()
+        if snapshot.substeps == 0 { return SceneDynamicsResult(snapshot: snapshot, walls: walls) }
+        for shell in snapshot.shells {
+            guard let asset = assets[shell.id], let item = input.items.first(where: { $0.id == shell.id }),
+                  case let .wall(balloon, gas, _) = item.source else { continue }
+            let local = shell.rotation.inverse
+            let state = SceneShellState(
+                positions: shell.positions.map { local.act($0 - shell.position) },
+                velocities: shell.velocities.map { local.act($0) },
+                thickness: shell.thickness,
+                air: shell.air == shell.target ? gas.target : shell.air / balloon.volumeScale,
+                volume: shell.volume, pressure: shell.pressure, occupiedVolume: shell.occupiedVolume,
+                inside: snapshot.bodies.compactMap { $0.inside == shell.id ? $0.id : nil },
+                compression: shell.compression.isEmpty ? nil : shell.compression)
+            let mesh = asset.mesh(state.localFrame(id: shell.id, scale: balloon.volumeScale, fixed: shell.fixed))
+            var wall = SceneWall(state: state, mesh: mesh)
+            if !shell.fixed && !shell.dragging, let body = world.shells.first(where: { $0.id == shell.id }),
+               let motion = DynamicsFit.rigidMotion(shell.velocities, current: shell.positions, weights: body.mass) {
+                wall.velocity = motion.mean + simd_cross(motion.spin, shell.position - motion.centre)
+                wall.angularVelocity = motion.spin
+            }
+            walls[shell.id] = wall
+        }
+        return SceneDynamicsResult(snapshot: snapshot, walls: walls)
+    }
+
+    /// Record the editor's round trip to Float and Euler angles. Don't feed float round-off
+    /// back into the next physics step as a series of explicit drag commands.
+    func acknowledge(_ poses: [UUID: MembranePose]) {
+        for (id, pose) in poses { last[id] = pose }
+    }
+}

@@ -1,0 +1,224 @@
+import Foundation
+import simd
+
+/// Project about the equilibrium metric of the gas-filled shell. Shape memory is
+/// co-rotational: the rest axis is never a world-space constraint on a bent neck.
+final class DynamicsMaterial {
+    typealias V = DynamicsPoint
+    private struct Edge {
+        let i, j: Int
+        let rest, stiffness, mobility: Double
+        var equilibrium: Double
+    }
+    private let gas: DynamicsGas
+    private var edges: [Edge]
+    private let weights: [Double]
+    private let frequencySquared: Double
+    private var increment: [V]
+    private var cachedAir: Double?
+    private var compressed: [V]?
+    private var load: [Int: V] = [:]
+    private var loadStep = 0.0
+    private var loadPins: [Bool] = []
+    private var response: [V] = []
+
+    init(shell s: DynamicsShell) {
+        gas = DynamicsGas(s)
+        increment = Array(repeating: .zero, count: s.mass.count)
+        var weight = s.mass
+        let mass = weight.reduce(0, +)
+        let pins = s.mass.indices.filter { s.anchorMask[$0] }
+        // The constrained rim bears the reaction to bulk expansion. Include its
+        // support in the pose fit without anchoring any part of the throat.
+        for i in pins { weight[i] += 4 * mass / Double(pins.count) }
+        weights = weight
+        var table = [SIMD2<Int>: Int]()
+        var nodes = [SIMD2<Int>]()
+        var stiffness = [Double]()
+        var degree = [Int](repeating: 0, count: s.mass.count)
+        var integral = 0.0, area = 0.0
+        for (f, t) in s.triangles.enumerated() {
+            let a = s.rest[Int(t.x)], b = s.rest[Int(t.y)], c = s.rest[Int(t.z)]
+            let face = simd_length(simd_cross(b - a, c - a)) * 0.5
+            area += face
+            integral += face * s.stiffness[f]
+            for k in 0..<3 {
+                let i = Int(t[k]), j = Int(t[(k + 1) % 3])
+                let key = SIMD2(min(i,j), max(i,j))
+                let squared = simd_distance_squared(s.rest[i], s.rest[j])
+                guard squared > 0 else { continue }
+                let value = s.stiffness[f] * face / (3 * squared)
+                if let index = table[key] {
+                    stiffness[index] += value
+                } else {
+                    table[key] = nodes.count
+                    nodes.append(key)
+                    stiffness.append(value)
+                    degree[i] += 1
+                    degree[j] += 1
+                }
+            }
+        }
+        frequencySquared = mass > 0 && area > 0 ? integral * (4 * .pi / area) / mass : 0
+        edges = nodes.indices.map { k in
+            let i = nodes[k].x, j = nodes[k].y
+            let rest = simd_distance(s.rest[i], s.rest[j])
+            return Edge(i: i, j: j, rest: rest, stiffness: stiffness[k],
+                        mobility: 1 / Double(max(degree[i], degree[j])), equilibrium: rest)
+        }
+    }
+
+    func measure(_ shell: DynamicsShell) { gas.measure(shell) }
+
+    func project(_ s: DynamicsShell, dt: Double, iteration: Int, bodies: [DynamicsBody]) {
+        if iteration == 0 {
+            let changed = cachedAir == nil || cachedAir != s.referenceAir
+            if changed { gas.setReference(s) }
+            let wasCompressed = compressed != nil
+            compressed = BroadCompression.target(s, bodies: bodies, dt: dt, stiffnessPerMass: 0.024 * frequencySquared)
+            if changed || wasCompressed || compressed != nil {
+                let goal = compressed ?? s.reference
+                for k in edges.indices {
+                    let edge = edges[k]
+                    edges[k].equilibrium = simd_distance(goal[edge.i], goal[edge.j])
+                }
+                cachedAir = s.referenceAir
+            }
+            if !s.forces.isEmpty { applyForces(s, dt: dt) }
+        }
+        // The final sweep corrects the post-contact cavity without reintroducing
+        // elastic penetration that the contact solve has just removed.
+        let sweeps = max(1, s.iterations - 1)
+        if iteration >= sweeps {
+            gas.project(s, dt: dt, iteration: iteration, bodies: bodies)
+            return
+        }
+        let air = s.puffedAir > 0 ? min(1, s.air / s.puffedAir) : 1
+        let taut = air * (2 - air)
+        // The free balloon's pose does not describe the portion draped over
+        // enclosed solids. Retain tensile edge response there, but let the
+        // proportion of available gas control bulk shape memory and shear.
+        let gasShare = s.air / (s.air + s.occupiedVolume)
+        let h = dt * dt
+        // Divide the implicit bulk correction between the material/contact sweeps.
+        let scale = frequencySquared * h * (0.002 + 0.022 * taut) * gasShare * gasShare
+        let fraction = 1 - pow(1 + scale, -1 / Double(sweeps))
+        if let d = DynamicsFit.direction(current: s.positions, reference: compressed ?? s.reference, weights: (s.attached || s.dragging) ? weights : s.mass) {
+            projectEdges(s, direction: d, h: h, fraction: fraction, taut: taut)
+        }
+        gas.project(s, dt: dt, iteration: iteration, bodies: bodies)
+    }
+
+    private func projectEdges(_ s: DynamicsShell, direction d: [V], h: Double,
+                              fraction: Double, taut: Double) {
+        let inv = s.inverseMass
+        for i in increment.indices {
+            increment[i] = inv[i] > 0 ? fraction * d[i] : .zero
+        }
+        // Smooth relative displacements, not positions. This leaves the reference
+        // curvature and any rigid motion intact, including near a small eyelet.
+        let shear = (0.14 + 0.34 * taut) * s.air / (s.air + s.occupiedVolume)
+        for edge in edges {
+            let i = edge.i, j = edge.j
+            let w = inv[i] + inv[j]
+            guard w > 0 else { continue }
+            let r = s.positions[j] - s.positions[i]
+            let length = simd_length(r)
+            let target = s.air < s.puffedAir ? max(edge.rest, edge.equilibrium) : edge.equilibrium
+            var change = shear * (d[i] - d[j])
+            if length > target {
+                // Isotropic equivalent of Gent I1-3 with an incompressible wall.
+                // Continue the derivative of -log(q) linearly through q=0 (BX-54).
+                let lambda = length / edge.rest
+                let l2 = lambda * lambda
+                let q = 1 - (2 * l2 + 1 / (l2 * l2) - 3) / s.limit
+                let tail = 0.004
+                let hardening = q >= tail ? 1 / q : (2 - q / tail) / tail
+                let gain = edge.stiffness * h * w * hardening
+                let compliance = gain / (1 + gain)
+                let pull = (1 - shear) * compliance * (1 - target / length)
+                change += pull * r
+            }
+            let pair = (edge.mobility / w) * change
+            increment[i] += inv[i] * pair
+            increment[j] -= inv[j] * pair
+        }
+        if !s.attached && !s.dragging && s.anchors.isEmpty {
+            // Pairwise shear is equal and opposite but generally non-central.
+            // Remove its torque when no external support can supply a reaction.
+            _ = DynamicsFit.removeRigid(&increment, current: s.positions, weights: s.mass)
+        }
+        for i in s.positions.indices where inv[i] > 0 { s.positions[i] += increment[i] }
+    }
+
+    /// Implicit point-load predictor. A nodal force can otherwise move a tiny
+    /// triangle across the whole chamber in a single explicit prediction.
+    /// (M/h² + L) u = f, where L is the material graph Laplacian. Reuse this
+    /// linear response during a sustained load; contact and gas remain live.
+    private func applyForces(_ s: DynamicsShell, dt: Double) {
+        if load != s.forces || loadStep != dt || loadPins != s.fixed {
+            load = s.forces
+            loadStep = dt
+            loadPins = s.fixed
+            response = forceResponse(s, dt: dt)
+        }
+        if !s.attached && !s.dragging && s.anchors.isEmpty {
+            // Diffusion distributes the point load over the membrane. Match its
+            // total force and torque to the actual application point each step.
+            increment = response
+            for (i, f) in load where s.positions.indices.contains(i) {
+                increment[i] -= (dt * dt * s.inverseMass[i]) * f
+            }
+            _ = DynamicsFit.removeRigid(&increment, current: s.positions, weights: s.mass)
+            for (i, f) in load where s.positions.indices.contains(i) {
+                increment[i] += (dt * dt * s.inverseMass[i]) * f
+            }
+            for i in s.positions.indices { s.positions[i] += increment[i] }
+        } else {
+            for i in s.positions.indices where s.inverseMass[i] > 0 { s.positions[i] += response[i] }
+        }
+    }
+
+    private func forceResponse(_ s: DynamicsShell, dt: Double) -> [V] {
+        let inertia = s.mass.map { $0 / (dt * dt) }
+        var diagonal = inertia
+        for e in edges {
+            diagonal[e.i] += e.stiffness
+            diagonal[e.j] += e.stiffness
+        }
+        var x = [V](repeating: .zero, count: inertia.count)
+        var r = x, p = x, ap = x
+        var rho = 0.0
+        for (i, f) in load where inertia.indices.contains(i) && s.inverseMass[i] > 0 {
+            r[i] = f
+            p[i] = f / diagonal[i]
+            rho += simd_dot(f, p[i])
+        }
+        let tolerance = rho * 1e-10
+        for _ in 0..<128 {
+            if rho <= tolerance { break }
+            for i in inertia.indices { ap[i] = inertia[i] * p[i] }
+            for e in edges {
+                let flux = e.stiffness * (p[e.i] - p[e.j])
+                ap[e.i] += flux
+                ap[e.j] -= flux
+            }
+            var curvature = 0.0
+            for i in inertia.indices { curvature += simd_dot(p[i], ap[i]) }
+            guard curvature > 0 else { break }
+            let alpha = rho / curvature
+            var next = 0.0
+            for i in inertia.indices where s.inverseMass[i] > 0 {
+                x[i] += alpha * p[i]
+                r[i] -= alpha * ap[i]
+                next += simd_length_squared(r[i]) / diagonal[i]
+            }
+            let beta = next / rho
+            for i in inertia.indices where s.inverseMass[i] > 0 {
+                p[i] = r[i] / diagonal[i] + beta * p[i]
+            }
+            rho = next
+        }
+        return x
+    }
+}

@@ -14,7 +14,7 @@ final class RoundOpenViewportMesh {
 
     let entity: ModelEntity
     private let mesh: LowLevelMesh
-    private let indices: [UInt32]
+    private var indices: [UInt32]
     private let vertexCount: Int
     private let latexFaces: PhotoMesh.LatexFaces?
     private let originalMaterial: any Material
@@ -25,19 +25,18 @@ final class RoundOpenViewportMesh {
     private(set) var air: Double
     private var dentRevision: Int
     private weak var balloonSource: OpenBalloon?
-    private var lastHeldDent: (gesture: UInt64, time: TimeInterval)?
     private var building = false
     private var wanted: (air: Double, balloon: OpenBalloon)?
 
     /// Build an undented mesh away from the main actor. At one revision the display may lag the
     /// changing gas by one build. A dent already has a display mesh and can supersede that work.
-    func request(air: Double, from balloon: OpenBalloon, gesture: UInt64? = nil) {
+    func request(air: Double, from balloon: OpenBalloon) {
         let sample = balloon.viewportSample(air: air)
         let current = balloonSource === balloon && air == self.air && sample.revision == dentRevision
         wanted = building ? (air, balloon) : nil
         guard !current else { return }
         if let dent = sample.dentMesh {
-            apply(dent, air: air, revision: sample.revision, from: balloon, gesture: gesture)
+            apply(dent, air: air, revision: sample.revision, from: balloon)
             return
         }
         guard !building else { return }
@@ -58,16 +57,10 @@ final class RoundOpenViewportMesh {
         }
     }
 
-    private func apply(_ mesh: PhotoMesh, air: Double, revision: Int, from balloon: OpenBalloon, gesture: UInt64? = nil) {
-        let sameSource = balloonSource === balloon
-        var duration = revision != dentRevision && sameSource ? Self.easeTime : 0
-        let now = ProcessInfo.processInfo.systemUptime
-        // A stream of new same-gas walls should finish each blend in roughly one delivery interval.
-        if air == self.air, let gesture, let lastHeldDent, lastHeldDent.gesture == gesture {
-            duration = min(duration, now - lastHeldDent.time)
-        }
-        guard update(mesh, air: air, duration: duration) else { return }
-        lastHeldDent = gesture.map { ($0, now) }
+    private func apply(_ mesh: PhotoMesh, air: Double, revision: Int, from balloon: OpenBalloon) {
+        // Never interpolate the wall alone after committing a swept contact. Its tool,
+        // picking surface and photograph all represent the same physical time.
+        guard update(mesh, air: air) else { return }
         balloonSource = balloon
         dentRevision = revision
     }
@@ -94,43 +87,20 @@ final class RoundOpenViewportMesh {
         show(Self.vertices(of: source))
     }
 
-    /// The vertices shown, and the move toward a newly shown dent under way.
-    private var shown: [Vertex] = []
-    private var ease: Task<Void, Never>?
-    /// How long the wall takes to move to a dent the background solve has just shown, or away from one let go (BX-59).
-    /// Pumped against a prop, a solve lands a few times a second, each moving the wall by up to several millimetres at
-    /// once; the display moves there over about one solve's time instead, as games draw a state between physics steps
-    /// rather than jump at each. A new gas without a new dent (pumping in the open, a paused target) is shown at once.
-    static let easeTime = 0.2
-
-    private func update(_ source: PhotoMesh, air: Double, duration: TimeInterval) -> Bool {
-        guard source.positions.count == vertexCount, source.indices == indices else { return false }
-        ease?.cancel()
-        ease = nil
+    private func update(_ source: PhotoMesh, air: Double) -> Bool {
+        guard source.positions.count == vertexCount, source.indices.count == indices.count else { return false }
+        if source.indices != indices {
+            // Round may reverse face winding between the authored endpoint and simulated mesh.
+            indices = source.indices
+            mesh.withUnsafeMutableIndices { raw in source.indices.withUnsafeBytes { raw.copyMemory(from: $0) } }
+        }
         self.air = air
         let thickness = source.representativeWallThickness
         if previewThickness != thickness {
             previewThickness = thickness
             if crystal != nil { updateMaterials() }
         }
-        let target = Self.vertices(of: source)
-        guard duration > 0, shown.count == target.count else {
-            show(target)
-            return true
-        }
-        // From where the wall is shown now, so a dent landing mid-way carries on without a step.
-        let from = shown, began = ProcessInfo.processInfo.systemUptime
-        ease = Task { @MainActor [weak self] in
-            while !Task.isCancelled, let self {
-                let t = Swift.min(Float((ProcessInfo.processInfo.systemUptime - began) / duration), 1)
-                self.show(t < 1 ? Self.blend(from, target, t) : target)
-                guard t < 1 else {
-                    self.ease = nil
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(8))
-            }
-        }
+        show(Self.vertices(of: source))
         return true
     }
 
@@ -141,16 +111,7 @@ final class RoundOpenViewportMesh {
         }
     }
 
-    private static func blend(_ from: [Vertex], _ to: [Vertex], _ t: Float) -> [Vertex] {
-        zip(from, to).map { a, b in
-            let normal = a.normal + t * (b.normal - a.normal)
-            let length = simd_length(normal)
-            return Vertex(position: a.position + t * (b.position - a.position), normal: length > 0 ? normal / length : b.normal)
-        }
-    }
-
     private func show(_ source: [Vertex]) {
-        shown = source
         var lower = SIMD3<Float>(repeating: .infinity)
         var upper = SIMD3<Float>(repeating: -.infinity)
         mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in

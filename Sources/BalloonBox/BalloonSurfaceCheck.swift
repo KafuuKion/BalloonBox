@@ -187,7 +187,7 @@ enum BalloonSurfaceCheck {
         }
         print("BX-23 after pausing: flagged \(flagged(single)) / \(flagged(framed))")
         try OffscreenCheck.require(single.penetrationHighlightIDs == framed.penetrationHighlightIDs &&
-                                   single.penetrationHighlightIDs.isEmpty && framed.physicsHold == nil,
+                                   single.penetrationHighlightIDs.isEmpty && framed.physicsNotice == nil,
                                    "pressed shells clear their props after pausing in both")
         if let shell = shells.last, let tool = shell.tool, let settled = framed.workspaceObject(tool)?.position {
             for scene in scenes {
@@ -195,15 +195,16 @@ enum BalloonSurfaceCheck {
                 scene.isPaused = false
             }
             print("BX-23 \(shell.name) prop 3 mm deeper: flagged \(flagged(single)) / \(flagged(framed))")
-            try OffscreenCheck.require(scenes.allSatisfy { $0.isPaused && $0.penetrationHighlightIDs.contains(tool) },
+            try OffscreenCheck.require(scenes.allSatisfy { !$0.isPaused && $0.penetrationHighlightIDs.contains(tool) },
                                        "\(shell.name) a paused prop pushed into the press is flagged in both")
             for scene in scenes {
+                scene.isPaused = true
                 scene.setPosition(settled, for: tool)
                 scene.recheckPlacementWithoutReuse()
             }
             print("BX-23 \(shell.name) prop back at its settled pose: flagged \(flagged(single)) / \(flagged(framed))")
             try OffscreenCheck.require(scenes.allSatisfy {
-                $0.isPaused && $0.penetrationHighlightIDs.isEmpty && $0.physicsHold == nil
+                $0.isPaused && $0.penetrationHighlightIDs.isEmpty && $0.physicsNotice == nil
             }, "\(shell.name) the prop back at its settled pose is clear in both")
         }
         print("BalloonBox balloon surface frame check passed: \(framedTimes.count) frames of " +
@@ -304,7 +305,7 @@ enum BalloonSurfaceCheck {
         print(String(format: "paused placement recheck of every shell and prop: %.1f ms",
                      Date().timeIntervalSince(recheckStarted) * 1000))
         let flagged = scene.penetrationHighlightIDs.compactMap { id in scene.workspaceObject(id)?.name }
-        try OffscreenCheck.require(flagged.isEmpty && scene.physicsHold == nil,
+        try OffscreenCheck.require(flagged.isEmpty && scene.physicsNotice == nil,
                                    "pressed shells clear their props after pausing (flagged: \(flagged.sorted()))")
         // The same crossing query per shell, on its displayed vertices, against its own tool.
         for shell in shells {
@@ -339,15 +340,16 @@ enum BalloonSurfaceCheck {
             try OffscreenCheck.require(deeperRefit && deeperPadded, "\(shell.name) a deeper prop crosses the settled shell")
         }
         // BX-23 while paused: a prop placed 3 mm deeper into its settled press is a real crossing that
-        // is highlighted and blocks resume; back at its settled pose it is clear again.
+        // is highlighted while physics resumes; back at its settled pose it is clear again.
         if let shell = shells.last, let tool = shell.tool, let settled = scene.workspaceObject(tool)?.position {
             scene.setPosition(settled - [0, 0.003, 0], for: tool)
             scene.isPaused = false
-            try OffscreenCheck.require(scene.isPaused && scene.penetrationHighlightIDs.contains(tool),
-                                       "\(shell.name) a paused prop pushed into the press is flagged and blocks resume")
+            try OffscreenCheck.require(!scene.isPaused && scene.penetrationHighlightIDs.contains(tool),
+                                       "\(shell.name) a paused prop pushed into the press is flagged while physics resumes")
+            scene.isPaused = true
             scene.setPosition(settled, for: tool)
             scene.recheckPlacementWithoutReuse()
-            try OffscreenCheck.require(scene.isPaused && scene.penetrationHighlightIDs.isEmpty && scene.physicsHold == nil,
+            try OffscreenCheck.require(scene.isPaused && scene.penetrationHighlightIDs.isEmpty && scene.physicsNotice == nil,
                                        "\(shell.name) the prop back at its settled pose is clear")
         }
 
@@ -383,7 +385,7 @@ enum BalloonSurfaceCheck {
         try OffscreenCheck.require(decoded.version == 21, "generic surface states use the V21 header")
         let reopened = SceneState()
         try await reopened.open(decoded)
-        try OffscreenCheck.require(reopened.isPaused && reopened.penetrationHighlightIDs.isEmpty && reopened.physicsHold == nil,
+        try OffscreenCheck.require(reopened.isPaused && reopened.penetrationHighlightIDs.isEmpty && reopened.physicsNotice == nil,
                                    "reopened project stays paused and free to continue")
         for shell in shells {
             let before = try OffscreenCheck.value(scene.importedMembraneSurfaces[shell.id], "\(shell.name) saved surface")

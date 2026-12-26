@@ -1768,7 +1768,7 @@ final class VRMPhotoStage {
     private func updateSprings(elapsed: Double) {
         for character in characters.values {
             guard var playback = character.spring, var snapshot = character.subject,
-                  !playback.simulation.isLocallyPaused, character.penetratingAnchorIDs.isEmpty,
+                  !playback.simulation.isLocallyPaused,
                   character.springError == nil else { continue }
             do {
                 let posed = try playback.sample(elapsed: elapsed, paused: isPaused, refresh: false)
@@ -1801,8 +1801,7 @@ final class VRMPhotoStage {
                 playback.input = try snapshot.springInput()
                 try playback.setAnchors(character.anchors, for: snapshot)
                 try playback.setLocalForce(character.localForce, for: snapshot)
-                snapshot.springPose = character.penetratingAnchorIDs.isEmpty
-                    ? try playback.sample(elapsed: 0, paused: isPaused, refresh: true) : try playback.displayedPose()
+                snapshot.springPose = try playback.sample(elapsed: 0, paused: isPaused, refresh: true)
                 let penetrations = try snapshot.avatar.penetratingAnchors(character.anchors, skinPose: snapshot.springPose)
                 if character.penetratingAnchorIDs != penetrations { character.penetratingAnchorIDs = penetrations }
                 character.spring = playback

@@ -33,7 +33,7 @@ final class SimulationClockView: NSView {
     private var lastDisplayFrame: CFTimeInterval = 0
 
     /// The former timer's cap on one update's elapsed time.
-    private static let longestUpdate: CFTimeInterval = 0.05
+    static let longestUpdate: CFTimeInterval = 0.05
     /// After a step longer than a refresh, the main actor keeps this long for input and drawing,
     /// as the former timer did. Shorter steps run on every refresh.
     private static let idleAfterStep: CFTimeInterval = 0.008

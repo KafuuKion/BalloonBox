@@ -51,7 +51,7 @@ struct ProjectHistorySnapshot {
         scene.vrm.selectPoseLimb(poseLimb)
         photography.restoreHistory(photoState, document: document)
         panels.restoreHistoryLayout(document.checkpoint?.panelLayout)
-        let intersections = scene.revalidatePlacementAfterHistoryRestore()
-        scene.finishHistoryRestore(sceneState, requestedPause: isPaused, placementBlocked: !intersections.isEmpty)
+        scene.revalidatePlacementAfterHistoryRestore()
+        scene.finishHistoryRestore(sceneState, requestedPause: isPaused)
     }
 }

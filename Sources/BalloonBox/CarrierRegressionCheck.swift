@@ -115,12 +115,12 @@ enum CarrierRegressionCheck {
         scene.isPaused = true
         scene.setPhysicsEnabled(true, for: rodID)
         scene.isPaused = false
-        try require(scene.isPaused && scene.penetrationHighlightIDs == [id, rodID] && scene.physicsHold?.blocksResume == true &&
+        try require(!scene.isPaused && scene.penetrationHighlightIDs == [id, rodID] && scene.physicsNotice != nil &&
                     scene.workspaceObject(rodID)?.position == deep,
-                    "BX-23: back in physics the same pose is a crossing, highlighted on both, blocking resume, pose kept")
+                    "BX-23: back in physics the same pose is a crossing, highlighted on both, playback running, pose kept")
         scene.setPosition(clear, for: rodID)
-        scene.isPaused = false
-        try require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty, "moving the rod clear allows resume")
+        scene.recheckPlacementWithoutReuse()
+        try require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty, "moving the rod clears the highlight")
     }
 
     /// The rod presses while running. Saved with half a step pending, the reopened press resumes with the
@@ -154,14 +154,14 @@ enum CarrierRegressionCheck {
         let pressed = scene.historyState()
         scene.setPosition(deeper, for: rod)
         scene.isPaused = false
-        try require(scene.isPaused && scene.penetrationHighlightIDs == [id, rod] && scene.physicsHold?.blocksResume == true,
-                    "\(name): a paused push 0.1 mm deeper is highlighted on both and blocks resume")
+        try require(!scene.isPaused && scene.penetrationHighlightIDs == [id, rod] && scene.physicsNotice != nil,
+                    "\(name): a paused push 0.1 mm deeper is highlighted on both and allows resume")
         let deepFile = output.appendingPathComponent("donut-rod-\(name.filter(\.isNumber))-deeper.bbproj")
         try scene.makeDocument(includingCheckpoint: true).write(to: deepFile)
         let deep = emptyScene()
         try await deep.open(SceneDocument.read(from: deepFile))
         deep.isPaused = false
-        try require(deep.isPaused && deep.penetrationHighlightIDs == [id, rod], "\(name): reopened, the deeper push still blocks resume")
+        try require(!deep.isPaused && deep.penetrationHighlightIDs == [id, rod], "\(name): reopened, the deeper push still allows resume")
         scene.restoreHistory(pressed, camera: scene.editorCamera)
         try require(scene.revalidatePlacementAfterHistoryRestore().isEmpty && scene.workspaceObject(rod)?.position == held,
                     "\(name): undoing the paused push restores the running press, unflagged")
@@ -173,7 +173,7 @@ enum CarrierRegressionCheck {
         try require(!scene.isPaused, "\(name): moved back to its running pose, the rod resumes in place")
         for _ in 0..<30 { scene.advance(by: step) }
         try require(scene.importedMembraneSurfaces[id] != nil && !scene.isPaused, "\(name): the press keeps running")
-        print("Donut \(name) track: paused, undone and reopened in place resume; 0.1 mm deeper blocks resume")
+        print("Donut \(name) track: paused, undone and reopened in place resume; 0.1 mm deeper allows resume")
     }
 
     // MARK: Donut sealed air chamber with the 24 mm press
@@ -447,7 +447,7 @@ enum CarrierRegressionCheck {
         scene.isPaused = true
         scene.setPhysicsEnabled(true, for: boxID)
         scene.isPaused = false
-        try require(scene.isPaused && scene.penetrationHighlightIDs == [id, boxID], "BX-23: back in physics the box blocks resume")
+        try require(!scene.isPaused && scene.penetrationHighlightIDs == [id, boxID], "BX-23: back in physics the box allows resume")
         scene.removeObjectFromScene(boxID)
         scene.selection = id
 
@@ -567,8 +567,8 @@ enum CarrierRegressionCheck {
                     "BX-38: the held pad leaving physics releases the Round")
         scene.isPaused = true
         scene.setPhysicsEnabled(true, for: padID)
-        try require(!resumes() && scene.penetrationHighlightIDs == [roundID, padID],
-                    "BX-23: the pad back in physics inside the released Round blocks resume")
+        try require(resumes() && scene.penetrationHighlightIDs == [roundID, padID],
+                    "BX-23: the pad back in physics inside the released Round allows resume")
         scene.setPosition(start, for: padID)
         try require(resumes(), "moved clear, the pad lets physics resume")
 
@@ -589,8 +589,8 @@ enum CarrierRegressionCheck {
                     "BX-38: a Round out of physics is not pressed (\(roundOut))")
         scene.isPaused = true
         scene.setPhysicsEnabled(true, for: roundID)
-        try require(!resumes() && scene.penetrationHighlightIDs == [roundID, padID],
-                    "BX-23: the Round back in physics around the pad blocks resume")
+        try require(resumes() && scene.penetrationHighlightIDs == [roundID, padID],
+                    "BX-23: the Round back in physics around the pad allows resume")
         scene.setPosition(start, for: padID)
         try require(resumes(), "moved clear, physics resumes")
         print("Round Normal held pad (WidePad \(RoundPadRefinement.widePadSHA256.prefix(8))…): pushed 0.5 mm, " +

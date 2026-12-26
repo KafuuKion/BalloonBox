@@ -59,7 +59,7 @@ struct RoundOpenInflationControls: View {
                     Text(Self.litres(rate * balloon.volumeScale) + "/s").tag(rate)
                 }
             }
-            .help("充气按此速率泵入空气；气嘴开放时，球内气压按孔口流量放气，不快于此速率。气球松弛后按此速率挤出余气。")
+            .help("按所选速率充气或放气，达到目标气量时停止。")
             RoundOpenInflationReadout(state: state, objectID: objectID, balloon: balloon)
         }
         Text(balloon.dents
@@ -108,7 +108,7 @@ private struct RoundOpenInflationReadout: View {
         row("相对气压", widest: "−88.88 kPa") { _, pose in
             pose.map { "\(RoundOpenInflationControls.number($0.pressure / 1000, digits: 2)) kPa" } ?? "—"
         }
-        row("状态", widest: "无法求解此气量") { [self] inflation, pose in status(inflation, pose: pose) }
+        row("状态", widest: "等待物理运行") { [self] inflation, pose in status(inflation, pose: pose) }
     }
 
     private typealias Gas = (volume: Double, pressure: Double)
@@ -126,8 +126,7 @@ private struct RoundOpenInflationReadout: View {
     }
 
     private func status(_ inflation: SceneObject.Inflation, pose: Gas?) -> String {
-        guard pose != nil else { return "无法求解此气量" }
-        if inflation.air == inflation.target { return pose?.pressure == 0 ? "松弛静止" : "稳定" }
+        if inflation.air == inflation.target { return "已达目标气量" }
         let live = !state.isPaused && (state.workspaceObjectIgnoringPose(objectID)?.participatesInPhysics ?? false)
         guard live else { return "等待物理运行" }
         return inflation.target > inflation.air ? "充气中" : "放气中"

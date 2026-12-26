@@ -285,22 +285,25 @@ enum ProjectCheckpointCheck {
         try OffscreenCheck.require(wrongSHA != expectedSHA && exactSHA == expectedSHA &&
                                    exactPath != wrongURL.standardizedFileURL.resolvingSymlinksInPath() &&
                                    !wrongModel.photoParts().parts.isEmpty && record.isPhotographySet &&
-                                   scene.physicsResumeBlockers == [record] && checkpoint.remainder > 0 && springs.remainder > 0,
-                                   "use two valid USDZ files and block on the missing physical platform even when tagged as a photography set")
+                                   scene.unavailablePhysicsModels == [record] && checkpoint.remainder > 0 && springs.remainder > 0,
+                                   "identify the missing physical platform even when tagged as a photography set")
 
-        scene.isPaused = false
-        scene.advance(by: 1)
+        // Exercise playback in a separate scene so the exact-relink comparison below
+        // still starts at the original checkpoint with untouched spring remainders.
+        let running = SceneState()
+        try await running.open(frozen)
+        running.isPaused = false
+        running.advance(by: 1 / 60)
+        try OffscreenCheck.require(!running.isPaused && running.unavailablePhysicsModels == [record],
+                                   "a missing platform does not stop the other objects")
         let blocked = try motion(scene, fixtures: original.fixtures)
-        let afterBlocked = try snapshot()
-        try OffscreenCheck.require(scene.isPaused && scene.physicsResumeBlockers == [record] && afterBlocked == frozen,
-                                   "refusing resume keeps scene and spring remainders, membrane history, and collision sweep unchanged")
-        try compare(blocked, original.paused, phase: "state after refused physics resume")
+        try compare(blocked, original.paused, phase: "untouched checkpoint before relink")
         do {
             try await scene.relinkResource(id: record.id, to: wrongURL)
             throw OffscreenCheck(step: "reject the genuine same-name USDZ with different bytes")
         } catch SceneDocument.DocumentError.identityMismatch {
             let afterWrongRelink = try snapshot()
-            try OffscreenCheck.require(scene.isPaused && scene.physicsResumeBlockers == [record] && afterWrongRelink == frozen,
+            try OffscreenCheck.require(scene.isPaused && scene.unavailablePhysicsModels == [record] && afterWrongRelink == frozen,
                                        "reject the wrong USDZ and retain the original state and unavailable row")
         }
 
@@ -315,7 +318,7 @@ enum ProjectCheckpointCheck {
                                             position: record.position, rotationDegrees: record.rotationDegrees, size: record.size,
                                             fixed: record.fixed, isPhotographySet: record.isPhotographySet, resource: reference)
         let coverage = scene.importedMembraneCoverage(for: record.id)
-        try OffscreenCheck.require(scene.isPaused && scene.physicsResumeBlockers.isEmpty && scene.unavailableResources.isEmpty &&
+        try OffscreenCheck.require(scene.isPaused && scene.unavailablePhysicsModels.isEmpty && scene.unavailableResources.isEmpty &&
                                    reference.sha256 == expectedSHA && restoredURL == exactPath && restored == expected &&
                                    coverage.hasSolids && coverage.isComplete &&
                                    relinked.checkpoint == checkpoint && relinked.avatar == frozen.avatar &&

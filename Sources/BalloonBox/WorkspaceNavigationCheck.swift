@@ -341,7 +341,6 @@ enum WorkspaceNavigationCheck {
         try OffscreenCheck.require(scene.editorCamera == away, "undo the keypad orbit")
         viewport.syncForOffscreenCheck(scene)
 
-        try OffscreenCheck.require(scene.canTogglePhysicsPaused, "the check scene can switch physics")
         try press(keyP)
         try OffscreenCheck.require(scene.isPaused == !paused && history.rows.last?.title == (paused ? "继续物理" : "暂停物理"),
                                    "a held P switches physics once")

@@ -11,11 +11,7 @@ extension SceneState {
         }
     }
 
-    /// Pausing is always possible; resuming waits until nothing blocks it.
-    var canTogglePhysicsPaused: Bool { !isPaused || physicsHold?.blocksResume != true }
-
     func togglePhysicsPaused() {
-        guard canTogglePhysicsPaused else { return }
         edit(isPaused ? "继续物理" : "暂停物理") { isPaused.toggle() }
     }
 
