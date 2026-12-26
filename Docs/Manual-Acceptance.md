@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-003023.rQzuOO/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-003023.rQzuOO/BalloonBox-0.1.0-macOS-arm64-20261227-003023.rQzuOO.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-003023.rQzuOO/build-receipt.txt>)。产品源提交`e62d102`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-010908.IW4kVq/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-010908.IW4kVq/BalloonBox-0.1.0-macOS-arm64-20261227-010908.IW4kVq.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-010908.IW4kVq/build-receipt.txt>)。产品源提交`58d947d`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -27,6 +27,8 @@
 3. 在Photoshop打开PSD，查看背景、气球图层及深度层；编辑或关闭蒙版，确认图层可继续编辑且画面关系正确。
 
 ## 3. 充放气、接触和形状
+
+打开[三球同场充放气](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/58d947d/三球同场充放气.bbproj>)，点「继续物理」。从左到右，Round充气、Donut放气、Treble充气，初始速率分别为每秒2、1、2升。把Round改为每秒5升，再拖动目标气量反向放气。留意另两只气球是否持续按各自速率变化。项目保存了三种取景，附[项目预览](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/58d947d/三球同场.png>)。
 
 直接打开本机样例[Round](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Round-自由环形道具.bbproj>)、[Donut](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Donut-自由环形道具.bbproj>)、[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/Treble-自由环形道具.bbproj>)。三份项目都已放入自由环形道具，保存到放空至正常区间的35%，默认选中道具。打开后点「继续物理」，立即横拖约20毫米再折返。要看局部，选择「环形道具近景」。要充到最大，切到「完整充放气」并选中气球。样例从本机读取模型原件，Finder预览可用上方带预览图的摄影项目检查。
 

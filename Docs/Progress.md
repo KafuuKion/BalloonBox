@@ -2,9 +2,16 @@
 
 ## 当前接续
 
-12月27日00:38，最新本机验签版`e62d102`。见[人工验收](Manual-Acceptance.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+12月27日01:17，最新本机验签版`58d947d`。见[人工验收](Manual-Acceptance.md)、[多球充放气](OpenWorld-2026-12-26.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
 
-00:38已完成新几何补丁与最新接触修复的组合复查，以及固定环压住折层后的分离方向试验。新Treble候选上环结果保持，其他分离方向导致放空时自相交增多，未合入。详见[三族新几何](Geometry-2026-12-26.md)和[接触与折叠](Fold-2026-12-26.md)。
+## 12月27日01:12多球同时充放气
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-010908.IW4kVq/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-010908.IW4kVq/BalloonBox-0.1.0-macOS-arm64-20261227-010908.IW4kVq.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-010908.IW4kVq/build-receipt.txt>)。本机临时签名。应用及Quick Look扩展严格验签、ZIP解包与归档回读通过。[清透粉同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/ClearPink.bbproj>)、[四态对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/清透粉与原三色对照.html>)和[三族环形道具样例](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/>)。
+
+[三球同场充放气](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/58d947d/三球同场充放气.bbproj>)与[项目预览](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/58d947d/三球同场.png>)。压缩项目内嵌背景和Finder预览，三个原版OPEN气球按本机书签读取。已验证重开后的气量、目标、速率、物理状态、材质、取景及继续运行后的气量。[回读记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/58d947d/回读.txt>)
+
+- 操作一只气球的速率、停止或换向，其他气球的充放气继续按时间推进。24组双球操作、三族同场与隐藏恢复检查通过。
+- 三族共用物理计算。密集折叠时，缩小候选保留范围可降低耗时，但回充或静置自相交增加，保留原计算。待处理的还有Treble放空局部自相交、原包最大态眼孔尖角。新几何显示试验保留独立补丁。
 
 ## 12月27日00:33接触修复与本机验签版
 
