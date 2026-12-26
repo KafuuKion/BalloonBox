@@ -1,0 +1,23 @@
+Sources/BalloonBox/SceneViewport.swift
+  s_1c599c96d6d3d8::t_b028262b45791b 795
+Sources/BalloonBox/RoundOpenViewportMesh.swift
+  s_1c599c96d6d3d8::t_b028262b45791b 28,34,40,61-70,106,117,122,125
+Sources/BalloonBox/SceneState.swift
+  s_1c599c96d6d3d8::t_b028262b45791b 3913-3920
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "9d77f35cfaf473d98996f7d1b1f043bc2ce8a02f",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
