@@ -3120,10 +3120,14 @@ final class SceneState {
     /// step must not change that quantity after the button was released.
     private func canPublishDynamics(_ result: SceneDynamicsResult, from submitted: [SceneObject],
                                     items: [SceneDynamicsInput.Item], delta: Float, replay: inout WorldTick?) -> Bool {
+        // Changing a load invalidates the coupled pose, but the pumps
+        // still own the time elapsed during that step.
+        var superseded = false
         let drives = worldBalloonDrives(submitted)
         for item in items {
             if item.balloonBody != nil {
-                guard item.drive == drives[item.id], item.dragging == (manipulatedID == item.id) else { return false }
+                guard item.dragging == (manipulatedID == item.id) else { return false }
+                if item.drive != drives[item.id] { superseded = true }
                 // A newly edited free pose supersedes both halves of the old contact response.
                 if !item.fixed && !item.dragging {
                     guard let current = objectStorage.first(where: { $0.id == item.id }),
@@ -3131,9 +3135,8 @@ final class SceneState {
                           item.angularVelocity == DynamicsPoint(current.angularVelocity) else { return false }
                 }
             }
-            if case let .wall(_, _, force) = item.source, force != activeOpenSurfaceForce(for: item.id) { return false }
+            if case let .wall(_, _, force) = item.source, force != activeOpenSurfaceForce(for: item.id) { superseded = true }
         }
-        var superseded = false
         for previous in submitted {
             guard let current = objectStorage.first(where: { $0.id == previous.id }),
                   previous.fixed == current.fixed, previous.inflation?.air == current.inflation?.air else { return false }
