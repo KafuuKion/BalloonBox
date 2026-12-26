@@ -2,7 +2,14 @@
 
 ## 当前接续
 
-12月27日00:06，最新本机验签版`c7c3e1c`。见[人工验收](Manual-Acceptance.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+12月27日00:33，最新本机验签版`e62d102`。见[人工验收](Manual-Acceptance.md)、[清透粉材质](Crystal-2026-12-26.md)、[接触与折叠](Fold-2026-12-26.md)、[三族新几何](Geometry-2026-12-26.md)和[自动暂存与恢复](Scene-Document.md#工作区自动暂存与恢复)。本轮04:00前安全收尾。
+
+## 12月27日00:33接触修复与本机验签版
+
+[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-003023.rQzuOO/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-003023.rQzuOO/BalloonBox-0.1.0-macOS-arm64-20261227-003023.rQzuOO.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-003023.rQzuOO/build-receipt.txt>)。本机临时签名。应用和Quick Look扩展严格验签、ZIP解包与归档回读通过。[清透粉同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/ClearPink.bbproj>)、[四态对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/清透粉与原三色对照.html>)和[三族环形道具样例](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/ec9e370/>)。
+
+- 接触移至相邻面后，继续完成位置修正。重绘后的自由环场景的5帧道具穿膜降到0。正式版三族共用物理，原包1628帧与旧版轨迹一致，6次重开通过。仍有密集折叠耗时、Treble放空时膜层自相交、原包最大态眼孔小尖角。
+- 新Treble候选在[同机位上环对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/physical-index/candidate-r0/overlays/同机位上环对照.html>)中，最大态开口交并比95.90%，中心偏移0.10毫米，五档运行网格未检出背向相邻面。显示试验改变原包重绘结果，固定环放空时相交面增多，保留独立补丁。正式版沿用原包与原缓存。
 
 ## 12月27日00:06清透粉与本机验签版
 
