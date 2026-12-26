@@ -564,6 +564,7 @@ struct RoundOpenInflation: Sendable {
             -> [Double] {
             var values: [Double] = []
             for (equilibrium, target, scale) in [(solved.0, normal, normalScale), (solved.1, max, maxScale)] {
+                values.append(ShellOpenFit.pressureResidual(equilibrium.pressure))
                 for (r, z) in zip(equilibrium.state.r, equilibrium.state.z) {
                     values.append(signedDistance(SIMD2(r, z), to: target) / scale)
                 }

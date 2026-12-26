@@ -16,7 +16,7 @@ enum ShellOpenFit {
         let scale: Double
         /// Gauge pressure above which the fit is penalized, pascals. The approved shapes say nothing of pressure;
         /// without a ceiling the fit can lock the material and buy shape with absurd pressure.
-        var pressureCeiling = 20_000.0
+        var pressureCeiling = ShellOpenFit.pressureScale
     }
 
     struct Result: Sendable {
@@ -37,6 +37,14 @@ enum ShellOpenFit {
     static let smoothness = 0.05
     /// Weight of one e-fold of pressure above a target's ceiling.
     static let pressureWeight = 2.0
+    static let pressureScale = 20_000.0
+
+    /// Geometry alone does not determine a material. Both initial fits
+    /// should pay the same cost for matching an endpoint by locking it.
+    /// This is a soft residual, never a bound on the pump or live pressure.
+    static func pressureResidual(_ pressure: Double, scale: Double = pressureScale) -> Double {
+        pressureWeight * Swift.max(0, Foundation.log(Swift.max(pressure, 1) / scale))
+    }
 
     /// The field's parameters: log-stiffness weights at the centres and log of Gent's limit.
     private struct Parameters {
@@ -121,7 +129,7 @@ enum ShellOpenFit {
             for (a, b) in field.neighbours { residuals.append(smoothness * (q.theta[a] - q.theta[b])) }
             residuals.append(q.theta.reduce(0, +) / Double(centreCount))
             for (e, target) in targets.enumerated() {
-                residuals.append(pressureWeight * Swift.max(0, Foundation.log(Swift.max(solved[e].pressure, 1) / target.pressureCeiling)))
+                residuals.append(pressureResidual(solved[e].pressure, scale: target.pressureCeiling))
             }
             return Evaluation(residuals: residuals, hits: hits, distances: distances)
         }
