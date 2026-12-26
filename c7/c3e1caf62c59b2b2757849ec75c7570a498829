@@ -1,0 +1,33 @@
+Sources/BalloonBox/RoundOpenViewportMesh.swift
+  s_3dfdabfb74d881::t_32f6f7048492c0 100,103,146,177
+Sources/BalloonBox/PhotoBackground.swift
+  s_3dfdabfb74d881::t_32f6f7048492c0 1670,1703,1729-1730
+Sources/BalloonBox/PhotoGPUShader.swift
+  s_3dfdabfb74d881::t_32f6f7048492c0 100,592-602
+Sources/BalloonBox/PhotoGPUCheck.swift
+  s_3dfdabfb74d881::t_32f6f7048492c0 254
+Sources/BalloonBox/PhotoGPU.swift
+  s_3dfdabfb74d881::t_32f6f7048492c0 659,780
+Sources/BalloonBox/PhotoProjection.swift
+  s_3dfdabfb74d881::t_32f6f7048492c0 255-256,262
+Sources/BalloonBox/PhotoSurfaceMaterial.swift
+  s_3dfdabfb74d881::t_32f6f7048492c0 4-13,22-41,77-82,93-97,105,108,139,141,280,282,286-287,294,316
+Sources/BalloonBox/PhotoTransmission.swift
+  s_3dfdabfb74d881::t_32f6f7048492c0 6,16,24,30,469
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "c7c3e1caf62c59b2b2757849ec75c7570a498829",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
