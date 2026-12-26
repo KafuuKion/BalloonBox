@@ -69,9 +69,50 @@ struct OpenBalloonSurfaceForce: Codable, Equatable, Sendable {
         let localNewtons: SIMD3<Double>
     }
 
+    /// Outer faces incident to each display vertex, in source order. Only
+    /// topology is shared between steps. Clipping, normals and weights use
+    /// the current deformation, including when the footprint moves.
+    struct Incidence {
+        private var indices: [UInt32] = []
+        private var starts: [Int] = []
+        private var faces: [Int] = []
+
+        mutating func prepare(_ mesh: PhotoMesh, count: Int, stopped: () -> Bool) -> Bool {
+            if starts.count == mesh.positions.count + 1, faces.count == count * 3,
+               indices == mesh.indices { return true }
+            var offsets = [Int](repeating: 0, count: mesh.positions.count + 1)
+            for i in 0..<(count * 3) {
+                if i.isMultiple(of: 1024), stopped() { return false }
+                offsets[Int(mesh.indices[i]) + 1] += 1
+            }
+            for i in 1..<offsets.count { offsets[i] += offsets[i - 1] }
+            var next = offsets
+            var neighbors = [Int](repeating: 0, count: count * 3)
+            for i in neighbors.indices {
+                if i.isMultiple(of: 1024), stopped() { return false }
+                let vertex = Int(mesh.indices[i])
+                neighbors[next[vertex]] = i / 3
+                next[vertex] += 1
+            }
+            starts = offsets
+            faces = neighbors
+            indices = mesh.indices
+            return true
+        }
+
+        subscript(_ vertex: Int) -> ArraySlice<Int> {
+            faces[starts[vertex]..<starts[vertex + 1]]
+        }
+    }
+
+    func patch(in mesh: PhotoMesh, stopped: () -> Bool) -> Patch? {
+        var incidence = Incidence()
+        return patch(in: mesh, incidence: &incidence, stopped: stopped)
+    }
+
     /// Clip the visible side of the connected latex to the brush in its tangent plane. Integrating the
     /// shape functions over clipped triangles keeps small footprints meaningful even inside a single face.
-    func patch(in mesh: PhotoMesh, stopped: () -> Bool) -> Patch? {
+    func patch(in mesh: PhotoMesh, incidence: inout Incidence, stopped: () -> Bool) -> Patch? {
         guard let frame = anchor.frame(in: mesh), let half = footprint.halfSpan else { return nil }
         let normal = -frame.localInward
         let tangent = simd_normalize(simd_cross(abs(normal.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0), normal))
@@ -120,12 +161,10 @@ struct OpenBalloonSurfaceForce: Codable, Equatable, Sendable {
             return out
         }
         func cross(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> Double { a.x * b.y - a.y * b.x }
-        var candidates: [Int: Face] = [:]
-        var incidence: [Int: [Int]] = [:]
         let count = mesh.latexFaces?.innerWall.lowerBound ?? 0
-        for face in 0..<count {
-            if face.isMultiple(of: 256), stopped() { return nil }
-            guard mesh.latexFaces?.role(at: face) == .body else { continue }
+        guard anchor.face < count, incidence.prepare(mesh, count: count, stopped: stopped) else { return nil }
+        func clipped(_ face: Int) -> Face? {
+            guard mesh.latexFaces?.role(at: face) == .body else { return nil }
             let index = 3 * face
             let corners = SIMD3(Int(mesh.indices[index]), Int(mesh.indices[index + 1]), Int(mesh.indices[index + 2]))
             let a = point(corners.x, weights: [1, 0, 0])
@@ -133,9 +172,9 @@ struct OpenBalloonSurfaceForce: Codable, Equatable, Sendable {
             let c = point(corners.z, weights: [0, 0, 1])
             let lower = simd_min(a.xy, simd_min(b.xy, c.xy)), upper = simd_max(a.xy, simd_max(b.xy, c.xy))
             guard simd_reduce_max(lower) < 1, simd_reduce_min(upper) > -1,
-                  min(a.z, b.z, c.z) <= depth, max(a.z, b.z, c.z) >= -depth else { continue }
+                  min(a.z, b.z, c.z) <= depth, max(a.z, b.z, c.z) >= -depth else { return nil }
             if let normals = mesh.normals, face != anchor.face,
-               simd_dot(SIMD3<Double>(normals[corners.x] + normals[corners.y] + normals[corners.z]), normal) <= 0 { continue }
+               simd_dot(SIMD3<Double>(normals[corners.x] + normals[corners.y] + normals[corners.z]), normal) <= 0 { return nil }
             var polygon = clip([a, b, c]) { depth - $0.z }
             polygon = clip(polygon) { depth + $0.z }
             for i in boundary.indices {
@@ -143,18 +182,19 @@ struct OpenBalloonSurfaceForce: Codable, Equatable, Sendable {
                 polygon = clip(polygon) { cross(edge, $0.xy - start) }
                 if polygon.count < 3 { break }
             }
-            guard let first = polygon.first, polygon.count >= 3 else { continue }
+            guard let first = polygon.first, polygon.count >= 3 else { return nil }
             var integral = SIMD3<Double>.zero
             for i in 1..<(polygon.count - 1) {
                 let b = polygon[i], c = polygon[i + 1]
                 let area = abs(cross(b.xy - first.xy, c.xy - first.xy)) * half.x * half.y / 2
                 integral += (area / 3) * (first.weights + b.weights + c.weights)
             }
-            guard simd_reduce_add(integral) > 0 else { continue }
-            candidates[face] = .init(corners: corners, integrals: integral)
-            for i in 0..<3 { incidence[corners[i], default: []].append(face) }
+            guard simd_reduce_add(integral) > 0 else { return nil }
+            return Face(corners: corners, integrals: integral)
         }
 
+        // A disconnected patch could not contribute. Walk outward only
+        // through faces with positive clipped area, in the original order.
         var integrated: [Int: Double] = [:]
         var pending = [anchor.face]
         var seen = Set(pending)
@@ -164,12 +204,12 @@ struct OpenBalloonSurfaceForce: Codable, Equatable, Sendable {
             if cursor.isMultiple(of: 256), stopped() { return nil }
             let face = pending[cursor]
             cursor += 1
-            guard let entry = candidates[face] else { continue }
+            guard let entry = clipped(face) else { continue }
             for i in 0..<3 {
                 let corner = entry.corners[i]
                 integrated[corner, default: 0] += entry.integrals[i]
                 guard visitedVertices.insert(corner).inserted else { continue }
-                for neighbor in incidence[corner] ?? [] where seen.insert(neighbor).inserted { pending.append(neighbor) }
+                for neighbor in incidence[corner] where seen.insert(neighbor).inserted { pending.append(neighbor) }
             }
         }
         let area = integrated.keys.sorted().reduce(0.0) { $0 + (integrated[$1] ?? 0) }

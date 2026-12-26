@@ -257,12 +257,14 @@ actor SceneDynamics {
     private var last = [UUID: MembranePose]()
     private var held = Set<UUID>()
     private var loaded = Set<UUID>()
+    private var forceIncidence = [UUID: OpenBalloonSurfaceForce.Incidence]()
 
     private func rebuild(_ input: SceneDynamicsInput) {
         assets.removeAll()
         last.removeAll()
         held.removeAll()
         loaded.removeAll()
+        forceIncidence.removeAll()
         world = DynamicsWorld(floor: 0)
         var initial = input.items
         for index in initial.indices {
@@ -305,7 +307,8 @@ actor SceneDynamics {
     private func applyForce(_ force: OpenBalloonSurfaceForce, item: SceneDynamicsInput.Item,
                             balloon: OpenBalloon, air: Double, into commands: inout [DynamicsCommand]) {
         guard let asset = assets[item.id], let shell = world.shells.first(where: { $0.id == item.id }),
-              let mesh = balloon.mesh(air: air), let patch = force.patch(in: mesh, stopped: { false }),
+              let mesh = balloon.mesh(air: air),
+              let patch = force.patch(in: mesh, incidence: &forceIncidence[item.id, default: .init()], stopped: { false }),
               let magnitude = force.load.totalNewtons(effectiveSquareMetres: patch.area),
               let direction = ImportedSurfaceForce.Control.unit(force.localDirection) else { return }
         var weights = [Double](repeating: 0, count: shell.positions.count)
