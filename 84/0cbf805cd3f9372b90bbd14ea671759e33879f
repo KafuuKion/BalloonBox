@@ -1,0 +1,28 @@
+Docs/Fold-2026-12-26.md
+  s_3dfdabfb74d881::t_3526bc051f9387 236-249
+Docs/OpenWorld-2026-12-26.md
+  s_3dfdabfb74d881::t_b65cbc210dce78 105-121
+Docs/Progress.md
+  s_3dfdabfb74d881::t_6fcf2725c86878 11-12
+  s_3dfdabfb74d881::t_b65cbc210dce78 7-10,13-14
+  s_3dfdabfb74d881::t_37001775b83df1 5
+Docs/Manual-Acceptance.md
+  s_3dfdabfb74d881::t_b65cbc210dce78 3
+  s_3dfdabfb74d881::t_6fcf2725c86878 31-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "840cbf805cd3f9372b90bbd14ea671759e33879f",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
