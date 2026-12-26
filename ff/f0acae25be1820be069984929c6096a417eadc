@@ -1,0 +1,21 @@
+Sources/BalloonBox/SceneState.swift
+  s_1c599c96d6d3d8::t_a696850a24074c 1155,1159-1161,1199,1203
+Sources/BalloonBox/OpenBalloon.swift
+  s_1c599c96d6d3d8::t_a696850a24074c 331-334,345,348
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "fff0acae25be1820be069984929c6096a417eadc",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
