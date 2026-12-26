@@ -1,0 +1,23 @@
+Docs/Continuation-2026-12-26.md
+  s_1c599c96d6d3d8::t_fdbf33de708694 1
+  s_1c599c96d6d3d8::t_b61ccd177d700a 5,7,9-11,13,15,17,19,21
+Docs/Progress.md
+  s_1c599c96d6d3d8::t_b8f1798c6378f1 7-9
+  s_1c599c96d6d3d8::t_fdbf33de708694 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "5dd4e6d0622d2354a048f757c6c7cbadc53b86e9",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
