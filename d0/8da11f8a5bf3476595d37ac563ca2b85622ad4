@@ -1,0 +1,19 @@
+Sources/BalloonBox/RoundOpenInflationControls.swift
+  s_3dfdabfb74d881::t_06370c40cb649f 30-31,35-47,49-50,53,58-69,72-88,102-103,138,141-142,144-155,157,161,165,167,172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "d08da11f8a5bf3476595d37ac563ca2b85622ad4",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
