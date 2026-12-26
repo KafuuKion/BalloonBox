@@ -1,0 +1,22 @@
+Sources/BalloonBox/OnscreenFrameRate.swift
+  s_1c599c96d6d3d8::t_890790ef3a02f1 10,17,160,1164-1168
+  s_1c599c96d6d3d8::t_03f31917e3b2b3 142,148,153-156,165,183,1099-1103,1106-1108,1117,1119-1127,1143,1145,1147-1150,1154,1156-1158
+Sources/BalloonBox/WorkspaceProjectPreview.swift
+  s_1c599c96d6d3d8::t_03f31917e3b2b3 76-82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "18be90c8b9c86d7f7219c77dc727fbefe852cb75",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
