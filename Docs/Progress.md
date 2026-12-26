@@ -2,6 +2,14 @@
 
 ## 当前接续
 
+12月26日19:33已完成三族通用物理计算，本机签名版源提交`756478e`。[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/BalloonBox-0.1.0-macOS-arm64-20261226-192624.mXvuUH.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-192624.mXvuUH/build-receipt.txt>)。历史发行版保留。
+
+- 三族共用气量推进、形变和碰撞计算。气嘴进出、两只气球同时充气、混合动作、保存重开、手动暂停与继续、按住换向及触地已在应用中验证。固定挡板658帧，腔内方块放空与回充1628帧，均未检出穿膜或换侧。
+- [接触与包裹记录](Contact-2026-12-26.md)含求解耗时、形状依据与验证范围。[交互剖面图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/contact-view/腔内道具剖面.html>)可查看三族实测中面。观感与设备检查见[人工验收](Manual-Acceptance.md)。
+- [VRM贴图检查](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/vrm-workspace/README.md)由隐藏视口完成，464个格心符合预期。构建和测试均已退出。下一步关注放空后密集折叠的交互速度，保留三族共用计算和现有物理、显示网格的对照证据。
+
+## 12月26日18:39本机版
+
 12月26日18:39已安全收尾。Treble绕板回弹修正已发布到本机，产品源`f43bd17`。[BalloonBox.app](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-183008.ZTtlO0/BalloonBox.app)和[发行ZIP](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261226-183008.ZTtlO0/BalloonBox-0.1.0-macOS-arm64-20261226-183008.ZTtlO0.zip)已验签并回读。18:15版`fe0e849`和更早的签名版均保留。
 
 - 15至18升的Treble绕板段，应用显示网格的最大单帧位移从15.40毫米降到1.05毫米。三族同场、重叠后继续、存档续算、快速换向及Round同一次按住66次输入已复验。见[本轮记录和证据](OpenWorld-2026-12-26.md)及[轮廓对比](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/treble-review/Treble对比.html)。
