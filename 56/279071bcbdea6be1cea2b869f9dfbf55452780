@@ -1,0 +1,30 @@
+Docs/Progress.md
+  s_3dfdabfb74d881::t_a7f6cd422ecdbb 5-13
+  s_3dfdabfb74d881::t_e6e581434d098b 19
+Docs/Manual-Acceptance.md
+  s_3dfdabfb74d881::t_a7f6cd422ecdbb 3,31
+Docs/Fold-2026-12-26.md
+  s_3dfdabfb74d881::t_4ac67c25299c9a 147-162
+  s_3dfdabfb74d881::t_e4efd2c92e8b0d 170-177
+  s_3dfdabfb74d881::t_e6e581434d098b 112-118
+  s_3dfdabfb74d881::t_7041615939bdf7 163-168
+  s_3dfdabfb74d881::t_9a8bfba7f31218 119-127
+  s_3dfdabfb74d881::t_4e974b24e199c2 128-146
+  s_3dfdabfb74d881::t_02fce04aea67d4 169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "56279071bcbdea6be1cea2b869f9dfbf55452780",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
