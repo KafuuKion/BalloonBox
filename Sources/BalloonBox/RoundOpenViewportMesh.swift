@@ -25,18 +25,19 @@ final class RoundOpenViewportMesh {
     private(set) var air: Double
     private var dentRevision: Int
     private weak var balloonSource: OpenBalloon?
+    private var lastHeldDent: (gesture: UInt64, time: TimeInterval)?
     private var building = false
     private var wanted: (air: Double, balloon: OpenBalloon)?
 
     /// Build an undented mesh away from the main actor. At one revision the display may lag the
     /// changing gas by one build. A dent already has a display mesh and can supersede that work.
-    func request(air: Double, from balloon: OpenBalloon) {
+    func request(air: Double, from balloon: OpenBalloon, gesture: UInt64? = nil) {
         let sample = balloon.viewportSample(air: air)
         let current = balloonSource === balloon && air == self.air && sample.revision == dentRevision
         wanted = building ? (air, balloon) : nil
         guard !current else { return }
         if let dent = sample.dentMesh {
-            apply(dent, air: air, revision: sample.revision, from: balloon)
+            apply(dent, air: air, revision: sample.revision, from: balloon, gesture: gesture)
             return
         }
         guard !building else { return }
@@ -57,8 +58,16 @@ final class RoundOpenViewportMesh {
         }
     }
 
-    private func apply(_ mesh: PhotoMesh, air: Double, revision: Int, from balloon: OpenBalloon) {
-        guard update(mesh, air: air, easing: revision != dentRevision && balloonSource === balloon) else { return }
+    private func apply(_ mesh: PhotoMesh, air: Double, revision: Int, from balloon: OpenBalloon, gesture: UInt64? = nil) {
+        let sameSource = balloonSource === balloon
+        var duration = revision != dentRevision && sameSource ? Self.easeTime : 0
+        let now = ProcessInfo.processInfo.systemUptime
+        // A stream of new same-gas walls should finish each blend in roughly one delivery interval.
+        if air == self.air, let gesture, let lastHeldDent, lastHeldDent.gesture == gesture {
+            duration = min(duration, now - lastHeldDent.time)
+        }
+        guard update(mesh, air: air, duration: duration) else { return }
+        lastHeldDent = gesture.map { ($0, now) }
         balloonSource = balloon
         dentRevision = revision
     }
@@ -94,7 +103,7 @@ final class RoundOpenViewportMesh {
     /// rather than jump at each. A new gas without a new dent (pumping in the open, a paused target) is shown at once.
     static let easeTime = 0.2
 
-    private func update(_ source: PhotoMesh, air: Double, easing: Bool) -> Bool {
+    private func update(_ source: PhotoMesh, air: Double, duration: TimeInterval) -> Bool {
         guard source.positions.count == vertexCount, source.indices == indices else { return false }
         ease?.cancel()
         ease = nil
@@ -105,15 +114,15 @@ final class RoundOpenViewportMesh {
             if crystal != nil { updateMaterials() }
         }
         let target = Self.vertices(of: source)
-        guard easing, shown.count == target.count else {
+        guard duration > 0, shown.count == target.count else {
             show(target)
             return true
         }
         // From where the wall is shown now, so a dent landing mid-way carries on without a step.
-        let from = shown, began = Date()
+        let from = shown, began = ProcessInfo.processInfo.systemUptime
         ease = Task { @MainActor [weak self] in
             while !Task.isCancelled, let self {
-                let t = Swift.min(Float(Date().timeIntervalSince(began) / Self.easeTime), 1)
+                let t = Swift.min(Float((ProcessInfo.processInfo.systemUptime - began) / duration), 1)
                 self.show(t < 1 ? Self.blend(from, target, t) : target)
                 guard t < 1 else {
                     self.ease = nil

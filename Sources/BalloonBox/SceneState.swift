@@ -3910,6 +3910,14 @@ final class SceneState {
         }
     }
 
+    /// Match the published held contact to this grab, not a previous grab of the same object.
+    func heldDentGesture(for id: UUID) -> UInt64? {
+        guard !paused, let tool = manipulatedID, let step = inflationSteps[id],
+              step.pendingManipulation == tool, step.pendingManipulationSequence == manipulationSequence,
+              step.shownProps.contains(where: { $0.id == tool && $0.mode == .held }) else { return nil }
+        return manipulationSequence
+    }
+
     func beginManipulation(for id: UUID) {
         guard let object = workspaceObject(id) else { return }
         manipulationSequence &+= 1
