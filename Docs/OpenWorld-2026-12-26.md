@@ -132,3 +132,21 @@
 
 - [原版](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGitf28520b6fbd97d8f43590ad9c805edb9b362e6c9_press53/sample/log.txt>)在力变化后丢弃正在计算的整步，15组皆有气量偏差。每秒2升的少充约16.67毫升，每秒1升的少放约8.33毫升。
 - [修复版](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGitf28520b6fbd97d8f43590ad9c805edb9b362e6c9_flow54/sample/log.txt>)沿用多球换向时已实现的共同重算逻辑。对旧施力姿态作废的这一步，保留每个仍有效的充放气指令已经经过的时间。[15组45个气量差值](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/force54/三球施力气量误差.csv>)绝对值最大0.00000187毫升，场景全程运行，力参数与编辑结果一致。
+
+## 12月27日02:09环孔、气腔与保持气量
+
+产品源`a26f4bc`，Donut原包及环形USDZ道具。[逐帧记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/occupancy/气量及占积.csv>)共295行。[离屏检查代码及取数脚本](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/occupancy/>)。每步等待物理结果发布，在同一帧核对目标、气量、气体体积、腔内占用、表压和物体所在一侧。保留三角网格和位置，单独把占用置零重算腔体容积，核对两体积之差。表压按101325帕乘以（气量除以气体体积减1）复算。
+
+[静止对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGita26f4bc8460ac8420685a8a00d1e210a5e3f60e7_hole68/sample/log.txt>)。各自建立场景后直接摆位，不让道具穿过膜。每秒充入1升，第4帧保持，以下均取这一帧。体积与气量以毫升计，表压以帕计。
+
+|道具位置|气量|气腔容积|气体体积|道具占用|表压|
+|---|---:|---:|---:|---:|---:|
+|小环在环孔中央|8956.72247|8623.89374|8623.89374|0|3910.516|
+|同尺寸小环在腔内|8956.72247|8624.67337|8623.89363|0.77975|3910.517|
+|原测试尺寸的环在腔内|8956.72247|8650.18481|8623.88993|26.29488|3910.562|
+
+正视时以环孔内道具中心为原点，投影全部内外壁三角面。第4帧及第18帧最近投影距离均为22.262毫米，道具包围盒半对角线13毫米，仍留9.26毫米以上间隙。气腔内两件道具的扣减量分别与其闭合网格体积一致。气球会随道具调整外形，扣减比较取同一帧同一份几何。
+
+- [自由环充气后保持](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGita26f4bc8460ac8420685a8a00d1e210a5e3f60e7_hold69/sample/log.txt>)。从本机验收项目重开，充气第4帧至第75帧保持3452.86262毫升。
+- [自由环放气后保持](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/acceptance/candidates/integratedGita26f4bc8460ac8420685a8a00d1e210a5e3f60e7_low70/sample/log.txt>)。正常态按每秒5升放气，第106帧点击「保持当前气量」。之后60帧与点击时气量均为56.72201毫升。第106帧气体体积56.27829毫升、表压798.89帕，第166帧55.94960毫升、1398.84帕。含点击帧的1秒内表压范围780.89至1556.91帕，占用始终26.29488毫升。
+- 以上各场景均未发生自动暂停、道具穿膜或换侧。固定的是气量，压力与气体体积仍随形变而变。
