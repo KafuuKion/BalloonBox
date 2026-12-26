@@ -1,0 +1,108 @@
+Sources/BalloonBox/SceneDocument.swift
+  s_3dfdabfb74d881::t_346803721eefc9 41,461-471,502-506,579-586,915,1054
+Docs/Scene-Document.md
+  s_3dfdabfb74d881::t_d25029de848356 15-20
+README.md
+  s_3dfdabfb74d881::t_a47fbff445ff00 43,61,63-65
+Sources/BalloonBox/PropRigidDynamics.swift
+  s_3dfdabfb74d881::t_346803721eefc9 346,354,356,358
+Sources/BalloonBox/OpenBalloon.swift
+  s_3dfdabfb74d881::t_346803721eefc9 72-111,244,293,300-303,393-396,672,675,681-683
+Sources/BalloonBox/Dynamics/Contacts.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-417
+Sources/BalloonBox/Dynamics/ContactsGeometry.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-271
+Sources/BalloonBox/SimulationClock.swift
+  s_3dfdabfb74d881::t_346803721eefc9 36
+Sources/BalloonBox/SceneState.swift
+  s_3dfdabfb74d881::t_346803721eefc9 380,385,387-391,394-395,412,417-423,428,463,831-838,845,868-869,1043-1044,1049,1060,1070,1078,1114,1419,1431,1649,1666,1668,1671,1692-1698,1700-1703,1706,1710,1715,1756-1759,1812-1815,1903-1906,1930,2625,2665,2670,2690,2721,2934,2949-3115,3121,3139-3140,3143,3153,3172-3173,3687,3691,3771,3779-3782,3924,3926-3936,4163-4169,4199,4291,4305-4306,4308-4331,4700,4708-4711,4717
+Sources/BalloonBox/Dynamics/AssetShell.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-193
+Docs/Progress.md
+  s_3dfdabfb74d881::t_31c201ec5086d4 6-8
+  s_3dfdabfb74d881::t_d13599c5f22a58 5
+Sources/BalloonBox/Dynamics/DynamicsFit.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-130
+Sources/BalloonBox/Dynamics/OpenWorldReference.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-132
+Docs/OpenWorld-2026-12-26.md
+  s_3dfdabfb74d881::t_d25029de848356 36-44
+  s_3dfdabfb74d881::t_e1fcc561bc2f65 20-27
+  s_3dfdabfb74d881::t_31c201ec5086d4 1-10
+  s_3dfdabfb74d881::t_4bddd0c58bb6a2 11-19
+  s_3dfdabfb74d881::t_d13599c5f22a58 28-35
+Docs/Action-History.md
+  s_3dfdabfb74d881::t_d25029de848356 18,101
+  s_3dfdabfb74d881::t_a47fbff445ff00 77,99
+Sources/BalloonBox/Dynamics/AssetSurface.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-121
+Sources/BalloonBox/ProjectActionHistoryCheck.swift
+  s_3dfdabfb74d881::t_346803721eefc9 238,241-243,246
+Sources/BalloonBox/BalloonSurfaceCheck.swift
+  s_3dfdabfb74d881::t_346803721eefc9 190,198,201,207,308,343,347-349,352,388
+Sources/BalloonBox/WorkspaceSurfacePicker.swift
+  s_3dfdabfb74d881::t_346803721eefc9 105-107,112,115-116
+Sources/BalloonBox/ProjectCheckpointCheck.swift
+  s_3dfdabfb74d881::t_346803721eefc9 288-289,291-298,300,306,321
+Sources/BalloonBox/Dynamics/WorldIntegration.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-344
+Sources/BalloonBox/PhotoPreviewDelivery.swift
+  s_3dfdabfb74d881::t_346803721eefc9 177-178,190-200,204-205,435,514
+Sources/BalloonBox/CarrierRegressionCheck.swift
+  s_3dfdabfb74d881::t_346803721eefc9 118,120,122-123,157-158,164,176,450,570-571,592-593
+Sources/BalloonBox/HistorySnapshot.swift
+  s_3dfdabfb74d881::t_346803721eefc9 54-55
+Sources/BalloonBox/PhotoBackground.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1577,1584,1660-1661,1695-1697
+Sources/BalloonBox/Dynamics/Gas.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-238
+Sources/BalloonBox/RoundOpenViewportMesh.swift
+  s_3dfdabfb74d881::t_346803721eefc9 17,33,39,60-63,90-96,103
+Sources/BalloonBox/Dynamics/World.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-401
+Docs/Tutorial.md
+  s_3dfdabfb74d881::t_a47fbff445ff00 52,61,63-65,202
+Sources/BalloonBox/Dynamics/State.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-242
+Sources/BalloonBox/SceneDynamics.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-282
+Sources/BalloonBox/Dynamics/Material.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-224
+Sources/BalloonBox/Dynamics/ReducedRound.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-192
+Sources/BalloonBox/RoundOpenInflationCheck.swift
+  s_3dfdabfb74d881::t_346803721eefc9 185,249,253-254,258-259
+Sources/BalloonBox/SceneViewport.swift
+  s_3dfdabfb74d881::t_346803721eefc9 795
+Docs/BalloonBox-Requirements.md
+  s_3dfdabfb74d881::t_31c201ec5086d4 24
+  s_3dfdabfb74d881::t_e1fcc561bc2f65 38
+Sources/BalloonBox/Dynamics/SelfContact.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-492
+Sources/BalloonBox/Dynamics/ContactsMesh.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-68
+Sources/BalloonBox/WorkspaceView.swift
+  s_3dfdabfb74d881::t_346803721eefc9 88,316,318,338,1615-1616,1633,1638,1646,2718,2734,2736,2738
+Sources/BalloonBox/RoundOpenInflationControls.swift
+  s_3dfdabfb74d881::t_346803721eefc9 62,111,129
+Sources/BalloonBox/VRMAvatar.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1771,1804
+Sources/BalloonBox/Dynamics/BroadCompression.swift
+  s_3dfdabfb74d881::t_346803721eefc9 1-166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "588971f6051ca34d3c3a8ebe9fb3c4c897a1596c",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
