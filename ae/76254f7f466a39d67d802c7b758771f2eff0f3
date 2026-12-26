@@ -1,0 +1,27 @@
+Docs/Fold-2026-12-26.md
+  s_3dfdabfb74d881::t_eed3505212b51f 254-264
+Docs/Manual-Acceptance.md
+  s_3dfdabfb74d881::t_c21501b1e4a629 3,11
+Docs/Scene-Document.md
+  s_3dfdabfb74d881::t_c21501b1e4a629 54,126-132
+Docs/Progress.md
+  s_3dfdabfb74d881::t_c21501b1e4a629 5-11
+README.md
+  s_3dfdabfb74d881::t_c21501b1e4a629 61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "ae76254f7f466a39d67d802c7b758771f2eff0f3",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
