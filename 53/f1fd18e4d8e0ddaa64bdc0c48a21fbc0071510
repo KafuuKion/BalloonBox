@@ -1,0 +1,43 @@
+Sources/BalloonBox/SubdivisionStencil.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 26-28,48,55,90,97,221
+Sources/BalloonBox/Dynamics/Contacts.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 9-16,48-52,58,73,79,88-97,103-108,114-127,163,182-201,212,240-252,268-269,272-284,451,476
+Sources/BalloonBox/Dynamics/ContactsGeometry.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 138-170,173,277-285
+Sources/BalloonBox/Dynamics/AssetSurface.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 32-33,44-45,54-57,76,82,133,135-136,191-199,209,295-507
+Sources/BalloonBox/Dynamics/WorldIntegration.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 94-118,133,138,153
+Sources/BalloonBox/Dynamics/SelfContact.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 37,52,86-102,104-106,108-109,111-122,141-146,154,157-159,165-166,205,241-243,247,254-255,271-272,279-281,289-290,292-296,308-309,313-327,330,336-349,352-357,360-376,379-380,383-384,409-419,433-437,441,527-545,548-563,565,567-575,580,618,625,657-765
+Sources/BalloonBox/Dynamics/Material.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 194,196
+Sources/BalloonBox/Dynamics/World.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 12-15
+Sources/BalloonBox/Dynamics/ContactsMesh.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 6-27,35,37-85,89,93,126-185,187-193,197,276-278,281-282,289-290,301,311,316-323,328-329,339-342,346,348-351,361,367-383
+Sources/BalloonBox/Dynamics/SurfaceCreases.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 1-194
+Sources/BalloonBox/Dynamics/AssetShell.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 24,79-80,118-119,130-132,134-136
+Sources/BalloonBox/OpenBalloon.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 59,183-184,192-193,204,316-319
+Sources/BalloonBox/SceneDynamics.swift
+  s_3dfdabfb74d881::t_3e314eb70da188 19,28-31,49-54,59,68,91,142,144-145,376,378-379
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "53f1fd18e4d8e0ddaa64bdc0c48a21fbc0071510",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
