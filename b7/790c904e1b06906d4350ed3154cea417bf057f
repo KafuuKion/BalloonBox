@@ -1,0 +1,20 @@
+Sources/BalloonBox/PhotoLightListControls.swift
+  s_1c599c96d6d3d8::t_4d5f202c404b94 173,179,181
+  s_1c599c96d6d3d8::t_af5bb40e910a30 180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "b7790c904e1b06906d4350ed3154cea417bf057f",
+  "prompts": {},
+  "sessions": {
+    "s_1c599c96d6d3d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26808-f2b4-7041-9ac3-867462b83b29",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
