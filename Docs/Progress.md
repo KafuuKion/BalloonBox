@@ -2,6 +2,13 @@
 
 ## 当前接续
 
+2026年12月27日18:01，本机main产品源码`50479ee`。[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/BalloonBox-0.1.0-macOS-arm64-20261227-175102.Dh4I7U.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/build-receipt.txt>)。应用、Quick Look扩展本机临时签名和ZIP回读通过。[人工验收](Manual-Acceptance.md)。
+
+- [道具支撑和膜层自交](SupportedFolds-2026-12-27.md)。两版各3,160帧。物理中面自交从421帧降到81帧，原件横拖从198帧降到2帧，放空后余下262帧全为0。三个层次均无穿入环形道具，9次放空重开和1次35%重开通过。[逐帧对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/先贴合再分层实测.html>)。
+- [绘制双壁](Refactor/Evidence/SupportedFoldWalls.csv)。40份快照交叠合计161,162→104,383对，正常气量及其保持21份清零。仍需处理放空时的双壁交叠、Treble固定环回充中的87对峰值和其他道具。密集折叠时固定环的主要耗时在膜层接触，自由环在道具反复贴合。[本机记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/README.md>)。
+
+## 12月27日17:36载荷分配试验与16:55卷口交付
+
 2026年12月27日17:36更新[密集折叠逐帧实测](Refactor/ContactReplay-2026-12-27.md)。同一原件上对照5条充放气路径，每版3,160帧。相邻膜点分担载荷的独立候选将有中面自交的帧从421降至137，重开横拖从198降至2。继续处理固定环途中峰值、自由环放空时的显示面和其他腔内道具。
 
 2026年12月27日16:55，本机main与外部重构并行。产品源码`fd7aec7`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox-0.1.0-macOS-arm64-20261227-165105.64Oghj.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/build-receipt.txt>)。应用与Quick Look扩展采用本机临时签名，严格验签、ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。

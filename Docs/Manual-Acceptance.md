@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox-0.1.0-macOS-arm64-20261227-165105.64Oghj.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/build-receipt.txt>)。产品源码`fd7aec7`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。离屏结果见[卷口与贴地](RollSupport-2026-12-27.md)和[接触、颈部与眼孔](Contact-2026-12-27.md)。
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/BalloonBox-0.1.0-macOS-arm64-20261227-175102.Dh4I7U.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/build-receipt.txt>)。产品源码`50479ee`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。离屏结果见[受支撑的膜层](SupportedFolds-2026-12-27.md)、[卷口与贴地](RollSupport-2026-12-27.md)和[接触、颈部与眼孔](Contact-2026-12-27.md)。
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -27,6 +27,8 @@
 3. 在Photoshop打开PSD，查看背景、气球图层及深度层；编辑或关闭蒙版，确认图层可继续编辑且画面关系正确。
 
 ## 3. 充放气、接触和形状
+
+[逐帧对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/先贴合再分层实测.html>)可以定位放空、横拖和回充时的自交。留意放空后膜面有无贴着道具拉成长条，回充途中折层是否自然展开。
 
 [卷口与贴地穿入时点](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/卷口与贴地穿入时点.html>)可以按帧查看Round自由环在放空保持和回充时的间隙。观察卷口接触道具时能否自然滑开、贴地处是否突跳。
 
