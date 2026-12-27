@@ -36,10 +36,12 @@ private struct RollBinding: Sendable {
     }
     private let seam: [(Int,V)]
     private let band: [Sample]
+    private let envelope: [Int]
+    private let bead: ContactBounds
     private let origin: V
     private let radius, inner, outer, depth, offset: Double
 
-    init?(_ mesh: PhotoMesh, _ count: Int) {
+    init?(_ mesh: PhotoMesh, _ count: Int, _ contactNodes: [Int], _ contacts: [DynamicsTriangle]) {
         guard mesh.positions.count > 2*count, let roles = mesh.latexFaces else { return nil }
         var ids = Set<Int>()
         for range in roles.rolledLip {
@@ -85,10 +87,77 @@ private struct RollBinding: Sendable {
             samples.append(Sample(index:i,height:z,falloff:a*a))
         }
         band = samples
+
+        // Moving the middle changes the incident normals as well. Bound
+        // both rings of affected faces and the coarser picking triangles.
+        var touched = [Bool](repeating: false, count: count)
+        for sample in samples { touched[sample.index] = true }
+        let displaced = touched
+        let list = mesh.indices
+        for _ in 0..<2 {
+            let last = touched
+            for f in 0..<roles.innerWall.lowerBound {
+                let k = 3*f
+                let i = Int(list[k]), j = Int(list[k+1]), l = Int(list[k+2])
+                if last[i] || last[j] || last[l] {
+                    touched[i] = true; touched[j] = true; touched[l] = true
+                }
+            }
+        }
+        for t in contacts {
+            let i = contactNodes[Int(t.x)], j = contactNodes[Int(t.y)], k = contactNodes[Int(t.z)]
+            if displaced[i] || displaced[j] || displaced[k] {
+                touched[i] = true; touched[j] = true; touched[k] = true
+            }
+        }
+        envelope = touched.indices.filter { touched[$0] }
+        bead = ContactBounds(low: V(c.x-hi,low,c.z-hi), high: V(c.x+hi,top,c.z+hi))
+    }
+
+    // A mesh's enclosing sphere may cover the entire band even when
+    // every real facet is well clear of the neck. Bound the available
+    // excursion against its actual faces, with no dependence on pose history.
+    func clearance(_ mid: [V], _ walls: [Float], _ pose: (simd_quatd,V)?,
+                   _ queries: [SurfaceMeshQuery]) -> Double? {
+        let extent = offset + 3 * radius
+        var box = bead
+        if let (q,t) = pose {
+            let centre = q.act((bead.low + bead.high) * 0.5) + t
+            box = ContactPrimitive(centre: centre, rotation: q, half: (bead.high - bead.low) * 0.5).bounds
+        }
+        var half = 0.0
+        for i in envelope {
+            box.low = simd_min(box.low,mid[i])
+            box.high = simd_max(box.high,mid[i])
+            half = max(half,0.5*Double(walls[i]))
+        }
+        let size = simd_reduce_max(simd_max(simd_abs(box.low),simd_abs(box.high)))
+        // Cover rounding at the midpoint and both Float skin endpoints.
+        let padding = half + 4 * Double(Float(size + extent + half).ulp)
+        let region = ContactPrimitive(centre: (box.low + box.high) * 0.5,
+                                      rotation: simd_quatd(real: 1, imag: .zero),
+                                      half: (box.high - box.low) * 0.5)
+        var limit = extent + padding, checked = false
+        for query in queries {
+            let sphere = query.bound
+            let near = simd_clamp(sphere.centre,box.low,box.high)
+            if simd_distance(near,sphere.centre)-sphere.half.x >= limit { continue }
+            checked = true
+            query.visit(box,limit) { tri,_ in
+                // Any separating axis certifies a lower bound on the
+                // true distance. A gap equal to the current limit is enough.
+                if limit > padding {
+                    limit = min(limit, region.separation(from: tri, margin: limit).gap)
+                }
+            }
+            if limit <= padding { return 0 }
+        }
+        return checked ? max(0,limit-padding) : nil
     }
 
     func bend(_ mid: inout [V], _ walls: [Float], _ pose: (simd_quatd,V)?,
-              _ bounds: [SurfaceContact], _ planes: [SIMD4<Double>]) -> Double {
+              _ bounds: [SurfaceContact], _ planes: [SIMD4<Double>],
+              directCount: Int, meshRoom: Double?) -> Double {
         let up = pose?.0.act(V(0,1,0)) ?? V(0,1,0)
         let centre = pose.map { $0.0.act(origin)+$0.1 } ?? origin
         var lower = V(repeating: .infinity), upper = -lower
@@ -113,23 +182,28 @@ private struct RollBinding: Sendable {
         // Fade over the full length of the transition. A prop can
         // otherwise release the entire band within one frame.
         let extent = offset+3*radius
-        var gap = Double.infinity
-        for contact in bounds {
+        var gap = Double.infinity, cover = Double.infinity
+        for (index,contact) in bounds.enumerated() {
+            let distance: Double
             if contact.rotation == nil {
                 // Mesh contacts also store their enclosing sphere. At a
                 // corner of the band the sphere can clear the neck well
                 // before its axis-aligned box does.
                 let nearest = simd_clamp(contact.centre,lower,upper)
-                gap = min(gap,simd_distance(contact.centre,nearest)-contact.half.x)
+                distance = simd_distance(contact.centre,nearest)-contact.half.x
             } else {
                 let box = contact.primitive.bounds
-                gap = min(gap,simd_reduce_max(simd_max(lower-box.high,box.low-upper)))
+                distance = simd_reduce_max(simd_max(lower-box.high,box.low-upper))
             }
+            if index < directCount { gap = min(gap,distance) }
+            else { cover = min(cover,distance) }
         }
         for plane in planes {
             let n = V(plane.x,plane.y,plane.z)
             gap = min(gap,simd_reduce_add(simd_min(lower*n,upper*n))+plane.w)
         }
+        let broad = min(1,max(0,(min(gap,cover)-width)/extent))
+        gap = min(gap,meshRoom.map { width + $0 } ?? cover)
         let amount = min(1,max(0,(gap-width)/extent))
         guard amount > 0 else { return 0 }
         // z(1-z/3r)^2 peaks at 4r/9. Keep the additional excursion
@@ -148,7 +222,13 @@ private struct RollBinding: Sendable {
         }
         for sample in band {
             let i = sample.index, z = sample.height
+            // Additional room along the actual mesh is for the joint.
+            // Fade its seam lift over two bead depths so a separate fold
+            // high in the throat keeps its existing position and tangent.
             var step = amount*((offset+z*slope)*sample.falloff)
+            if amount > broad {
+                step -= (amount-broad)*(1-taper(z/depth))*offset*sample.falloff
+            }
             if reserve > 0, response > 0, z > 0, z < 2*radius {
                 let rise = simd_dot(mid[i]-centre,up)+amount*z*slope*sample.falloff
                 if abs(rise) < 2*depth {
@@ -204,7 +284,7 @@ struct AssetSurface: Sendable {
          contactNodes: [Int], contactTriangles: [DynamicsTriangle], creases: SurfaceCreases, scale: Double, reduction: RingGrid?) {
         self.reduction = reduction
         self.creases = creases
-        binding = RollBinding(template,stride)
+        binding = RollBinding(template,stride,contactNodes,contactTriangles)
         self.scale = scale
         self.contactNodes = contactNodes
         var retained = [Bool](repeating: false, count: stride)
@@ -388,6 +468,7 @@ struct AssetSurface: Sendable {
             }
         }
         var creaseBounds = contacts
+        var room: Double?
         var offsets = [Float]()
         if let meshPatch, meshPatch.stride == stride {
             for sample in meshPatch.samples {
@@ -397,13 +478,17 @@ struct AssetSurface: Sendable {
                     offsets[sample.index] = Float(offset)
                 }
             }
+            room = meshPatch.rollRoom
             creaseBounds += meshPatch.creaseBounds
         } else if !queries.isEmpty {
-            let patch = fitMeshes(&mid, walls: walls, nodes: nodes, triangles: triangles, queries: queries, offsets: &offsets)
+            var patch = fitMeshes(&mid, walls: walls, nodes: nodes, triangles: triangles, queries: queries, offsets: &offsets)
+            room = binding?.clearance(mid,walls,lip,queries)
+            patch.rollRoom = room
             creaseBounds += patch.creaseBounds
             capture(patch)
         }
-        let bend = binding?.bend(&mid,walls,lip,creaseBounds,peerPlanes) ?? 0
+        let bend = binding?.bend(&mid, walls, lip, creaseBounds, peerPlanes,
+                                 directCount: contacts.count, meshRoom: room) ?? 0
         var directions = ShellOpenFit.vertexNormals(mid, faces)
         if bend > 0 { binding?.attach(&directions,lip,bend) }
         for i in 0..<stride where starts[i] != starts[i + 1] {
@@ -514,17 +599,20 @@ struct SurfaceMeshPatch: Codable, Equatable, Sendable {
     let samples: [Sample]
     // Conservative bounds used only to fade post-contact crease smoothing.
     let creaseBounds: [SurfaceContact]
+    // Earlier frames carry only the conservative sphere bounds.
+    var rollRoom: Double? = nil
 
     var valid: Bool {
         stride > 0 && samples.count <= stride && samples.allSatisfy {
             $0.index >= 0 && $0.index < stride && simd_length_squared($0.middle).isFinite &&
                 ($0.clearance.map { $0.isFinite && $0 >= 0 } ?? true)
         } && creaseBounds.allSatisfy(\.valid)
+            && (rollRoom.map { $0.isFinite && $0 >= 0 } ?? true)
     }
 
     func scaled(by s: Double) -> Self {
         Self(stride: stride, samples: samples.map { Sample(index: $0.index, middle: s * $0.middle, clearance: $0.clearance.map { s * $0 }) },
-             creaseBounds: creaseBounds.map { $0.scaled(by: s) })
+             creaseBounds: creaseBounds.map { $0.scaled(by: s) }, rollRoom: rollRoom.map { s * $0 })
     }
 }
 
