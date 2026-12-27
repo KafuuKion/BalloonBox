@@ -591,10 +591,9 @@ private extension AssetSurface {
                                       region: ContactBounds(low: region.low - pad, high: region.high + pad))
         let original = mid
 
-        // Where the wall lies between the floor and a mesh face, the
-        // material triangles already supply a common feasible surface.
-        // Keep their incident fan on the linear subdivision instead of
-        // pushing a curved interpolant back and forth between obstacles.
+        // Keep floor-supported material samples on the linear reference.
+        // A nested subface stays within a single physical triangle; a chord
+        // between independently fitted samples has no such guarantee.
         let nested = !splits.isEmpty && nodes.count + splits.count == stride
         var certified = [Bool]()
         if let plane = first.ground {
@@ -654,6 +653,13 @@ private extension AssetSurface {
                     let tri = ContactPrimitive(points[i], points[j], points[k])
                     guard let hit = tri.contact(from: obstacle, before: before, previousBody: obstacle,
                                                 margin: margin, planeOnly: true) else { return }
+                    // A resampled chord may cut through an obstacle even
+                    // when its incident material faces are clear. Permit the
+                    // ground-constrained correction in that case, including
+                    // at a vertex on the floor-supported reference.
+                    let allowSupportedCorrection = !nested && !certified.isEmpty &&
+                        (certified[i] || certified[j] || certified[k]) &&
+                        tri.separation(from: obstacle, margin: 0).gap < -1e-10
                     var n = hit.n
                     if before.range(n).x < obstacle.range(n).y - 1e-10 {
                         let axis = before.separation(from: obstacle, margin: .infinity)
@@ -670,34 +676,65 @@ private extension AssetSurface {
                         let normal = query.inverse.act(outward)
                         if simd_dot(n,normal) < -1e-8 { n = normal }
                     }
-                    let support = obstacle.range(n).y
+                    func displacement(_ corner: Int, _ axis: V, _ support: Double) -> V? {
+                        let point = points[Int(t[corner])]
+                        let gap = simd_dot(point,axis) - support
+                        let distance = h[corner] - gap
+                        guard distance > 1e-10 else { return nil }
+                        var step = distance * axis
+                        if let plane = first.ground {
+                            let up = V(plane.x,plane.y,plane.z)
+                            let headroom = simd_dot(point,up) + plane.w - h[corner]
+                            let cosine = simd_dot(axis,up)
+                            if headroom + simd_dot(step,up) < 0 {
+                                let tangent = axis - cosine * up
+                                let d = simd_length_squared(tangent)
+                                let shortfall = distance + cosine * headroom
+                                step = -headroom * up
+                                if d > 0 && shortfall > 0 {
+                                    let direction = tangent / sqrt(d)
+                                    let end = obstacle.range(direction).y - simd_dot(point,direction) + h[corner]
+                                    step += min(max(0,end),shortfall / sqrt(d))*direction
+                                }
+                            }
+                        }
+                        return step
+                    }
+
+                    var support = obstacle.range(n).y
+                    if allowSupportedCorrection, let plane = first.ground,
+                       let outward = query.hierarchy.exterior(face) {
+                        // An almost horizontal underside can have enough room
+                        // for the full wall without a long slide along the floor.
+                        let up = V(plane.x,plane.y,plane.z), down = -up
+                        let below = obstacle.range(down).y
+                        if simd_dot(n,down) > 0 && simd_dot(query.inverse.act(outward),down) > 0 &&
+                           plane.w - below >= 2 * margin {
+                            var feasible = true, normalCost = 0.0, downCost = 0.0
+                            for corner in 0..<3 {
+                                let index = Int(t[corner])
+                                let drop = displacement(corner,down,below) ?? .zero
+                                if starts[index] == starts[index + 1] && drop != .zero {
+                                    feasible = false
+                                    break
+                                }
+                                normalCost += simd_length_squared(displacement(corner,n,support) ?? .zero)
+                                downCost += simd_length_squared(drop)
+                            }
+                            if feasible && downCost < normalCost {
+                                n = down
+                                support = below
+                            }
+                        }
+                    }
                     for corner in 0..<3 {
                         let index = Int(t[corner])
                         guard starts[index] != starts[index + 1] else { continue }
-                        if !certified.isEmpty && certified[index] { continue }
-                        let gap = simd_dot(points[index], n) - support
-                        if gap < h[corner] - 1e-10 {
-                            var step = (h[corner] - gap) * n
-                            if let plane = first.ground {
-                                let up = V(plane.x,plane.y,plane.z)
-                                let headroom = simd_dot(points[index],up) + plane.w - h[corner]
-                                let cosine = simd_dot(n,up)
-                                if headroom + simd_dot(step,up) < 0 {
-                                    let axis = n - cosine * up
-                                    let d = simd_length_squared(axis)
-                                    let shortfall = h[corner] - gap + cosine * headroom
-                                    step = -headroom * up
-                                    if d > 0 && shortfall > 0 {
-                                        let direction = axis / sqrt(d)
-                                        let end = obstacle.range(direction).y - simd_dot(points[index],direction) + h[corner]
-                                        step += min(max(0,end),shortfall / sqrt(d))*direction
-                                    }
-                                }
-                            }
-                            points[index] += step
-                            changedAt[index] = pass + 1
-                            changed = true
-                        }
+                        if !certified.isEmpty && certified[index] && !allowSupportedCorrection { continue }
+                        guard let step = displacement(corner,n,support) else { continue }
+                        points[index] += step
+                        changedAt[index] = pass + 1
+                        changed = true
                     }
                 }
             }
