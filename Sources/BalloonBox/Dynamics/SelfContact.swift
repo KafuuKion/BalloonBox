@@ -412,12 +412,21 @@ private struct FoldSolver {
         projected = 0
         unresolved = 0
         maxPenetration = 0
+        func mobility(_ shell: DynamicsShell) -> [Double] {
+            // The coupled correction is only meaningful under a real
+            // supporting reaction. The geometric closure uses dry masses.
+            if !final, shell.occupiedVolume > 0, !shell.supportMobility.isEmpty,
+               let patch = reactions?[ObjectIdentifier(shell)], !patch.isEmpty {
+                return shell.supportMobility
+            }
+            return shell.inverseMass
+        }
         if shells.count == 1 {
             let s = shells[0]
             x = s.positions
             setStart(s.previous)
             h = s.thickness
-            inv = s.inverseMass
+            inv = mobility(s)
             bias = s.bias
         } else {
             layers.removeAll(keepingCapacity: true)
@@ -430,7 +439,7 @@ private struct FoldSolver {
             x = shells.flatMap { $0.positions }
             setStart(shells.flatMap { $0.previous })
             h = shells.flatMap { $0.thickness }
-            inv = shells.flatMap { $0.inverseMass }
+            inv = shells.flatMap(mobility)
             bias = shells.flatMap { $0.bias }
         }
         // The last material iteration and the closing sweeps share a rigid

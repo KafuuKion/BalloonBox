@@ -127,7 +127,9 @@ final class DynamicsMaterial {
                     d[i] += supportShare * (support[i] - s.positions[i] - d[i])
                 }
             }
-            projectEdges(s, direction: d, h: h, fraction: fraction, taut: taut)
+            let supported = s.fixed.contains(true)
+            projectEdges(s, direction: d, h: h, fraction: fraction, taut: taut,
+                         coupled: supported && (s.occupiedVolume > 0 || bodies.contains { $0.inverseMass > 0 }))
         }
         gas.project(s, dt: dt, iteration: iteration, bodies: bodies)
     }
@@ -192,13 +194,22 @@ final class DynamicsMaterial {
     }
 
     private func projectEdges(_ s: DynamicsShell, direction d: [V], h: Double,
-                              fraction: Double, taut: Double) {
+                              fraction: Double, taut: Double, coupled: Bool) {
         let inv = s.inverseMass
         let share = s.referenceShare(relativeTo: compressed ?? s.reference)
         for i in increment.indices {
             increment[i] = inv[i] > 0 ? (fraction * (share?[i] ?? 1)) * d[i] : .zero
         }
         if s.occupiedVolume > 0 { projectCompression(s, h: h) }
+        if coupled {
+            if s.supportMobility.isEmpty {
+                s.supportMobility = Array(repeating: 0, count: inv.count)
+            } else {
+                for i in inv.indices {
+                    s.supportMobility[i] = 0
+                }
+            }
+        }
         // Smooth relative displacements, not positions. This leaves the reference
         // curvature and any rigid motion intact, including near a small eyelet.
         let shear = (0.14 + 0.34 * taut) * s.air / (s.air + s.occupiedVolume)
@@ -220,6 +231,17 @@ final class DynamicsMaterial {
                 let hardening = q >= tail ? 1 / q : (2 - q / tail) / tail
                 let gain = edge.stiffness * h * w * hardening
                 let compliance = gain / (1 + gain)
+                if coupled {
+                    // A transverse displacement sees stiffness equal to the
+                    // edge tension divided by length. Eliminate its neighbour
+                    // in the implicit step: a free mass m follows by t/(m+t)
+                    // and contributes that fraction of its inertia. A pin
+                    // contributes the full t. A slack link carries no load.
+                    let t = h * edge.stiffness * (1 - target / length)
+                    let a = s.mass[i], b = s.mass[j]
+                    s.supportMobility[i] += inv[j] == 0 ? t : t * b / (b + t)
+                    s.supportMobility[j] += inv[i] == 0 ? t : t * a / (a + t)
+                }
                 let pull = (1 - shear) * compliance * (1 - target / length)
                 change += pull * r
             }
@@ -233,6 +255,12 @@ final class DynamicsMaterial {
             _ = DynamicsFit.removeRigid(&increment, current: s.positions, weights: s.mass)
         }
         for i in s.positions.indices where inv[i] > 0 { s.positions[i] += increment[i] }
+        if coupled {
+            for i in inv.indices {
+                let added = s.supportMobility[i]
+                s.supportMobility[i] = inv[i] > 0 ? 1 / (s.mass[i] + added) : 0
+            }
+        }
     }
 
     /// Implicit point-load predictor. A nodal force can otherwise move a tiny

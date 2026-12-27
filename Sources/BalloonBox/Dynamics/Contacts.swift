@@ -88,6 +88,11 @@ final class DynamicsContacts {
     }
 
     func finish(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double, report: Bool) {
+        defer {
+            for s in shells where !s.supportMobility.isEmpty {
+                s.supportMobility.removeAll(keepingCapacity: true)
+            }
+        }
         if checkedFolds && (selfContact.projected > 0 || selfContact.unresolved > 0) {
             selfContact.project(shells: shells, final: true, report: report)
             projected += selfContact.projected
@@ -105,7 +110,7 @@ final class DynamicsContacts {
             }
             let folded = checkedFolds && (selfContact.projected > 0 || selfContact.unresolved > 0)
             let freePose = folded ? shells.map { $0.positions } : nil
-            var closed = false
+            var shifted = false
             for round in 0..<16 {
                 finishing = round > 0
                 correctionPeak = 0
@@ -113,16 +118,26 @@ final class DynamicsContacts {
                 if let floor {
                     for b in bodies where b.inverseMass > 0 { b.support(on: floor, dt: dt) }
                 }
-                if let freePose, !closed, correctionPeak > 1e-8 {
-                    closed = true
-                    selfContact.project(shells: shells, final: true, freePose: freePose, report: report)
-                    projected += selfContact.projected
-                    if selfContact.projected > 0 { continue }
-                }
+                shifted = shifted || correctionPeak > 1e-8
                 if correctionPeak < 1e-8 { break }
                 if correctionPeak < best { best = correctionPeak; stalled = 0 }
                 else { stalled += 1 }
                 if stalled >= 3 { break }
+            }
+            // First establish the actual support at the end of the rigid sweep.
+            // A correction still propagating to a new prop facet can otherwise
+            // reopen the crease after its last separation.
+            if shifted, let freePose {
+                selfContact.project(shells: shells, final: true, freePose: freePose, report: report)
+                projected += selfContact.projected
+                if selfContact.projected > 0 {
+                    finishing = true
+                    correctionPeak = 0
+                    solve(shells, bodies, floor, dt, audit: false)
+                    if let floor {
+                        for body in bodies where body.inverseMass > 0 { body.support(on: floor, dt: dt) }
+                    }
+                }
             }
             // A last rigid impulse moves every contact on a mesh, including
             // patches already visited. Remove residual geometric overlap in
@@ -360,12 +375,13 @@ final class DynamicsContacts {
                         active = true
                         continue
                     }
-                    var w = V.zero
-                    w[k] = 1
+                    let index = Int(t[k])
+                    let mobility = movable && !s.supportMobility.isEmpty
+                        ? s.supportMobility[index] : s.inverseMass[index]
                     // Keep the rigid lever on the actual feature. In particular a
                     // normal impulse on a sphere must pass through its centre.
                     let anchor = shape.form == .box ? point : shape.support(n,near: point)
-                    resolve(.membrane(s,t,w),.rigid(body,anchor-body.position),n,depth,dt,fraction)
+                    resolve(.membrane(s,index,mobility),.rigid(body,anchor-body.position),n,depth,dt,fraction)
                     if movable && k < 2 {
                         shape = feature.primitive(previous: false)
                         support = shape.range(n).y
@@ -447,8 +463,7 @@ final class DynamicsContacts {
                 let depth = support+0.5*s.thickness[i]-simd_dot(p,n)
                 if depth <= 1e-12 { continue }
                 if audit { report(depth); continue }
-                let t = DynamicsTriangle(repeating: Int32(i))
-                resolve(.membrane(s,t,V(1,0,0)),.rigid(body,p-body.position),n,depth,dt,fraction)
+                resolve(.membrane(s,i,s.inverseMass[i]),.rigid(body,p-body.position),n,depth,dt,fraction)
             }
             return true
         }
@@ -493,15 +508,14 @@ final class DynamicsContacts {
     }
 
     private enum Endpoint {
-        case membrane(DynamicsShell,DynamicsTriangle,V)
+        // Each supporting plane is resolved at one vertex of a real face.
+        case membrane(DynamicsShell,Int,Double)
         case rigid(DynamicsBody,V)
 
         var travel: V {
             switch self {
-            case let .membrane(s,t,w):
-                let a = Int(t.x), b = Int(t.y), c = Int(t.z)
-                return w.x*(s.positions[a]-s.previous[a]) + w.y*(s.positions[b]-s.previous[b])
-                    + w.z*(s.positions[c]-s.previous[c])
+            case let .membrane(s,i,_):
+                return s.positions[i] - s.previous[i]
             case let .rigid(b,r):
                 return b.position-b.previousPosition+r-b.previousRotation.act(b.rotation.inverse.act(r))
             }
@@ -509,11 +523,8 @@ final class DynamicsContacts {
 
         func inverseMass(_ n: V) -> Double {
             switch self {
-            case let .membrane(s,t,w):
-                let inverse = V(s.inverseMass[Int(t.x)],s.inverseMass[Int(t.y)],s.inverseMass[Int(t.z)])
-                let mobility = w*inverse
-                // Avoid the singular lever when the contact lies almost entirely on pins.
-                return simd_reduce_min(inverse) == 0 ? simd_reduce_max(mobility) : simd_dot(w,mobility)
+            case let .membrane(_,_,mobility):
+                return mobility
             case let .rigid(b,r):
                 if b.inverseMass == 0 { return 0 }
                 let moment = simd_cross(r,n)
@@ -523,13 +534,9 @@ final class DynamicsContacts {
 
         func apply(_ movement: V, bias: V, dt: Double) {
             switch self {
-            case let .membrane(s,t,w):
-                for k in 0..<3 where w[k] > 0 {
-                    let i = Int(t[k])
-                    let scale = w[k]*s.inverseMass[i]
-                    s.positions[i] += scale*movement
-                    s.bias[i] += scale*bias
-                }
+            case let .membrane(s,i,mobility):
+                s.positions[i] += mobility*movement
+                s.bias[i] += mobility*bias
             case let .rigid(b,r):
                 let impulse = (movement-bias)/dt
                 b.contactImpulse += impulse
@@ -564,34 +571,19 @@ final class DynamicsContacts {
         // A handled prop sweeps its own path, even with zero inverse mass.
         // Exclude tangential slip and friction from the support normal.
         if fixedReaction != nil, case let .rigid(prop,_) = b, prop.fixed, !prop.dragging,
-           case let .membrane(s,t,w) = a {
-            for k in 0..<3 where w[k] != 0 {
-                fixedReaction?[ObjectIdentifier(s), default: [:]][Int(t[k]), default: .zero] += n * (w[k] * depth)
-            }
+           case let .membrane(s,i,_) = a {
+            fixedReaction?[ObjectIdentifier(s), default: [:]][i, default: .zero] += n * depth
         }
         let old = min(depth,previous*fraction)
-        if n.y < 0, let ground, case let .membrane(s,t,w) = a,
+        if n.y < 0, let ground, case let .membrane(s,i,scale) = a, scale > 0,
            case let .rigid(body,_) = b, body.inverseMass > 0 {
-            // Eliminate vertical motion of the nodes supported by the ground. Solving
-            // the two normals separately would push the film straight back into the box.
-            let inv = V(s.inverseMass[Int(t.x)],s.inverseMass[Int(t.y)],s.inverseMass[Int(t.z)])
-            let dy = V(ground + 0.5*s.thickness[Int(t.x)] - s.positions[Int(t.x)].y,
-                       ground + 0.5*s.thickness[Int(t.y)] - s.positions[Int(t.y)].y,
-                       ground + 0.5*s.thickness[Int(t.z)] - s.positions[Int(t.z)].y)
-            let vertical = w*inv*n.y
-            var locked = V.zero
-            var impulse = depth/total
-            for _ in 0..<3 {
-                var changed = false
-                for k in 0..<3 where vertical[k] < 0 && locked[k] == 0 && impulse*vertical[k] < dy[k] {
-                    locked[k] = 1
-                    changed = true
-                }
-                if !changed { break }
-                let freeMass = total - n.y*simd_dot(locked*w,vertical)
-                impulse = (depth - n.y*simd_dot(locked*w,dy))/freeMass
-            }
-            if impulse > depth/total {
+            // Constrain the ground and body in one step. Remove the vertical
+            // degree of freedom if the unconstrained response hits the floor.
+            let dy = ground + 0.5*s.thickness[i] - s.positions[i].y
+            let vertical = scale*n.y
+            if depth/total*vertical < dy {
+                let freeMass = total - n.y*vertical
+                let impulse = (depth - n.y*dy)/freeMass
                 let fraction = old/depth
                 let normalMove = n*impulse
                 // Sliding friction along the common tangent preserves both normal gaps.
@@ -604,16 +596,11 @@ final class DynamicsContacts {
                     let friction = min(0.4*impulse*(1-fraction),abs(slip)/(a.inverseMass(tangent)+b.inverseMass(tangent)))
                     move -= tangent*(slip < 0 ? -friction : friction)
                 }
-                for k in 0..<3 where vertical[k] < 0 {
-                    let i = Int(t[k]), scale = w[k]*inv[k]
-                    var delta = scale*move, offset = scale*fraction*normalMove
-                    if locked[k] > 0 {
-                        delta.y = dy[k]
-                        offset.y = min(max(0,dy[k]),max(0,ground+0.5*s.thickness[i]-s.previous[i].y))
-                    }
-                    s.positions[i] += delta
-                    s.bias[i] += offset
-                }
+                var delta = scale*move, offset = scale*fraction*normalMove
+                delta.y = dy
+                offset.y = min(max(0,dy),max(0,ground+0.5*s.thickness[i]-s.previous[i].y))
+                s.positions[i] += delta
+                s.bias[i] += offset
                 b.apply(-move,bias: -fraction*normalMove,dt: dt)
                 projected += 1
                 return

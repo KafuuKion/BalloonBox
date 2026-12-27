@@ -67,6 +67,9 @@ final class DynamicsShell {
     var referenceRotation = simd_quatd(real: 1, imag: .zero)
     var referenceTranslation = DynamicsPoint.zero
     var inverseMass: [Double]
+    // Derived from the current load during the material sweeps. Never
+    // retained across integration steps or written into a saved scene.
+    var supportMobility = [Double]()
     var positions: [DynamicsPoint]
     var previous: [DynamicsPoint]
     var velocities: [DynamicsPoint]
