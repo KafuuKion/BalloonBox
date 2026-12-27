@@ -123,8 +123,29 @@ final class ContactMesh {
         if !order.isEmpty { build(order.indices) }
     }
 
-    /// Reuse just the membrane triangle indices during the final coupled
-    /// iterations. Exact leaf tests are still made at the current pose.
+    /// A fixed mesh and the previous pose remain unchanged throughout
+    /// finish(). A face with no active constraint can keep that result
+    /// until any of its three current positions changes.
+    final class Cleared {
+        private struct Test {
+            let a, b, c: V
+        }
+        private var last: [Test]
+        init(_ count: Int) {
+            let missing = V(repeating: .nan)
+            last = Array(repeating: Test(a: missing,b: missing,c: missing),count: count)
+        }
+        @inline(__always)
+        func contains(_ i: Int, _ a: V, _ b: V, _ c: V) -> Bool {
+            let test = last[i]
+            return a == test.a && b == test.b && c == test.c
+        }
+        @inline(__always)
+        func insert(_ i: Int, _ a: V, _ b: V, _ c: V) {
+            last[i] = Test(a: a,b: b,c: c)
+        }
+    }
+
     struct Candidates {
         let positions: [V]
         let position: V
@@ -132,6 +153,7 @@ final class ContactMesh {
         let reach: V
         let slack: Double
         var indices: [Int] = []
+        var cleared: Cleared?
 
         @inline(__always)
         func contains(_ p: V, _ i: Int) -> Bool {
@@ -180,6 +202,7 @@ final class ContactMesh {
             let margin = 0.5*max(s.thickness[i],max(s.thickness[j],s.thickness[k]))
             if root.bounds.touches(local,margin+pad) { cache.indices.append(index) }
         }
+        if body.inverseMass == 0 { cache.cleared = Cleared(cache.indices.count) }
         return cache
     }
 

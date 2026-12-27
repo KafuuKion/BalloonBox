@@ -545,29 +545,115 @@ private struct FoldSolver {
                 endpoints[k].span = simd_reduce_add(V(high.x-low.x,high.y-low.y,-z.y-z.x))
             }
         }
-        scan(endpoints.count-1,endpoints.count-1)
-    }
-
-    private mutating func scan(_ i: Int, _ j: Int) {
-        let a = endpoints[i], b = endpoints[j], l = a.left, r = b.left
-        if i == j {
-            guard l >= 0 else { return }
-            scan(l,l)
-            scan(l,i-1)
-            scan(i-1,i-1)
+        let tree = FaceTree(nodes: endpoints, triangles: leaves)
+        let root = endpoints.count - 1
+        guard outputs.count > 1, root > 4096, leaves.count <= Int32.max else {
+            tree.scan(root,root) { i,j in separateFaces(leaves[i],leaves[j]) }
             return
         }
-        guard a.touches(b) else { return }
-        if l >= 0 && (r < 0 || a.span > b.span) {
-            scan(l,j)
-            scan(i-1,j)
-        } else if r >= 0 {
-            scan(i,r)
-            scan(i,j-1)
-        } else {
-            let u = leaves[~l], v = leaves[~r]
-            for k in 0..<3 where u[k] == v.x || u[k] == v.y || u[k] == v.z { return }
-            separateFaces(u,v)
+        let workers = outputs.count
+        if faceBatches.isEmpty {
+            faceBatches = (0..<27).map { _ in FaceBatch() }
+            touched = Array(repeating: false,count: x.count)
+        }
+        // Each node pair expands into at most three jobs. The original
+        // depth-first order survives because only the tests are parallel.
+        var parts = [SIMD2<Int>]()
+        tree.scan(root,root,levels:3) { parts.append(SIMD2($0,$1)) }
+        let jobs = parts, batches = faceBatches
+        do {
+            let points = x
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                for k in Swift.stride(from: worker,to: jobs.count,by: workers) {
+                    let batch = batches[k]
+                    batch.check(jobs[k],tree,points)
+                }
+            }
+        }
+        touched.withUnsafeMutableBufferPointer { $0.update(repeating:false) }
+        for k in jobs.indices {
+            if batches[k].full {
+                tree.scan(jobs[k].x,jobs[k].y) { i,j in
+                    applyPair(leaves[i],leaves[j])
+                }
+                continue
+            }
+            for pair in batches[k].pairs {
+                let a = leaves[Int(pair.x < 0 ? ~pair.x : pair.x)], b = leaves[Int(pair.y)]
+                // A positive test is always retried. Recheck a separating
+                // plane if either triangle moved since the read-only pass.
+                if pair.x < 0 || changed(a) || changed(b) { applyPair(a,b) }
+            }
+        }
+    }
+
+    private var faceBatches: [FaceBatch] = []
+    private var touched: [Bool] = []
+
+    @inline(__always)
+    private func changed(_ t: T) -> Bool {
+        touched[Int(t.x)] || touched[Int(t.y)] || touched[Int(t.z)]
+    }
+
+    private mutating func applyPair(_ a: T, _ b: T) {
+        let count = projected
+        separateFaces(a,b)
+        guard projected != count else { return }
+        for k in 0..<3 {
+            touched[Int(a[k])] = true
+            touched[Int(b[k])] = true
+        }
+    }
+
+    // The immutable tree is shared. Each batch has one exclusive writer
+    // until concurrentPerform returns. Never store a quadratic list.
+    private final class FaceBatch: @unchecked Sendable {
+        var pairs: [SIMD2<Int32>] = []
+        var full = false
+
+        func check(_ job: SIMD2<Int>, _ tree: FaceTree, _ x: [V]) {
+            pairs.removeAll(keepingCapacity:true)
+            full = false
+            tree.scan(job.x,job.y) { i,j in
+                guard pairs.count < tree.nodes.count else { full = true; return }
+                let u = tree.triangles[i], v = tree.triangles[j]
+                let a = ContactPrimitive(x[Int(u.x)],x[Int(u.y)],x[Int(u.z)])
+                let b = ContactPrimitive(x[Int(v.x)],x[Int(v.y)],x[Int(v.z)])
+                let cut = a.separation(from:b,margin:0).gap < -1e-10
+                pairs.append(SIMD2(Int32(cut ? ~i : i),Int32(j)))
+            }
+        }
+    }
+
+    private struct FaceTree {
+        let nodes: [FaceNode]
+        let triangles: [T]
+
+        // Positive levels produce subtree IDs. The default reports face IDs.
+        func scan(_ i: Int, _ j: Int, levels: Int = -1, _ emit: (Int,Int) -> Void) {
+            if levels == 0 { emit(i,j); return }
+            let a = nodes[i], b = nodes[j], l = a.left, r = b.left
+            if i == j {
+                guard l >= 0 else { return }
+                scan(l,l,levels:levels-1,emit)
+                scan(l,i-1,levels:levels-1,emit)
+                scan(i-1,i-1,levels:levels-1,emit)
+                return
+            }
+            guard a.touches(b) else { return }
+            if l >= 0 && (r < 0 || a.span > b.span) {
+                scan(l,j,levels:levels-1,emit)
+                scan(i-1,j,levels:levels-1,emit)
+            } else if r >= 0 {
+                scan(i,r,levels:levels-1,emit)
+                scan(i,j-1,levels:levels-1,emit)
+            } else if levels > 0 {
+                emit(i,j)
+            } else {
+                let u = triangles[~l], v = triangles[~r]
+                for k in 0..<3 where u[k] == v.x || u[k] == v.y || u[k] == v.z { return }
+                emit(~l,~r)
+            }
         }
     }
 

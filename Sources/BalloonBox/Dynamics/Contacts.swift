@@ -219,6 +219,9 @@ final class DynamicsContacts {
                 subset = fresh
             }
         }
+        // Only reuse no-ops within a single fixed-pose feasibility solve.
+        // The audit and the exact stabilization sweeps use different tests.
+        let reuse = finishing && !movable && !stabilizing && !audit && !placementChanged
         var floorPlanes = [Int: V]()
         var next = 0, cursor = 0
         while next < s.triangles.count {
@@ -231,6 +234,8 @@ final class DynamicsContacts {
             next += 1
             let i = Int(t.x), j = Int(t.y), k = Int(t.z)
             let a = s.positions[i], b = s.positions[j], c = s.positions[k]
+            let cleared = reuse ? subset?.cleared : nil
+            if let cleared, cleared.contains(cursor-1,a,b,c) { continue }
             let thickness = V(s.thickness[i],s.thickness[j],s.thickness[k])*0.5
             let margin = simd_reduce_max(thickness)
             let before = ContactBounds(s.previous[i],s.previous[j],s.previous[k])
@@ -374,6 +379,7 @@ final class DynamicsContacts {
                         if movable { mesh.update(body) }
                     }
                 }
+                if !moved { cleared?.insert(cursor-1,a,b,c) }
                 // Only these three nodes and this body can have changed since
                 // checking the list. Resume the full scan at the next triangle
                 // immediately if the remaining exclusions are no longer valid.
