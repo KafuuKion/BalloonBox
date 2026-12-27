@@ -2,6 +2,8 @@
 
 面向Apple Silicon Mac的原生3D工作区。提供场景层级、3D视口和检查器，可布置气球、预设碰撞物体和导入的USDZ物体、VRM人物，并做物理模拟与摄影合成。当前进展与各项验收范围见开发进展。
 
+重构接手请先读[经验集与代码地图](Docs/Refactor/README.md)，包含[本机卡点及实测](Docs/Refactor/Native.md)、[云端归并](Docs/Refactor/Cloud.md)和[复现资料及候选补丁](Docs/Refactor/Evidence.md)。
+
 上手请看[使用教程](Docs/Tutorial.md)，测试与验收方法见[测试指引](Docs/Testing-Guide.md)。
 
 ## 工作区布局

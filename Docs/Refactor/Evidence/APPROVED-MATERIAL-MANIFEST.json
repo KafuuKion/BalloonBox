@@ -1,0 +1,1069 @@
+{
+  "approval_time_GMT8": "2026-12-26 23:46:13",
+  "approval_text": "可以采用",
+  "review_archive_drive_id": "1HeRRwYiMUVIxD9LO9Hl5YfDNVUH8l3X3",
+  "review_archive_sha256": "86fa578a10296bb29da73cb4fa322498df213e75a7fad2166f79a2766921855e",
+  "source_static_index_drive_id": "1s6bGFfNTOJctRWIfMzRp6rqE3IvJ4W32",
+  "geometry_unchanged": true,
+  "scope": "six non-Heart families 24 states approved common optical appearance; original Heart retained, existing physical targets separate, no generic VRM/XWear validation",
+  "palette_file": "BS3D-Common-Crystal-Material-Palette-APPROVED-20261226.blend",
+  "palette_sha256": "8b18c29a00d1f609164582cf892e3585dc28fe9b38a2928ea4cf1e031e5b261f",
+  "models": {
+    "round/D": {
+      "source_review_file": "round-d-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "5902dbf330fd3836c974e3818ada286996b8528a230a49c13dafe78046c832c8",
+      "object_name": "Round D | finalized BS2D artistic alignment r1",
+      "vertices": 101890,
+      "faces": 203776,
+      "geometry_digest": "1da435e0d090646b349d3f04e1c7616b05ad7b0397c55fb1c1d45c38629e34f8",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "round-d-face-roles.npz",
+      "role_sha256": "fa9f988b7bbc1bea9c2693c97fbf20ef8a99fcc393aa4ec3c7c1281106241624",
+      "role_counts": [
+        203776
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "round/P": {
+      "source_review_file": "round-p-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "25f935108cbb8d59f53e6db2d328f1b3da9138ab413411c9760ac3e7b29ab949",
+      "object_name": "Round P | Exact official open",
+      "vertices": 139558,
+      "faces": 279112,
+      "geometry_digest": "eccac9504d5e49d991d53a845559ae222f6c9734072f96cb1635eb8e21587b7a",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "round-p-face-roles.npz",
+      "role_sha256": "3c57e8cc18e7c55611bf53a5a6c54b227bdd53f72fbdf531388a97c70fdfb894",
+      "role_counts": [
+        279112
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "round/Normal": {
+      "source_review_file": "round-Normal-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "a7265ce48ba48c820d00db66fe852b1b405212fa507389e671da537c90c8d547",
+      "object_name": "Round Normal | BS2D no radial bump r2",
+      "vertices": 396290,
+      "faces": 792576,
+      "geometry_digest": "cc6519ae35c2d0b77b3d06286e8d5cea8701a519e99c8c1024a17922cfd77cf5",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "round-normal-face-roles.npz",
+      "role_sha256": "fcc48f68bee2cc13d165118835a9da5e9fc1b1e2de61d580b5317913d45ae647",
+      "role_counts": [
+        712192,
+        80384
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "round/MAX": {
+      "source_review_file": "round-MAX-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "fbfc89773980fd571d9608a00414bc32364d51cdc01dd1de590329bdadb66c72",
+      "object_name": "Round MAX | Exact official open",
+      "vertices": 814082,
+      "faces": 1628160,
+      "geometry_digest": "c29bf1465770c70fed0bf3f5193362c11b74cb58e3540b933c14d4aea5289d16",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "round-max-face-roles.npz",
+      "role_sha256": "858875b3dd73165af01e4848ddd87d2fb026721479d84bea7440f15456daf174",
+      "role_counts": [
+        1571328,
+        56832
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "donut/D": {
+      "source_review_file": "donut-d-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "236ae2d518ff5beaa0ce3cc5663abde467e861438857543803239b027af3f050",
+      "object_name": "Donut D | finalized BS2D artistic alignment r0",
+      "vertices": 338970,
+      "faces": 677944,
+      "geometry_digest": "ddc9c132bc2c6f63c0452bcfae7a1b4ba9cb580944f87d3f52d31a41390c1073",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "donut-d-face-roles.npz",
+      "role_sha256": "660f8595cc37540ae4599a159e016f924cf812f45516f669bd31d0cc5e4d8615",
+      "role_counts": [
+        677944
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "donut/P": {
+      "source_review_file": "donut-p-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "d317bbe1968dc7f0e8bb80b6e09ab82e00d9869b4db0d59c7b2463b7a9453363",
+      "object_name": "P_r866_approved",
+      "vertices": 455618,
+      "faces": 911240,
+      "geometry_digest": "e94c0ea4a477f2158519a9b276860645037bc31049239a2be0596bb212b0b173",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "donut-p-face-roles.npz",
+      "role_sha256": "606116b6da641b1121464899389d92ed26a008ee8e85b9fb9e6752c37206a50e",
+      "role_counts": [
+        911240
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "donut/Normal": {
+      "source_review_file": "donut-Normal-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "c3113af7415b3f1acd9d35573fbc8dbada0499b61d121ab4e46a4cf36c0b6f09",
+      "object_name": "Donut Normal | finalized BS2D artistic alignment r0",
+      "vertices": 1712134,
+      "faces": 3424272,
+      "geometry_digest": "c43366e8403a955ead5db215650ffc79a8db8923022d1913d0c5cb377316eb21",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "donut-normal-face-roles.npz",
+      "role_sha256": "8d393285daa81f5fd1e7e126e0f63a9a950f43d13ddf7ed9b2456d299fa73fd0",
+      "role_counts": [
+        3423760,
+        512
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.103271484375
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.3095703125
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "donut/MAX": {
+      "source_review_file": "donut-MAX-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "74f5ff5c4c6704bab1f6e84b8fb7795621af769133d0aeb0ff28faaf35c7ad8c",
+      "object_name": "MAX-candidate",
+      "vertices": 638246,
+      "faces": 1276496,
+      "geometry_digest": "c605288a28a9b1e8466b035c5cce3ff7cb3ad4eb4a58cbe51feef87b50244cb7",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "donut-max-face-roles.npz",
+      "role_sha256": "1245211af5cad80e7ca7d9347d7652b4bf8cef701f0a6759c23866c12586081c",
+      "role_counts": [
+        1276496,
+        0
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "treble/D": {
+      "source_review_file": "treble-d-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "957fcf903a15b8391dcd9f6e2461cca3c4d39a9142371367b061961b21fd6b0a",
+      "object_name": "Treble D | finalized BS2D artistic alignment r1",
+      "vertices": 241090,
+      "faces": 482184,
+      "geometry_digest": "5df7d7774192f9a33af1c27a5f77abfda846614e6cb1d7ff75909cf6b48f6388",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "treble-d-face-roles.npz",
+      "role_sha256": "f3948b19499e343f0ba9d99f59d6452911f980674cbada93158ad7b071ab2699",
+      "role_counts": [
+        482184
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "treble/P": {
+      "source_review_file": "treble-p-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "93c3d77acaf771cf72d74159337b31935e6a9d247e99c49bc5a5adbca1a58a23",
+      "object_name": "Treble P | Exact official open",
+      "vertices": 593822,
+      "faces": 1187648,
+      "geometry_digest": "0ddbeb9d245f14633f704b17d7ef921fc4b223117bb253a8d65217c4b50a8d61",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "treble-p-face-roles.npz",
+      "role_sha256": "fb0cdf89fe0107395f4a1a96b3ba2fbf4796c47e2d90af67d4f969387ca3700f",
+      "role_counts": [
+        1187648
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "treble/Normal": {
+      "source_review_file": "treble-Normal-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "e83560489e78c2be6c7f7d7a0016013f9cf3cb0951d1e0869ab47a3a27fc2acb",
+      "object_name": "Treble Normal | finalized BS2D artistic alignment r1",
+      "vertices": 978744,
+      "faces": 1957492,
+      "geometry_digest": "288131e71c869198e630ab0b50c2f22cd6524d0d393ecf457600cab62e6b00eb",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "treble-normal-face-roles.npz",
+      "role_sha256": "e3d44675a2bcfa4501e5a50c9b7ab7ce88d8e884c898bdb0f776c0841195043d",
+      "role_counts": [
+        1887348,
+        70144
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "treble/MAX": {
+      "source_review_file": "treble-MAX-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "d2a185e8ba9efb5c926cad9a18b7e0feec340286d665af3059bd12d15d9e871b",
+      "object_name": "Treble_MAX_v3_open",
+      "vertices": 834620,
+      "faces": 1669244,
+      "geometry_digest": "bc537def0d50b7f1c652199219dfe5e00e3a7a0450a5c7682cd54c8e6a5334ae",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "treble-max-face-roles.npz",
+      "role_sha256": "ce7d22582d739b721f892d7ad38b436b531889d17b44163c5c9240fe8b6f1072",
+      "role_counts": [
+        1612412,
+        56832
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "rabbit-cookie/D": {
+      "source_review_file": "rabbit-cookie-d-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "1f85ba7c438c35a6ef30473f36b71b0452be8c896089bdd85240bb8788fd02af",
+      "object_name": "Rabbit-cookie-D | BS2D visual alignment r1",
+      "vertices": 282358,
+      "faces": 564712,
+      "geometry_digest": "a0bffb0b95a2627b55ab5a6ed7f9040cb6b0a354f89e39fccb080a4bbbab9eb1",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "rabbit-cookie-d-face-roles.npz",
+      "role_sha256": "8ab59a9f128ceaec966a55ff64432a791a586158b2ca7bb847282b07c8b5c0ab",
+      "role_counts": [
+        564712
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "rabbit-cookie/P": {
+      "source_review_file": "rabbit-cookie-p-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "6fca23ee71180042f88f14e738225d007d4342e4c53746651d3ed1fc7ba37f99",
+      "object_name": "Rabbit-cookie-P-v4 | BS2D relative alignment r0",
+      "vertices": 1363728,
+      "faces": 2727452,
+      "geometry_digest": "193adabd5f2492f2f1b1c770ba63e2c53da28b1360dcd5350392b4c862dd2bfb",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "rabbit-cookie-p-face-roles.npz",
+      "role_sha256": "ffd0152c6af4fcc179b24c6a455dd51ad9cd65e69f61c9374b23c0ade0da45e5",
+      "role_counts": [
+        2727452
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "rabbit-cookie/Normal": {
+      "source_review_file": "rabbit-cookie-Normal-crystal-common-pilot.blend",
+      "source_review_sha256": "400013021fa040ca3d63820f05f22a8b312adb40a5988dbeca27715fbe1b6426",
+      "object_name": "Rabbit-cookie Normal A | BS2D visual alignment r0",
+      "vertices": 380652,
+      "faces": 761300,
+      "geometry_digest": "e634552fd4c9f20310afc647fd3647b90d770b053c1e2d181dfc41d949b8bc34",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "rabbit-cookie-normal-face-roles.npz",
+      "role_sha256": "4ef0becab7ce253af3612c50cd90c0cffe2f2b96e2af685e0a5e024bc911f5ec",
+      "role_counts": [
+        691156,
+        70144
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "rabbit-cookie/MAX": {
+      "source_review_file": "rabbit-cookie-MAX-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "1164317926b6c930659fabcc470450c961fd4b05b766166a2baf933983169d7f",
+      "object_name": "Rabbit-cookie-MAX-v7 | BS2D visual alignment r1",
+      "vertices": 489058,
+      "faces": 978112,
+      "geometry_digest": "2f75ffc87ffd71a5f01da2fdd37fed4452534209f15f227d0f8e33f286476373",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "rabbit-cookie-max-face-roles.npz",
+      "role_sha256": "a8ec1c3d5ae476e14c5ccf1fdfff8c2b4e9bb209d1e9de6a8671d3e42bc85fd7",
+      "role_counts": [
+        921280,
+        56832
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "bunny/D": {
+      "source_review_file": "bunny-d-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "521fdf4324540cc1ef75aefa49f55b74c67cc70aa552dd04682865565246a203",
+      "object_name": "Bunny D | Exact official open",
+      "vertices": 251310,
+      "faces": 502616,
+      "geometry_digest": "515f663978a3aee62aee36c9cdefdb3b1cebae85375a18d625df4154b3abb0f8",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "bunny-d-face-roles.npz",
+      "role_sha256": "262f3789ba86b3390600304cccdc7a3015478977eab17e3cc8efbaac9a2233b9",
+      "role_counts": [
+        502616
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "bunny/P": {
+      "source_review_file": "bunny-p-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "6b2a3c6a971503f78c3c95c8239baf22bc5e9782160d8e8422c4d280ab71a4d1",
+      "object_name": "Bunny P v5 | Exact official open",
+      "vertices": 1386820,
+      "faces": 2773636,
+      "geometry_digest": "eddfb8c4068768a5476653f83f0c4f8a133f106dd34610e88637b23a6c933eec",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "bunny-p-face-roles.npz",
+      "role_sha256": "2ae9af5881c077538061fdc5cf1688412529bf986599ebbcaf5f2c3b34da4196",
+      "role_counts": [
+        2773636
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "bunny/Normal": {
+      "source_review_file": "bunny-Normal-crystal-common-pilot.blend",
+      "source_review_sha256": "de921eca7cb9d434529070142a52bb48b8e2711f20db414e09b84613fe845e38",
+      "object_name": "Bunny-Normal-v7 | BS2D visual alignment r3",
+      "vertices": 894882,
+      "faces": 1789760,
+      "geometry_digest": "4ed24a6abda7aabb2926f48dbaf5968ebcd2352878a2440ef1dc5ddcf2b33c5b",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "bunny-normal-face-roles.npz",
+      "role_sha256": "403071c105d3880f66e4861f9e4e6d1a6d851d64dfe95c8fcefbc2fd0cdc7b49",
+      "role_counts": [
+        1719616,
+        70144
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "bunny/MAX": {
+      "source_review_file": "bunny-MAX-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "69e5b13c57b1d6829f27ed7bb290f60561f11a287a2c5a48fdf52e95a33224d4",
+      "object_name": "Bunny-MAX-v9 | BS2D visual alignment r1",
+      "vertices": 584618,
+      "faces": 1169232,
+      "geometry_digest": "a9704afc33269b65bcc798485d7c42cf7cbf059f3eb2fe60cb35e18e75c60792",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "bunny-max-face-roles.npz",
+      "role_sha256": "c6a6025b022c79e59086a055cd6aafaa269f0987c95664080cda709cfdb9b441",
+      "role_counts": [
+        1112400,
+        56832
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "notes/D": {
+      "source_review_file": "notes-d-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "182f7859730124790f6a42fe7736d72c51d70d2a371d5ea922389353793c0651",
+      "object_name": "Notes-D-v3 | BS2D visual alignment r1",
+      "vertices": 201948,
+      "faces": 403892,
+      "geometry_digest": "ce4502ab2d55a0c4e7da64f5ea98ab358d8c5b70ac82448962df2c38ea4e95da",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "notes-d-face-roles.npz",
+      "role_sha256": "17dc2635d27b913dcb88885ab96e03da7a8552c2fc2943bef78d11add4ac5b2b",
+      "role_counts": [
+        403892
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "notes/P": {
+      "source_review_file": "notes-p-common-unstretched-clear-r3-pilot.blend",
+      "source_review_sha256": "21cdbe8e99681dab30d772e89b5b65b4596a1b97c6db698eec0099cea20a888c",
+      "object_name": "Notes P | Exact official open",
+      "vertices": 1673224,
+      "faces": 3346444,
+      "geometry_digest": "2decb6db04fd3af6fb746b55699086edfbda8b742b80db47236ce856f8bb0bc9",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common D-P clear latex optical pilot"
+      ],
+      "role_file": "notes-p-face-roles.npz",
+      "role_sha256": "5236bcf179f0d6cb7e6bd96c7588c6bc52a760e8278a5d7d19750cbd017c56c3",
+      "role_counts": [
+        3346444
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "notes/Normal": {
+      "source_review_file": "notes-Normal-crystal-common-pilot.blend",
+      "source_review_sha256": "e3eb4600b3e10669255b1ac09f469b9ea4cbc188609e422d7fa3c40bc513abe7",
+      "object_name": "Notes-Normal-A | BS2D visual alignment r0",
+      "vertices": 395800,
+      "faces": 791596,
+      "geometry_digest": "e655d9941a211c71aa6f858a7b297c8ecbea526069b0ee1df7eace35f307f593",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "notes-normal-face-roles.npz",
+      "role_sha256": "a79f860c797f8a6b7cc6c394424e1da1f190d7f84e44b012cce6919617c32458",
+      "role_counts": [
+        716332,
+        75264
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "notes/MAX": {
+      "source_review_file": "notes-MAX-crystal-common-density22000-pilot.blend",
+      "source_review_sha256": "901ae8b7d454147251b940642ddb57dd91c4af775fe592de2f59408dd42a66f9",
+      "object_name": "Notes-MAX-formal | BS2D visual alignment r1",
+      "vertices": 490630,
+      "faces": 981256,
+      "geometry_digest": "a82e3596b7994e3c51f1d474ec8921f8b21e58f7531be2e93e4c9d817e1f16fd",
+      "adoption_applied_to_review_geometry_in_memory": true,
+      "roles": [
+        "BS3D Common N-MAX crystal optical pilot",
+        "BS3D historical N64 unstretched lip reference"
+      ],
+      "role_file": "notes-max-face-roles.npz",
+      "role_sha256": "f5684d4fe943f042ce422c723958f60e3e198bc5ff9b31b7130d7638af11d2f1",
+      "role_counts": [
+        924424,
+        56832
+      ],
+      "geometry_transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    }
+  }
+}

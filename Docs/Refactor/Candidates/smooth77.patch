@@ -1,0 +1,266 @@
+--- a/Sources/BalloonBox/Dynamics/AssetShell.swift
++++ b/Sources/BalloonBox/Dynamics/AssetShell.swift
+@@ -75,9 +75,11 @@
+                                        mouth: mouth, thickness: wall * scale, rotation: rotation)
+         displayNodes = grid?.gather(vertices) ?? vertices
+         wallStride = offset
+-        surface = AssetSurface(template: source.template, stride: offset, sampling: source.sampling,
++        var drawn = AssetSurface(template: source.template, stride: offset, sampling: source.sampling,
+                                contactNodes: vertices, contactTriangles: shell.triangles,
+                                creases: balloon.surfaceCreases, scale: scale, reduction: grid)
++        if let (pose, mesh) = source.keys.last { drawn.bind(mesh, peakAir: pose.freeAir) }
++        surface = drawn
+     }
+
+     private static func boundary(_ faces: [DynamicsTriangle]) -> [Int32]? {
+--- a/Sources/BalloonBox/Dynamics/AssetSurface.swift
++++ b/Sources/BalloonBox/Dynamics/AssetSurface.swift
+@@ -29,7 +29,7 @@
+ /// Picking and surface loads use the transpose of the position interpolation.
+ struct AssetSurface: Sendable {
+     private let template: PhotoMesh
+-    private let creases: SurfaceCreases
++    private var creases: SurfaceCreases
+     private let scale: Double
+     private let stride: Int
+     private let starts: [Int32]
+@@ -116,6 +116,21 @@
+         guard vertex >= 0 && vertex < 2 * stride else { return 0..<0 }
+         let i = vertex % stride
+         return Int(starts[i])..<Int(starts[i + 1])
++    }
++
++    mutating func bind(_ mesh: PhotoMesh, peakAir: Double) {
++        guard contactNodes.enumerated().contains(where: { node, v in
++            let row = range(v)
++            return row.count != 1 || indices[row.lowerBound] != Int32(node) || weights[row.lowerBound] != 1
++        }) else { return }
++        let cage = contactNodes.map { 0.5 * (V(mesh.positions[$0]) + V(mesh.positions[$0+stride])) }
++        var predicted = [V](repeating:.zero,count:stride)
++        var target = predicted
++        for i in 0..<stride {
++            for k in range(i) { predicted[i] += weights[k]*cage[Int(indices[k])] }
++            target[i] = 0.5*(V(mesh.positions[i])+V(mesh.positions[i+stride]))
++        }
++        creases.bind(predicted, target:target, faces:faces, peakAir:peakAir)
+     }
+
+     func node(_ vertex: Int) -> Int? {
+--- a/Sources/BalloonBox/Dynamics/SurfaceCreases.swift
++++ b/Sources/BalloonBox/Dynamics/SurfaceCreases.swift
+@@ -14,6 +14,8 @@
+     private let movable: [Bool]
+     private let core: Int
+     private let normalAir: Double
++    private let detailFade: [Double]
++    private var relief: Relief?
+
+     init(_ maxMesh: PhotoMesh, retained: [Int], normalAir: Double) {
+         self.normalAir = normalAir
+@@ -22,7 +24,7 @@
+         let count = Int(indices.prefix(3 * end).max()!) + 1
+         wall = count
+         var locked = [Bool](repeating: false, count: count)
+-        for i in retained { locked[i] = true }
++
+         for band in roles.rolledLip {
+             for k in (3 * band.lowerBound)..<(3 * band.upperBound) {
+                 let i = Int(indices[k])
+@@ -64,6 +66,13 @@
+             depth[$0] == depth[$1] ? $0 < $1 : depth[$0] < depth[$1]
+         }
+         vertices = selected
++        // Keep rolled lips and open boundaries exactly on the supplied seam.
++        let detail = selected.prefix { depth[$0] < 10 }
++        detailFade = detail.contains(where: { locked[$0] }) ? [] : detail.map {
++            let t = min(1,Double(10-depth[$0])/6)
++            return t*t*(3-2*t)
++        }
++        for i in retained { locked[i] = true }
+         let active = selected.prefix { depth[$0] <= 2 }.count
+         core = active
+         movable = selected.prefix(active).map { depth[$0] == 0 && !locked[$0] }
+@@ -151,13 +160,23 @@
+                 let n = V(plane.x,plane.y,plane.z)
+                 gap = min(gap,simd_reduce_add(simd_min(low*n,high*n)) + plane.w)
+             }
+-            amount *= Float(min(1,max(0,gap / (0.005 * scale))))
++            amount *= Float(min(1,max(0,gap / (max(0.005,relief?.distance ?? 0) * scale))))
+             guard amount > 0 else { return }
+         }
+
++        let original = vertices.prefix(core).map { V(positions[$0]) }
++        let x = relaxed(original, scale: scale)
++        for i in x.indices where movable[i] && x[i] != original[i] {
++            let v = vertices[i], move = amount * F(x[i] - original[i])
++            positions[v] += move
++            positions[v+wall] += move
++        }
++        restore(&positions, normals:&normals, scale:scale, air:air, weight:amount)
++        shade(&normals, weight: amount)
++    }
++    private func relaxed(_ original: [V], scale: Double) -> [V] {
+         // Relax only the excess dihedral angle, using its gradient at the
+         // four vertices of the hinge. Jacobi updates avoid order bias.
+-        let original = vertices.prefix(core).map { V(positions[$0]) }
+         var x = original
+         var delta = [V](repeating: .zero, count: core)
+         var mass = [Double](repeating: 0, count: core)
+@@ -193,11 +212,150 @@
+                 mass[i] = 0
+             }
+         }
+-        for i in x.indices where movable[i] && x[i] != original[i] {
+-            let v = vertices[i], move = amount * F(x[i] - original[i])
+-            positions[v] += move
+-            positions[v+wall] += move
+-        }
+-        shade(&normals, weight: amount)
+-    }
++        return x
++    }
++
++    // Bind only the portion of the authored fine surface lost to smoothing
++    // at coarse material samples. The fit is asset-local and runs once.
++    private struct Relief: Sendable {
++        let reference, offsets: [V]
++        let facets: [SIMD3<Int>]
++        let weights: [Double]
++        let peakAir, distance: Double
++    }
++
++    mutating func bind(_ mid: [V], target: [V], faces: [DynamicsTriangle], peakAir: Double) {
++        guard !detailFade.isEmpty, peakAir > normalAir, mid.count == wall else { return }
++        let count = detailFade.count
++        var local = [Int](repeating: -1, count: wall)
++        for (i, v) in vertices.enumerated() { local[v] = i }
++        var x = vertices.map { mid[$0] }
++        let centre = Array(x.prefix(core))
++        let flat = relaxed(centre, scale: 1)
++        for i in flat.indices { x[i] = flat[i] }
++        let rest = vertices.map { target[$0] }
++        var surface = [SIMD3<Int>]()
++        var normals = [V]()
++        var incident = [UInt64: Int]()
++        var turns = [Double]()
++        var lengths = [Double]()
++        for t in faces {
++            let f = SIMD3(local[Int(t.x)],local[Int(t.y)],local[Int(t.z)])
++            guard simd_reduce_min(f) >= 0, simd_reduce_min(f) < count else { continue }
++            let e = x[f.y]-x[f.x], g = x[f.z]-x[f.x]
++            let normal = simd_cross(e,g)
++            guard simd_length_squared(normal)>0 else { return }
++            let i = surface.count
++            surface.append(f)
++            normals.append(simd_normalize(normal))
++            turns.append(0)
++            for c in 0..<3 {
++                let a = f[c], b = f[(c+1)%3]
++                let k = UInt64(min(a,b)) << 32 | UInt64(max(a,b))
++                if let j = incident.removeValue(forKey:k) {
++                    let turn = 1 - simd_dot(normals[i],normals[j])
++                    turns[i] = max(turns[i],turn)
++                    turns[j] = max(turns[j],turn)
++                } else {
++                    incident[k] = i
++                    if a < core && b < core { lengths.append(simd_distance(x[a],x[b])) }
++                }
++            }
++        }
++        guard !lengths.isEmpty else { return }
++        let pitch = lengths.sorted()[lengths.count/2]
++        guard pitch > 0 else { return }
++        let n = x.count
++        var diagonal = [Double](repeating:0,count:n)
++        var weights = diagonal
++        var rhs = [V](repeating:.zero,count:n)
++        for i in 0..<count {
++            let d = detailFade[i] * (rest[i]-x[i])
++            // Give the strongest losses more influence without letting
++            // any one outlier grow unbounded relative to the spacing.
++            let ratio = min(1,simd_length_squared(d)/(pitch*pitch))
++            weights[i] = 1 + 64 * ratio * ratio * ratio
++            diagonal[i] = weights[i]
++            rhs[i] = weights[i]*d
++        }
++        // Penalise the material-space gradient of the displacement. Sharp
++        // creases and thin faces need more coherent motion than a flat fan.
++        var rows = [(SIMD3<Int>, V)]()
++        for (i,f) in surface.enumerated() {
++            let a = x[f.x], b = x[f.y], c = x[f.z]
++            let factor = pitch * (0.4 + 12*turns[i]) / simd_length(simd_cross(b-a,c-a))
++            let e = factor * simd_cross(c-a,normals[i])
++            let g = factor * simd_cross(normals[i],b-a)
++            let h = -(e+g)
++            diagonal[f.x] += simd_length_squared(h)
++            diagonal[f.y] += simd_length_squared(e)
++            diagonal[f.z] += simd_length_squared(g)
++            rows.append((f, V(simd_dot(h,e),simd_dot(e,g),simd_dot(g,h))))
++        }
++        var solution = [V](repeating:.zero,count:n)
++        var p = solution, ap = solution
++        var rho = 0.0
++        for i in 0..<count {
++            p[i] = rhs[i]/diagonal[i]
++            rho += simd_dot(p[i],rhs[i])
++        }
++        let tolerance = rho * 1e-12
++        for _ in 0..<120 {
++            if rho <= tolerance { break }
++            for i in 0..<count { ap[i] = diagonal[i]*p[i] }
++            for (f,h) in rows {
++                ap[f.x] += h.x*p[f.y] + h.z*p[f.z]
++                ap[f.y] += h.y*p[f.z] + h.x*p[f.x]
++                ap[f.z] += h.z*p[f.x] + h.y*p[f.y]
++            }
++            var dot = 0.0
++            for i in 0..<count { dot += simd_dot(p[i],ap[i]) }
++            guard dot > 0 else { return }
++            let alpha = rho / dot
++            var next = 0.0
++            for i in 0..<count {
++                solution[i] += alpha*p[i]
++                rhs[i] -= alpha*ap[i]
++                next += simd_length_squared(rhs[i])/diagonal[i]
++            }
++            for i in 0..<count { p[i] = rhs[i]/diagonal[i] + (next/rho)*p[i] }
++            rho = next
++        }
++        let distance = solution.map { simd_length($0) }.max() ?? 0
++        guard distance.isFinite && distance > 0 else { return }
++        relief = Relief(reference:x, offsets:solution, facets:surface, weights:weights,
++                        peakAir:peakAir, distance:distance)
++    }
++
++    private func restore(_ positions: inout [F], normals: inout [F], scale: Double,
++                         air: Double, weight: Float) {
++        guard let r = relief else { return }
++        let current = vertices.map { 0.5*(V(positions[$0])+V(positions[$0+wall])) / scale }
++        guard let (turn, _) = DynamicsFit.poseChange(from:r.reference,to:current,weights:r.weights) else { return }
++        let t = min(1,max(0,(air-normalAir)/(r.peakAir-normalAir)))
++        let amount = Double(weight)*t*t*(3-2*t)
++        var sums = [V](repeating:.zero,count:current.count)
++        for i in detailFade.indices {
++            let v = vertices[i], shift = F((scale*amount)*turn.act(r.offsets[i]))
++            positions[v] += shift
++            positions[v+wall] += shift
++        }
++        for f in r.facets {
++            let a = V(positions[vertices[f.x]])
++            let b = V(positions[vertices[f.y]])
++            let c = V(positions[vertices[f.z]])
++            let n = simd_cross(b-a,c-a)
++            sums[f.x] += n; sums[f.y] += n; sums[f.z] += n
++        }
++        for i in detailFade.indices where simd_length_squared(sums[i]) > 0 {
++            let v = vertices[i]
++            let n = V(normals[v])
++            let m = simd_normalize(sums[i])
++            if simd_dot(n,m) > 0 {
++                normals[v] = F(simd_normalize(n+amount*detailFade[i]*(m-n)))
++                normals[v+wall] = -normals[v]
++            }
++        }
++    }
++
+ }

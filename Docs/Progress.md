@@ -2,6 +2,14 @@
 
 ## 当前接续
 
+2026年12月27日09:17，用户决定暂缓本机开发，由外部agent接手重构。开发时段已结束。本轮只做既有结果归并、证据保全和Git交接。产品源码保持`8f4580f`，本机最后签件见下节。
+
+- 从[重构经验集](Refactor/README.md)进入。[本机问题](Refactor/Native.md)覆盖通用物理、折叠接触、气量、局部施力、显示、恢复、摄影和设备。[云端进展](Refactor/Cloud.md)按应用与3D两份详情归并，含R45的11个实际结果、正式材质绑定和glTF核查。
+- 最新独立候选smooth77已完成五档捕获和重开。三个眼孔候选均保留为[独立补丁](Refactor/Evidence.md)，未并入产品。正式版仍有密集折叠性能、局部自交和眼孔尖角问题。运行时不自动暂停或拒绝，三族共用物理，详见[现行需求](BalloonBox-Requirements.md)。
+- 本机02:21以后发布目录没有变化。完整诊断和大资产仍在原机与Drive。交接目录内含可离线查阅的证据和环形道具。
+
+## 12月27日02:21局部施力提速与本机发行
+
 12月27日02:21，最新本机验签版`8f4580f`。[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox-0.1.0-macOS-arm64-20261227-021802.DgI3MX.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/build-receipt.txt>)。应用与Quick Look扩展严格验签、ZIP解包和归档回读通过。使用本机临时签名。
 
 - [人工验收](Manual-Acceptance.md)、[三球同场项目](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/三球同场充放气.bbproj>)、[7份本机样例](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/>)、[材质对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/material/清透粉与原三色对照.html>)及[逐帧位移对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/curvature/横拖后显示位移-tri65.html>)。

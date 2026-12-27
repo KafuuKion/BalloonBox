@@ -1,0 +1,195 @@
+{
+  "title": "BS3D Current Physical Target Index, 2026-12-26",
+  "scope": "Independent approved static geometry targets, exact historic OPEN source originals, actual geometric capacity and optional mean material estimate. No replacement of current native physics, no pressure or gas equilibrium, no pointwise hard limit. Source geometries remain unmodified.",
+  "shared": {
+    "current_art_index": {
+      "drive_file_id": "1s6bGFfNTOJctRWIfMzRp6rqE3IvJ4W32",
+      "sha256": "ed38a8e795f4f84fd3dec7d2e4ef142a5fe4e45e9046a6b6966a26de107e8b42",
+      "scope": "Exact approved static art, no physical adoption"
+    },
+    "volume_mid": {
+      "drive_file_id": "1Fgu3vDcz6d2CKS9TgW1JwFXVn8WQGtjT",
+      "sha256": "d73fd02714e038bf1979cfcc8cdfe0ff5df45e9ae060a9407a1b5afd2c253a21",
+      "scope": "Actual virtual mouth-cap mid geometry"
+    },
+    "cavity_true_cut": {
+      "drive_file_id": "16yTWKpZemmKtHSVljLem-IkaHIKDQFFz",
+      "sha256": "f35eeed48b8dd7e3baff4d2afca161c31fac5aa41cc7ea8761dcb7e383e3f6b1",
+      "scope": "Inner cavity above real neck horizontal 2mm cut"
+    },
+    "latex_P_reference": {
+      "drive_file_id": "14Yx9p9nEHO-oXIm2d_NL-nZ9R878TQ64",
+      "sha256": "53a661c50a5853c51cd960be63b549fc28f4b57373c86483ae9613f3df4a90f7",
+      "scope": "Geometric latex material volume and mean gauge estimate; not pressure or a hard limit"
+    },
+    "exact_open_wall_topology": {
+      "drive_file_id": "1iRDKMO4tR6_y937rAVf9kmIHagzH0X40",
+      "sha256": "b1de7dc8dd407eba9fd3672b48f576eb3e0caefe5a23be31f9588b9d775bad85",
+      "scope": "Original oriented inner/outer source and explicit 2mm above-true-mouth edge clipping index for Donut P/N/MAX and Treble D/P/N/MAX; no closure below cut"
+    },
+    "independent_open_inner_wall_geometric_proxies": {
+      "drive_file_id": "1hzsP7FTjJCCAZTlvRcr84U94oJ3jf_HA",
+      "sha256": "d82a29b287af3829764ede40cebb6bfcf4548ae5f29c978c5637907f4aaeb6ce",
+      "scope": "7 source inner sheets decimated about 22000 faces, true boundary retained. Distance figures are bidirectional vertex-sampled point-to-triangle statistics, not continuous Hausdorff or conservative safe clearance. Use for preview, candidate generation; actual contact/CCD requires original geometry or bounded error verification."
+    }
+  },
+  "families": {
+    "Round": {
+      "states": {
+        "D": {
+          "geometric_mid_cap_L": 0.04094736183028514,
+          "historical_same_state_geometric_mid_cap_L": 0.04635338109220474,
+          "oriented_latex_shell_volume_mL": 2.972699152294063,
+          "art_wall_volume_ratio_to_historical_P": 0.9773407048747552,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.2766300754163544
+        },
+        "P": {
+          "geometric_mid_cap_L": 0.09059013535230324,
+          "historical_same_state_geometric_mid_cap_L": 0.0880240576197961,
+          "oriented_latex_shell_volume_mL": 2.8523715626402852,
+          "art_wall_volume_ratio_to_historical_P": 0.9377803439827526,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.28816474362720257
+        },
+        "N": {
+          "geometric_mid_cap_L": 15.457270694569557,
+          "historical_same_state_geometric_mid_cap_L": 15.446351945146073,
+          "oriented_latex_shell_volume_mL": 3.000375509501496,
+          "art_wall_volume_ratio_to_historical_P": 0.9864399204615744,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.01005712143217368
+        },
+        "MAX": {
+          "geometric_mid_cap_L": 46.01795788279877,
+          "historical_same_state_geometric_mid_cap_L": 38.307559895266536,
+          "oriented_latex_shell_volume_mL": 2.5525523570750033,
+          "art_wall_volume_ratio_to_historical_P": 0.8392081378191955,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.004611863056919678
+        }
+      },
+      "historical_P_reference": {
+        "first_order_mid_area_thickness_integral_mL": 3.0416201202578685,
+        "mid_area_m2": 0.011174326447204454,
+        "source_npz_sha256": "e18a94c6bec1c0ac5cbb6c825f370445543ee3a93a9614c87180894bf78d17be",
+        "original_midsurface_thickness_mm": 0.2722531987144984
+      },
+      "original": {
+        "library_file_id": "libfile_2427202c92fc8191b1000651f0cad19d",
+        "sha256": "d4964d3c507c7f9a9ed36f3e9b36def2d088348cff69bc34f5fbab9fc04642a1",
+        "scope": "Original historical 12/04 v11 OPEN four states"
+      },
+      "current_target": {
+        "drive_file_id": "145WbrolFexMBK1lHDWb-PNHFWnXlG5LO",
+        "sha256": "b8b89cb96e8d258c466ea9ba930210321dc1299d416a4ca02d23754a95ebceef",
+        "scope": "Current approved four-state geometry paired midpoint target"
+      },
+      "independent_midsurface_proxies": {
+        "drive_file_id": "1o1Gqdw1cHc8P4iumDzxr4g_wr1YKm3mV",
+        "sha256": "548e9713d55956d31a37e72f3ba55174581f15b4246433abfa0bcaac3416643a",
+        "scope": "P/N/MAX independent geometric midsurface, 100000 triangles each, actual 256 mouth points, vertex-sampled distance <=0.011867mm and relative volume difference <=0.001169%. D exact inherited original topology is already in approved target archive. P onto historical topology closest-fit failed (279 degenerate and 1996 changed direction), do not adopt. No material history transfer or physical equilibration."
+      }
+    },
+    "Donut": {
+      "states": {
+        "D": {
+          "scope": "Current static D TIED, use distinct historical OPEN source for physical work; no current OPEN geometry target."
+        },
+        "P": {
+          "geometric_cavity_L_above_true_neck_2mm_cut": 0.0483568807560606,
+          "oriented_latex_shell_volume_mL": 2.0802575923033046,
+          "art_wall_volume_ratio_to_historical_P": 1.0425813420075989,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.2142168469723439
+        },
+        "N": {
+          "geometric_cavity_L_above_true_neck_2mm_cut": 8.740403130787469,
+          "oriented_latex_shell_volume_mL": 2.3336599301500747,
+          "art_wall_volume_ratio_to_historical_P": 1.169581262804729,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.007387773431986106
+        },
+        "MAX": {
+          "geometric_cavity_L_above_true_neck_2mm_cut": 22.77665098786156,
+          "oriented_latex_shell_volume_mL": 2.2113622684283007,
+          "art_wall_volume_ratio_to_historical_P": 1.1082882475771765,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.003860418827817624
+        }
+      },
+      "historical_P_reference": {
+        "oriented_latex_shell_volume_mL": 1.9952952431486564,
+        "total_double_wall_area_m2": 0.017479700266869354,
+        "volume_over_half_area_mm": 0.22829856492796913,
+        "source_npz_sha256": "b07573ad3cac9a949d57356d85847947f80dd934bc5fca9d6fc69cec610b718b"
+      },
+      "original": {
+        "library_file_id": "libfile_36b725751b948191803454cb7aec78da",
+        "sha256": "21b1adc9cf6199be81af5ac1cace729574971c051111b9fdec0f4158b5fc9aaf",
+        "scope": "Original historical 12/04 D20 v5 OPEN four states"
+      },
+      "current_target": {
+        "drive_file_id": "13SF104i2BwEbdbOCbptWPEH8RvJUKiTY",
+        "sha256": "4463fe577292421c230b492c9cf8e7ecd666206dea68a9da022072cf6e48116d",
+        "scope": "Current OPEN P/N/MAX source map and N exact source pairing; current D TIED, keep historical OPEN D"
+      },
+      "P_MAX_body_patches": {
+        "drive_file_id": "1F67EGs8wL-xbO6qxqjLIODfobix78npg",
+        "sha256": "b012f99cff0e1ba1336c55e681e51bb3c28dd0bb6b1338bf62e8bf04e722854b",
+        "scope": "Partial paired body patches, not full usable physical membranes"
+      }
+    },
+    "Treble": {
+      "states": {
+        "D": {
+          "geometric_cavity_L_above_true_neck_2mm_cut": 0.008073482181876297,
+          "historical_geometric_cavity_L_above_true_neck_2mm_cut": 0.007874036402497826,
+          "oriented_latex_shell_volume_mL": 2.1526364647063554,
+          "art_wall_volume_ratio_to_historical_P": 0.8158579250893271,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.2848559783568386
+        },
+        "P": {
+          "geometric_cavity_L_above_true_neck_2mm_cut": 0.05825305294846593,
+          "historical_geometric_cavity_L_above_true_neck_2mm_cut": 0.05825305294846593,
+          "oriented_latex_shell_volume_mL": 2.638494275177466,
+          "art_wall_volume_ratio_to_historical_P": 1.0,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.23407013243289812
+        },
+        "N": {
+          "geometric_cavity_L_above_true_neck_2mm_cut": 9.232125254413905,
+          "historical_geometric_cavity_L_above_true_neck_2mm_cut": 8.84989364791383,
+          "oriented_latex_shell_volume_mL": 2.4372308535536753,
+          "art_wall_volume_ratio_to_historical_P": 0.9237203493230042,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.009883514381358547
+        },
+        "MAX": {
+          "geometric_cavity_L_above_true_neck_2mm_cut": 27.28215101691881,
+          "historical_geometric_cavity_L_above_true_neck_2mm_cut": 24.309338570673223,
+          "oriented_latex_shell_volume_mL": 2.1826305441699962,
+          "art_wall_volume_ratio_to_historical_P": 0.8272258024979766,
+          "same_family_constant_material_avg_thickness_estimate_mm": 0.004622205763436834
+        }
+      },
+      "historical_P_reference": {
+        "oriented_latex_shell_volume_mL": 2.638494275177466,
+        "total_double_wall_area_m2": 0.022544476287967703,
+        "volume_over_half_area_mm": 0.23407013243289812,
+        "source_npz_sha256": "17e82793907280d0f424c92f4e08dfa92f8e5f72ffcfe64a4ab17f375918e28c"
+      },
+      "original": {
+        "drive_file_id": "1XPnlr6Blp_MDOx9xugaz1xFCEocc_VKw",
+        "sha256": "3c60a969ac1eca77fc9233c86acae955d604d8dbee6742e0ecba95f569f9de84",
+        "scope": "Original 12/04 four OPEN dual-shell source"
+      },
+      "current_target": {
+        "drive_file_id": "1LBnEjBOeJIqtS3tH0DsGET9AuK24P0IX",
+        "sha256": "7783a346d68e206c1a07be6b52e98d41a4adc7648ebc9698f98dc6bf6cf10992",
+        "scope": "Current four-state original F64 topology static target, P exact retained"
+      }
+    }
+  },
+  "material_pilot": {
+    "drive_file_id": "1HeRRwYiMUVIxD9LO9Hl5YfDNVUH8l3X3",
+    "sha256": "86fa578a10296bb29da73cb4fa322498df213e75a7fad2166f79a2766921855e",
+    "scope": "24-state shared optical candidate, awaiting user material direction acceptance"
+  },
+  "revision": "r2, 2026-12-26 23:06 GMT+8",
+  "previous_index": {
+    "drive_file_id": "1csWONPBZ04zG01NEII5UF6DN6xhp4OnY",
+    "sha256": "d75b8564fe000aa28f32303c8be527196cbdc618289caa2c72013757cda802d1"
+  }
+}
