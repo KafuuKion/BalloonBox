@@ -1,0 +1,11 @@
+版本,路径,阶段,相交面对,交线总长毫米,最长单段毫米
+baseline,保持1秒,fixeddeflate,272,287.3493,6.7269
+baseline,保持1秒,fixeddeflate-hold,214,163.8158,4.3334
+baseline,保持1秒,freedeflate,7,29.7673,9.6873
+baseline,立即换向,fixeddeflate,272,287.3493,6.7269
+baseline,立即换向,freedeflate,6,13.0998,8.4199
+integrated,保持1秒,fixeddeflate,76,85.9013,6.379
+integrated,保持1秒,fixeddeflate-hold,16,17.4374,4.8963
+integrated,保持1秒,freedeflate,16,92.9932,48.1014
+integrated,立即换向,fixeddeflate,76,85.9013,6.379
+integrated,立即换向,freedeflate,5,34.8848,30.3532

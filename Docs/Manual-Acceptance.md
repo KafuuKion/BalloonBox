@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/BalloonBox-0.1.0-macOS-arm64-20261227-131115.8lwBvk.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/build-receipt.txt>)。产品源提交`7cdb1f3`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。离屏结果见[连续调力与同场运动](Refactor/Parallel-2026-12-27.md#连续调力停泵与同场道具)。
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-12bd562/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-12bd562/BalloonBox-0.1.0-macOS-arm64-20261227-140628.9BSCcT.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-12bd562/build-receipt.txt>)。产品源提交`12bd562`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。离屏结果见[密集折叠和膜层自交](Folds-2026-12-27.md)和[膜层自交对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/膜层自交对照.html>)。
 
 ## 1. 水晶乳胶选择与三族观感
 
