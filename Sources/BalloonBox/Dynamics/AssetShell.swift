@@ -75,9 +75,13 @@ struct AssetShell: Sendable {
                                        mouth: mouth, thickness: wall * scale, rotation: rotation)
         displayNodes = grid?.gather(vertices) ?? vertices
         wallStride = offset
-        surface = AssetSurface(template: source.template, stride: offset, sampling: source.sampling,
+        var drawn = AssetSurface(template: source.template, stride: offset, sampling: source.sampling,
                                contactNodes: vertices, contactTriangles: shell.triangles,
                                creases: balloon.surfaceCreases, scale: scale, reduction: grid)
+        if case .subdivision = source.sampling, let (pose,mesh) = source.keys.last {
+            drawn.bindRelief(mesh, peak: pose.freeAir)
+        }
+        surface = drawn
     }
 
     private static func boundary(_ faces: [DynamicsTriangle]) -> [Int32]? {

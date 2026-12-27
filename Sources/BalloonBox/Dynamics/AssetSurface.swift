@@ -179,7 +179,7 @@ private struct RollBinding: Sendable {
 struct AssetSurface: Sendable {
     private let template: PhotoMesh
     private let binding: RollBinding?
-    private let creases: SurfaceCreases
+    private var creases: SurfaceCreases
     private let scale: Double
     private let stride: Int
     private let starts: [Int32]
@@ -261,6 +261,18 @@ struct AssetSurface: Sendable {
         self.starts = starts
         self.indices = indices
         self.weights = weights
+    }
+
+    mutating func bindRelief(_ mesh: PhotoMesh, peak: Double) {
+        guard creases.needsRelief else { return }
+        let cage = contactNodes.map { (V(mesh.positions[$0]) + V(mesh.positions[$0+stride])) * 0.5 }
+        var relief = creases
+        relief.bindRelief(mesh, faces: faces, peak: peak) { i in
+            var v = V.zero
+            for k in range(i) { v += weights[k] * cage[Int(indices[k])] }
+            return v
+        }
+        creases = relief
     }
 
     private func range(_ vertex: Int) -> Range<Int> {

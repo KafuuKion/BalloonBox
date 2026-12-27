@@ -14,6 +14,10 @@ struct SurfaceCreases: Sendable {
     private let movable: [Bool]
     private let core: Int
     private let normalAir: Double
+    private let detailFade: [Double]
+    private let patchCount: Int
+    private var relief: CreaseRelief?
+    var needsRelief: Bool { !detailFade.isEmpty }
 
     init(_ maxMesh: PhotoMesh, retained: [Int], normalAir: Double) {
         self.normalAir = normalAir
@@ -22,7 +26,6 @@ struct SurfaceCreases: Sendable {
         let count = Int(indices.prefix(3 * end).max()!) + 1
         wall = count
         var locked = [Bool](repeating: false, count: count)
-        for i in retained { locked[i] = true }
         for band in roles.rolledLip {
             for k in (3 * band.lowerBound)..<(3 * band.upperBound) {
                 let i = Int(indices[k])
@@ -50,7 +53,7 @@ struct SurfaceCreases: Sendable {
             locked[Int(key & 0xffff_ffff)] = true
         }
         // Spread the shading correction across the neighbouring material, with
-        // a smooth falloff. The position solve below never visits this halo.
+        // a smooth falloff. The geometric correction stays inside this halo.
         let radius = 18
         if depth.contains(0) {
             for step in 1...radius {
@@ -64,6 +67,16 @@ struct SurfaceCreases: Sendable {
             depth[$0] == depth[$1] ? $0 < $1 : depth[$0] < depth[$1]
         }
         vertices = selected
+        // Include two fixed rings outside the adjustable patch. Do not
+        // bind across the rolled lip or any other open boundary.
+        let patch = selected.prefix { depth[$0] <= 8 }
+        patchCount = patch.count
+        let detail = patch.prefix { depth[$0] < 7 }
+        detailFade = patch.contains(where: { locked[$0] }) ? [] : detail.map {
+            let t = min(1,Double(7-depth[$0])/5.25)
+            return t*t*(3-2*t)
+        }
+        for i in retained { locked[i] = true }
         let active = selected.prefix { depth[$0] <= 2 }.count
         core = active
         movable = selected.prefix(active).map { depth[$0] == 0 && !locked[$0] }
@@ -135,6 +148,7 @@ struct SurfaceCreases: Sendable {
                 contacts: [SurfaceContact], planes: [SIMD4<Double>]) {
         var amount = weight(air: air)
         guard amount > 0, core > 0 else { return }
+        var clearance = Double.infinity
         if !contacts.isEmpty || !planes.isEmpty {
             var low = V(repeating: .infinity), high = -low
             for v in vertices {
@@ -152,12 +166,45 @@ struct SurfaceCreases: Sendable {
                 gap = min(gap,simd_reduce_add(simd_min(low*n,high*n)) + plane.w)
             }
             amount *= Float(min(1,max(0,gap / (0.005 * scale))))
+            // Retain the ordinary contact result throughout its clearance band.
+            clearance = gap - 0.005 * scale
             guard amount > 0 else { return }
         }
 
+        let original = vertices.prefix(core).map { V(positions[$0]) }
+        let x = relaxed(original,scale:scale)
+        for i in x.indices where movable[i] && x[i] != original[i] {
+            let v = vertices[i], move = amount * F(x[i] - original[i])
+            positions[v] += move
+            positions[v+wall] += move
+        }
+        relief?.apply(&positions,&normals,vertices:vertices.prefix(patchCount),wall:wall,
+                      scale:scale,weight:amount,air:air,normalAir:normalAir,clearance:clearance)
+        shade(&normals, weight: amount)
+    }
+
+    mutating func bindRelief(_ mesh: PhotoMesh, faces: [DynamicsTriangle], peak: Double,
+                             predicted: (Int) -> V) {
+        guard needsRelief, peak > normalAir else { return }
+        let patch = vertices.prefix(patchCount)
+        var local = [Int](repeating: -1, count:wall)
+        for (i,v) in patch.enumerated() { local[v] = i }
+        var triangles = [SIMD3<Int>]()
+        for t in faces {
+            let f = SIMD3(local[Int(t.x)],local[Int(t.y)],local[Int(t.z)])
+            if simd_reduce_min(f) >= 0 { triangles.append(f) }
+        }
+        var x = patch.map(predicted)
+        let coreShape = relaxed(Array(x.prefix(core)),scale:1)
+        for i in coreShape.indices { x[i] = coreShape[i] }
+        let target = patch.map { 0.5*(V(mesh.positions[$0])+V(mesh.positions[$0+wall])) }
+        relief = CreaseRelief(predicted:x,target:target,faces:triangles,
+                              fade:detailFade,core:core,peak:peak)
+    }
+
+    private func relaxed(_ original: [V], scale: Double) -> [V] {
         // Relax only the excess dihedral angle, using its gradient at the
         // four vertices of the hinge. Jacobi updates avoid order bias.
-        let original = vertices.prefix(core).map { V(positions[$0]) }
         var x = original
         var delta = [V](repeating: .zero, count: core)
         var mass = [Double](repeating: 0, count: core)
@@ -193,11 +240,6 @@ struct SurfaceCreases: Sendable {
                 mass[i] = 0
             }
         }
-        for i in x.indices where movable[i] && x[i] != original[i] {
-            let v = vertices[i], move = amount * F(x[i] - original[i])
-            positions[v] += move
-            positions[v+wall] += move
-        }
-        shade(&normals, weight: amount)
+        return x
     }
 }
