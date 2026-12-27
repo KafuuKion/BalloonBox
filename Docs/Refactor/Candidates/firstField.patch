@@ -1,0 +1,349 @@
+--- a/Sources/BalloonBox/Dynamics/AssetSurface.swift
++++ b/Sources/BalloonBox/Dynamics/AssetSurface.swift
+@@ -273,6 +273,8 @@
+     private let contactFaces: [DynamicsTriangle]
+     private let splits: [SIMD2<Int32>]
+     private let reduction: RingGrid?
++    private let interpolation: SurfaceInterpolation?
++    private let bending: SurfaceBending
+     private let interpolated: [Int]
+
+     enum Sampling {
+@@ -301,15 +303,18 @@
+             let k = i * 3
+             return DynamicsTriangle(Int32(list[k]), Int32(list[k + 1]), Int32(list[k + 2]))
+         }
++        bending = SurfaceBending(template, stride, faces)
+         let columns: Int, m: Int, rings: Int, lip: Int, along: Int, around: Int
+         switch sampling {
+         case .subdivision(let stencil):
++            interpolation = nil
+             splits = stencil.splitEdges
+             starts = stencil.starts
+             indices = stencil.indices
+             weights = stencil.weights
+             return
+         case let .rings(c, segments, rows, bead, u, v):
++            interpolation = reduction.flatMap { SurfaceInterpolation(grid: $0, vertices: contactNodes, columns: c, stride: stride) }
+             splits = []
+             (columns, m, rings, lip, along, around) = (c, segments, rows, bead, u, v)
+         }
+@@ -440,6 +445,13 @@
+             let h = Float(width / total)
+             walls[i] = h
+             walls[i + stride] = h
++        }
++        // A saved mesh patch must use the same underlying interpolant.
++        let supported = meshPatch.map { $0.bending == true } ??
++            (!queries.isEmpty || !contacts.isEmpty || !peerPlanes.isEmpty)
++        var reference: [V]?
++        if supported, let interpolation, let reduction {
++            reference = interpolation.limit(&mid, nodes: nodes, thickness: reduction.gather(thickness))
+         }
+         if !contacts.isEmpty {
+             fitSurface(&mid, walls: walls, contacts: contacts, nodes: nodes, triangles: triangles)
+@@ -481,9 +493,10 @@
+             room = meshPatch.rollRoom
+             creaseBounds += meshPatch.creaseBounds
+         } else if !queries.isEmpty {
+-            var patch = fitMeshes(&mid, walls: walls, nodes: nodes, triangles: triangles, queries: queries, offsets: &offsets)
++            var patch = fitMeshes(&mid, walls: walls, nodes: nodes, triangles: triangles, queries: queries, offsets: &offsets, reference: reference)
+             room = binding?.clearance(mid,walls,lip,queries)
+             patch.rollRoom = room
++            patch.bending = supported
+             creaseBounds += patch.creaseBounds
+             capture(patch)
+         }
+@@ -491,10 +504,12 @@
+                                  directCount: contacts.count, meshRoom: room) ?? 0
+         var directions = ShellOpenFit.vertexNormals(mid, faces)
+         if bend > 0 { binding?.attach(&directions,lip,bend) }
++        let offsetsField = supported ? bending.directors(mid,directions,walls,offsets) : directions
+         for i in 0..<stride where starts[i] != starts[i + 1] {
+             let n = SIMD3<Float>(directions[i])
+             let radius = 0.5 * walls[i]
+-            let p = SIMD3<Float>(mid[i]), half = n * (offsets.isEmpty ? radius : min(radius,offsets[i]))
++            let p = SIMD3<Float>(mid[i])
++            let half = SIMD3<Float>(offsetsField[i]) * (offsets.isEmpty ? radius : min(radius,offsets[i]))
+             positions[i] = p + half
+             positions[i + stride] = p - half
+             normals[i] = n
+@@ -601,6 +616,7 @@
+     let creaseBounds: [SurfaceContact]
+     // Earlier frames carry only the conservative sphere bounds.
+     var rollRoom: Double? = nil
++    var bending: Bool? = nil
+
+     var valid: Bool {
+         stride > 0 && samples.count <= stride && samples.allSatisfy {
+@@ -612,7 +628,7 @@
+
+     func scaled(by s: Double) -> Self {
+         Self(stride: stride, samples: samples.map { Sample(index: $0.index, middle: s * $0.middle, clearance: $0.clearance.map { s * $0 }) },
+-             creaseBounds: creaseBounds.map { $0.scaled(by: s) }, rollRoom: rollRoom.map { s * $0 })
++             creaseBounds: creaseBounds.map { $0.scaled(by: s) }, rollRoom: rollRoom.map { s * $0 }, bending: bending)
+     }
+ }
+
+@@ -697,7 +713,7 @@
+     }
+
+     func fitMeshes(_ mid: inout [V], walls: [Float], nodes: [V], triangles: [T],
+-                   queries: [SurfaceMeshQuery], offsets: inout [Float]) -> SurfaceMeshPatch {
++                   queries: [SurfaceMeshQuery], offsets: inout [Float], reference: [V]?) -> SurfaceMeshPatch {
+         let bounds = queries.map(\.bound)
+         // A physical crossing must stay observable, including after an edit.
+         // Do not project against an obstacle that cuts the material cage.
+@@ -711,7 +727,7 @@
+         let half = 0.5 * Double(walls.prefix(stride).max() ?? 0)
+         let region = active.dropFirst().reduce(first.region) { $0.union($1.region) }
+         let pad = V(repeating: half + scale * 0.005)
+-        let linear = referenceSurface(mid, nodes: nodes, triangles: triangles,
++        let linear = reference ?? referenceSurface(mid, nodes: nodes, triangles: triangles,
+                                       region: ContactBounds(low: region.low - pad, high: region.high + pad))
+         let original = mid
+
+--- /dev/null
++++ b/Sources/BalloonBox/Dynamics/SurfaceBending.swift
+@@ -0,0 +1,113 @@
++import simd
++
++/// Paired material points share a director. Its length is the current wall
++/// thickness. At a sharp bend, varying this direction too quickly can fold
++/// the inner offset back through itself even while the middle is disjoint.
++struct SurfaceBending: Sendable {
++    typealias V = DynamicsPoint
++    let start: [Int]
++    let next: [Int32]
++    let pinned: [Bool]
++
++    init(_ mesh: PhotoMesh, _ count: Int, _ faces: [DynamicsTriangle]) {
++        var fixed = [Bool](repeating: false, count: count)
++        if let roles = mesh.latexFaces {
++            for range in roles.rolledLip {
++                for k in (3*range.lowerBound)..<(3*range.upperBound) {
++                    let index = Int(mesh.indices[k])
++                    if index < 2*count { fixed[index%count] = true }
++                }
++            }
++        }
++        var slots = [Int](repeating: 0, count: count+1)
++        for t in faces {
++            for k in 0..<3 { slots[Int(t[k])+1] += 1 }
++        }
++        for i in 0..<count { slots[i+1] += slots[i] }
++        var cursor = slots
++        var to = [Int32](repeating: 0, count: 3*faces.count)
++        // Each interior edge occurs once in each direction. Boundary
++        // vertices are sewn to the bead and keep their original direction.
++        for t in faces {
++            for k in 0..<3 {
++                let a = Int(t[k])
++                to[cursor[a]] = t[(k+1)%3]
++                cursor[a] += 1
++            }
++        }
++        start = slots
++        next = to
++        pinned = fixed
++    }
++
++    private struct Sample {
++        let i: Int
++        let blend: Double
++    }
++
++    func directors(_ mid: [V], _ normals: [V], _ walls: [Float], _ caps: [Float]) -> [V] {
++        var offset = [V]()
++        offset.reserveCapacity(mid.count)
++        for i in mid.indices {
++            let h = 0.5 * walls[i]
++            let r = caps.isEmpty ? h : min(h,caps[i])
++            offset.append(Double(r) * normals[i])
++        }
++        var bend = [Double](repeating:0, count:mid.count)
++        var affected = false
++        for i in mid.indices where !pinned[i] {
++            let a = mid[i], b = offset[i]
++            var ratio = 0.04
++            for k in start[i]..<start[i+1] {
++                let j = Int(next[k])
++                let d = simd_distance_squared(a,mid[j])
++                let change = simd_distance_squared(b,offset[j])
++                if change > ratio*d { ratio = change / max(d,1e-30) }
++            }
++            if ratio > 0.04 {
++                bend[i] = min(1,(sqrt(ratio)-0.2)*1.25)
++                affected = true
++            }
++        }
++        guard affected else { return normals }
++        var list = [Sample]()
++        var weights = [Double](repeating:0,count:next.count)
++        for i in mid.indices where !pinned[i] {
++            var active = bend[i] > 0
++            let span = start[i]..<start[i+1]
++            if !active {
++                for k in span where bend[Int(next[k])] > 0 { active = true; break }
++            }
++            guard active else { continue }
++            var total = 0.0, sum = 0.0
++            for k in span {
++                let j = Int(next[k])
++                let w = 1 / max(1e-15,simd_distance(mid[i],mid[j]))
++                weights[k] = w
++                total += w
++                sum += w*bend[j]
++            }
++            guard total > 0 else { continue }
++            for k in span { weights[k] /= total }
++            let amount = min(1,bend[i]+0.5*sum/total)
++            list.append(Sample(i:i,blend:0.58*amount))
++        }
++        var a = normals, b = normals
++        for _ in 0..<3 {
++            for sample in list {
++                let i = sample.i
++                var average = V.zero
++                for k in start[i]..<start[i+1] { average += weights[k]*a[Int(next[k])] }
++                let value = a[i] + sample.blend*(average-a[i])
++                // Keep at least as much normal component as tangential
++                // component. Neither wall is allowed to switch sides.
++                let n = normals[i], q = simd_dot(n,value)
++                let tangent = value-q*n
++                let bounded = tangent + max(q,simd_length(tangent))*n
++                b[i] = simd_length_squared(bounded) > 0 ? simd_normalize(bounded) : n
++            }
++            swap(&a,&b)
++        }
++        return a
++    }
++}
+--- /dev/null
++++ b/Sources/BalloonBox/Dynamics/SurfaceInterpolation.swift
+@@ -0,0 +1,125 @@
++import simd
++
++/// The display grid and the material triangles can have different seams
++/// and diagonals. Bind in material coordinates, before the shell folds.
++struct SurfaceInterpolation: Sendable {
++    typealias V = DynamicsPoint
++    typealias T = DynamicsTriangle
++    struct Sample: Sendable {
++        let point: Int
++        let parent: Int
++        let w: V
++    }
++    let samples: [Sample]
++    let faces: [T]
++    let controls: [Int]
++
++    init?(grid: RingGrid, vertices: [Int], columns: Int, stride: Int) {
++        let control = grid.gather(vertices)
++        guard columns > 2, control.last == stride - 1, let first = control.first,
++              first >= 0, first < stride - 1, (stride - 1) % columns == 0 else { return nil }
++        let pole = control.count - 1
++        let rows = control.map { $0 / columns }
++        var record = [Sample?](repeating: nil, count: stride)
++        for (index,face) in grid.faces.enumerated() {
++            guard let i = (0..<3).first(where: { rows[Int(face[$0])] == rows[Int(face[($0+1)%3])] }) else { return nil }
++            var a = i, b = (i+1)%3
++            let c = (i+2)%3
++            let start = rows[Int(face[a])], end = rows[Int(face[c])]
++            let base = control[Int(face[a])] % columns
++            func column(_ j: Int) -> Int {
++                let delta = control[Int(face[j])] % columns - base
++                return base + (delta + columns + columns/2) % columns - columns/2
++            }
++            var u = base, v = column(b)
++            let w = column(c), cap = Int(face[c]) == pole
++            if v < u { swap(&a,&b); swap(&u,&v) }
++            let height = abs(end-start)
++            guard v > u, height > 0 else { return nil }
++            for step in 0...height {
++                if cap && step == height { break }
++                let row = start + (end > start ? step : -step)
++                let low = cap ? u*height : u*(height-step)+w*step
++                let high = cap ? v*height : v*(height-step)+w*step
++                let left = -Int(floor(-Double(low)/Double(height)))
++                let right = Int(floor(Double(high)/Double(height)))
++                guard left <= right else { continue }
++                for col in left...right {
++                    let point = row*columns + (col+columns)%columns
++                    guard point >= first, point < stride else { return nil }
++                    let den = height*(v-u)
++                    let rightWeight = cap ? (height-step)*(col-u) : col*height-low
++                    let apexWeight = step*(v-u)
++                    var bary = V.zero
++                    bary[b] = Double(rightWeight)/Double(den)
++                    bary[c] = Double(apexWeight)/Double(den)
++                    bary[a] = Double(den-rightWeight-apexWeight)/Double(den)
++                    record[point] = Sample(point: point, parent: index, w: bary)
++                }
++            }
++        }
++        samples = record.compactMap { $0 }
++        guard samples.count == stride - 1 - first else { return nil }
++        faces = grid.faces
++        controls = control
++    }
++
++    /// Smooth only with the clearance left after both wall radii. Each
++    /// material point shares the tightest bound of all its incident faces.
++    func limit(_ mid: inout [V], nodes: [V], thickness: [Double]) -> [V] {
++        var linear = mid
++        var sag = [Double](repeating: 0, count: faces.count)
++        for s in samples {
++            let t = faces[s.parent]
++            let p = s.w.x*nodes[Int(t.x)] + s.w.y*nodes[Int(t.y)] + s.w.z*nodes[Int(t.z)]
++            linear[s.point] = p
++            sag[s.parent] = max(sag[s.parent],simd_distance_squared(mid[s.point],p))
++        }
++        var boxes = [ContactBounds](), radius = [Double]()
++        boxes.reserveCapacity(faces.count)
++        radius.reserveCapacity(faces.count)
++        for (i,t) in faces.enumerated() {
++            let a = Int(t.x), b = Int(t.y), c = Int(t.z)
++            let r = 0.5*max(thickness[a],thickness[b],thickness[c])
++            sag[i] = sqrt(sag[i])
++            let pad = V(repeating:r+sag[i])
++            let box = ContactBounds(nodes[a],nodes[b],nodes[c])
++            boxes.append(ContactBounds(low:box.low-pad,high:box.high+pad))
++            radius.append(r)
++        }
++        let order = boxes.indices.sorted { boxes[$0].low.x < boxes[$1].low.x }
++        var factor = [Double](repeating: 1, count: nodes.count)
++        for (k,i) in order.enumerated() {
++            let a = faces[i], box = boxes[i]
++            let x = ContactPrimitive(nodes[Int(a.x)],nodes[Int(a.y)],nodes[Int(a.z)])
++            for index in (k+1)..<order.count {
++                let j = order[index], other = boxes[j]
++                if box.high.x < other.low.x { break }
++                if !box.touches(other,0) { continue }
++                let b = faces[j]
++                if a.x == b.x || a.x == b.y || a.x == b.z ||
++                   a.y == b.x || a.y == b.y || a.y == b.z ||
++                   a.z == b.x || a.z == b.y || a.z == b.z { continue }
++                let offset = sag[i] + sag[j], walls = radius[i] + radius[j]
++                guard offset > 0 else { continue }
++                let y = ContactPrimitive(nodes[Int(b.x)],nodes[Int(b.y)],nodes[Int(b.z)])
++                let room = x.separation(from:y,margin:walls+offset).gap - walls
++                guard room < offset else { continue }
++                let f = max(0,room/offset), gain = f*f*(3-2*f)
++                for corner in 0..<3 {
++                    let u = Int(a[corner]), v = Int(b[corner])
++                    factor[u] = min(factor[u],gain)
++                    factor[v] = min(factor[v],gain)
++                }
++            }
++        }
++        for s in samples {
++            let t = faces[s.parent]
++            let f = V(factor[Int(t.x)],factor[Int(t.y)],factor[Int(t.z)])
++            if simd_reduce_min(f) >= 1 { continue }
++            let q = linear[s.point]
++            mid[s.point] = q + simd_dot(s.w,f)*(mid[s.point]-q)
++        }
++        return linear
++    }
++}

@@ -1,0 +1,90 @@
+--- a/Sources/BalloonBox/Dynamics/Contacts.swift
++++ b/Sources/BalloonBox/Dynamics/Contacts.swift
+@@ -16,6 +16,7 @@
+     // for the remaining feasibility iterations. Otherwise an earlier slide
+     // can be counted again each time another face becomes active.
+     private var correctionPeak = 0.0
++    private var supportReady = false
+     private var ground: Double?
+     private struct Pair: Hashable { let a, b: UUID }
+     private var placementChanged = true
+@@ -87,7 +88,7 @@
+         projected += selfContact.projected
+     }
+
+-    func finish(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double, report: Bool) {
++    func finish(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double, report: Bool, settling: Bool) {
+         defer {
+             for s in shells where !s.supportMobility.isEmpty {
+                 s.supportMobility.removeAll(keepingCapacity: true)
+@@ -113,13 +114,14 @@
+             var shifted = false
+             for round in 0..<16 {
+                 finishing = round > 0
++                supportReady = finishing && settling
+                 correctionPeak = 0
+                 solve(shells, bodies, floor, dt, audit: false)
+                 if let floor {
+                     for b in bodies where b.inverseMass > 0 { b.support(on: floor, dt: dt) }
+                 }
+                 shifted = shifted || correctionPeak > 1e-8
+-                if correctionPeak < 1e-8 { break }
++                if correctionPeak < 1e-8 || supportReady { break }
+                 if correctionPeak < best { best = correctionPeak; stalled = 0 }
+                 else { stalled += 1 }
+                 if stalled >= 3 { break }
+@@ -205,6 +207,7 @@
+                 if depth <= 0 { continue }
+                 if audit { report(depth); continue }
+                 correctionPeak = max(correctionPeak,depth)
++                if depth > 1e-8 { supportReady = false }
+                 var slip = s.positions[i]-s.previous[i]
+                 slip.y = 0
+                 let oldDepth = min(depth,max(0,level-s.previous[i].y))
+@@ -381,7 +384,7 @@
+                     // Keep the rigid lever on the actual feature. In particular a
+                     // normal impulse on a sphere must pass through its centre.
+                     let anchor = shape.form == .box ? point : shape.support(n,near: point)
+-                    resolve(.membrane(s,index,mobility),.rigid(body,anchor-body.position),n,depth,dt,fraction)
++                    resolve(.membrane(s,index,mobility),.rigid(body,anchor-body.position),n,depth,dt,fraction, wall: mesh != nil && movable && fraction == 1 ? thickness[k] : 0)
+                     if movable && k < 2 {
+                         shape = feature.primitive(previous: false)
+                         support = shape.range(n).y
+@@ -556,7 +559,7 @@
+     }
+
+     private func resolve(_ a: Endpoint, _ b: Endpoint, _ n: V, _ gapDepth: Double,
+-                         _ dt: Double, _ fraction: Double = 1) {
++                         _ dt: Double, _ fraction: Double = 1, wall: Double = 0) {
+         let total = a.inverseMass(n)+b.inverseMass(n)
+         guard total > 0 else { return }
+         let relative = a.travel-b.travel
+@@ -567,6 +570,7 @@
+         let depth = gapDepth-(1-fraction)*previous
+         guard depth > 1e-12 else { return }
+         correctionPeak = max(correctionPeak,depth)
++        if depth > max(1e-8, wall*0.125) { supportReady = false }
+         // Only a stationary support keeps its plane across projections.
+         // A handled prop sweeps its own path, even with zero inverse mass.
+         // Exclude tangential slip and friction from the support normal.
+--- a/Sources/BalloonBox/Dynamics/World.swift
++++ b/Sources/BalloonBox/Dynamics/World.swift
+@@ -321,6 +321,9 @@
+         let h = dt / Double(substeps)
+         let rounds = max(1, shells.map(\.iterations).max() ?? 3)
+         var impulses = [(DynamicsPoint, DynamicsPoint)](repeating: (.zero, .zero), count: bodies.count)
++        // Keep full support convergence through the last active frame.
++        let settling = shells.allSatisfy { $0.air == $0.target && !$0.dragging && $0.forces.isEmpty && $0.anchors.isEmpty }
++            && bodies.allSatisfy { !$0.dragging }
+         for left in (1...substeps).reversed() {
+             let fraction = 1 / Double(left)
+             for b in bodies { b.predict(dt: h, fraction: fraction) }
+@@ -355,7 +358,7 @@
+                 }
+                 // Only the final substep publishes its residuals. All
+                 // substeps still project every contact and count its motion.
+-                contacts.finish(shells: shells, bodies: bodies, floor: floor, dt: h, report: left == 1)
++                contacts.finish(shells: shells, bodies: bodies, floor: floor, dt: h, report: left == 1, settling: settling)
+             }
+             updateOccupancy(measure: inBalance)
+             projected += contacts.projected

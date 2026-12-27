@@ -2,6 +2,10 @@
 
 ## 当前接续
 
+2026年12月27日18:32，本机main产品源码为`50479ee`，本轮编译和回放均已结束。[主线物理开发交接](Refactor/Compare-2026-12-27.md)汇总已完成事项、密集折叠性能和膜层自交的阻塞、三份独立试验补丁及复测方法。
+
+## 12月27日支撑与折层验收版
+
 2026年12月27日18:01，本机main产品源码`50479ee`。[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/BalloonBox-0.1.0-macOS-arm64-20261227-175102.Dh4I7U.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-50479ee/build-receipt.txt>)。应用、Quick Look扩展本机临时签名和ZIP回读通过。[人工验收](Manual-Acceptance.md)。
 
 - [道具支撑和膜层自交](SupportedFolds-2026-12-27.md)。两版各3,160帧。物理中面自交从421帧降到81帧，原件横拖从198帧降到2帧，放空后余下262帧全为0。三个层次均无穿入环形道具，9次放空重开和1次35%重开通过。[逐帧对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/先贴合再分层实测.html>)。
@@ -11,15 +15,15 @@
 
 2026年12月27日17:36更新[密集折叠逐帧实测](Refactor/ContactReplay-2026-12-27.md)。同一原件上对照5条充放气路径，每版3,160帧。相邻膜点分担载荷的独立候选将有中面自交的帧从421降至137，重开横拖从198降至2。继续处理固定环途中峰值、自由环放空时的显示面和其他腔内道具。
 
-2026年12月27日16:55，本机main与外部重构并行。产品源码`fd7aec7`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox-0.1.0-macOS-arm64-20261227-165105.64Oghj.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/build-receipt.txt>)。应用与Quick Look扩展采用本机临时签名，严格验签、ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。
+2026年12月27日16:55，本机main产品源码`fd7aec7`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox-0.1.0-macOS-arm64-20261227-165105.64Oghj.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/build-receipt.txt>)。应用与Quick Look扩展采用本机临时签名，严格验签、ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。
 
 - [卷口、贴地和密集折叠](RollSupport-2026-12-27.md)。三族原包共2,788帧，物理中面、摆位网格和完整绘制面均未穿入环形道具，未换侧。与旧版逐帧气量一致，8次放空重开通过。直径2毫米的球能进出三族真实开口。[卷口与贴地穿入时点](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/卷口与贴地穿入时点.html>)逐帧区分Round原有的177帧摆位穿入和另外27帧绘制穿入。
 - [交叉计时](Refactor/Evidence/ContactSubstepTiming.csv)。每个子步继续计算碰撞，只在最后子步统计要发布的剩余穿入。四次共7,360帧、488份快照的求解结果一致。固定环保持段中位耗时从131.11降至124.52毫秒，内球从49.20升到50.54毫秒。
-- [中面自交快照](Refactor/Evidence/RollMiddle.csv)。Round自由环放空保持从38对降到0。Treble固定环放空及保持仍有76和16对，重开横拖回充与自由环贴地拉长仍在处理。将张力施加到所有膜片接触会使部分回充恶化。[本机记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/README.md>)保留这些独立试验。16:47回看[外部目录](https://drive.google.com/drive/u/0/folders/19R7xPH0fpTeLFplqEFKblRgnC2D-aqw_)的7项名称和更新时间，无新增。
+- [中面自交快照](Refactor/Evidence/RollMiddle.csv)。Round自由环放空保持从38对降到0。Treble固定环放空及保持仍有76和16对，重开横拖回充与自由环贴地拉长仍在处理。将张力施加到所有膜片接触会使部分回充恶化。[本机记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/README.md>)保留这些独立试验。
 
 ## 12月27日16:11颈部、眼孔与接触查找
 
-2026年12月27日16:11，本机main与外部重构并行。产品源码`6b60216`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox-0.1.0-macOS-arm64-20261227-160637.LAdVlk.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/build-receipt.txt>)。应用及Quick Look扩展采用本机临时签名，严格验签和ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。
+2026年12月27日16:11，本机main产品源码`6b60216`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox-0.1.0-macOS-arm64-20261227-160637.LAdVlk.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/build-receipt.txt>)。应用及Quick Look扩展采用本机临时签名，严格验签和ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。
 
 - [接触、颈部与眼孔](Contact-2026-12-27.md)。Treble自由环回充正常时，颈部双壁相交从89对降到0，立即换向路径从93对降到0。复核直接充放气1,788帧、6次重开。[回充后颈部对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/回充后颈部对照.html>)和[眼孔与上环实测](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/眼孔与上环实测.html>)。最大气量时眼孔右端超出原件轮廓的距离从3.60降至0.20毫米。
 - [交叉计时](Refactor/Evidence/ContactTiming.csv)。保持段独立物理计算的中位耗时下降6.5%-15.1%。Treble固定环仍需140.30毫秒。两轮正反顺序各版每次1,840帧、122份快照，物理结果逐值一致。
@@ -27,7 +31,7 @@
 
 ## 12月27日14:47密集折叠和卷口支撑
 
-2026年12月27日14:47，本机main与外部重构并行。产品源码`a16083d`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox-0.1.0-macOS-arm64-20261227-144331.fuJ6m2.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/build-receipt.txt>)。本机临时签名，应用与Quick Look扩展严格验签、ZIP解包回读一致。[人工验收入口](Manual-Acceptance.md)。
+2026年12月27日14:47，本机main产品源码`a16083d`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox-0.1.0-macOS-arm64-20261227-144331.fuJ6m2.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/build-receipt.txt>)。本机临时签名，应用与Quick Look扩展严格验签、ZIP解包回读一致。[人工验收入口](Manual-Acceptance.md)。
 
 - [密集折叠和膜层自交](Folds-2026-12-27.md)。先按原顺序修正保留的接触对，同时只读查找新接触。相同轨迹的四组密集保持场景单帧中位耗时降低2.4%-11.6%。固定支撑改动后，快速排除使四组中位耗时降低7.3%-10.4%，固定环降至159.84毫秒。详见[交叉计时](Refactor/Evidence/FoldOverlap.csv)。密集保持段仍有慢帧。
 - 只保留静止固定道具的支撑法向，手持移动沿实际路径扫掠。自由道具被地面抬高后，复核下方余隙及上侧接触。Treble固定环放空自交从272降至76对，保持1秒从214降至16对。应用直接充放气1,120帧没有道具穿膜和换侧，4次放空保存重开保持一致。[膜层自交对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/膜层自交对照.html>)和[离屏证据](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/README.md>)。
@@ -36,15 +40,15 @@
 
 ## 12月27日13:15连续调力与同场运动
 
-2026年12月27日13:15，本机main与外部重构并行。本地产品`7cdb1f3`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/BalloonBox-0.1.0-macOS-arm64-20261227-131115.8lwBvk.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/build-receipt.txt>)。本机临时签名，应用及Quick Look扩展验签和ZIP解包对比通过。[人工验收入口](Manual-Acceptance.md)。
+2026年12月27日13:15，本机main产品源码`7cdb1f3`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/BalloonBox-0.1.0-macOS-arm64-20261227-131115.8lwBvk.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-7cdb1f3/build-receipt.txt>)。本机临时签名，应用及Quick Look扩展验签和ZIP解包对比通过。[人工验收入口](Manual-Acceptance.md)。
 
 - [连续调力与同场运动](Refactor/Parallel-2026-12-27.md#连续调力停泵与同场道具)。在原作用点持续调整同向力时，物理世界逐步发布，新参数从下一步生效。停泵、换向和清除施力时保留其他物体的运动时间。三球90个过程读数、15组交叉操作、6组自由下落对照见[本机证据](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/live-load/README.md>)。
 - [顶板回摆分析](Refactor/Parallel-2026-12-27.md#拆分整体运动和局部变形)。Treble第9帧以整体回摆为主。按上一受压姿态拟合时，最大气量撤板跳动扩大到30.264毫米。两种速度校正也未改善峰值。保留`34b45df`的求解，停止这一方向的微调。密集折叠的耗时及局部自交、最大态眼孔尖角仍需解决。
-- 交接时的[重构经验集](Refactor/README.md)已补充本机增量。外部重构同步时应保留真实经过时间、施力方向、清除动作和各个气泵的分开处理，沿用统一物理计算。
+- 交接时的[重构经验集](Refactor/README.md)已补充本机增量。后续改动应保留真实经过时间、施力方向、清除动作和各个气泵的分开处理，沿用统一物理计算。
 
 ## 12月27日12:21顶板恢复和折叠查找
 
-2026年12月27日12:21，用户要求外部重构与本机main并行。当前产品源码`34b45df`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/BalloonBox-0.1.0-macOS-arm64-20261227-121610.Jnfqaa.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/build-receipt.txt>)。本机临时签名，应用和Quick Look扩展验签、ZIP解包对比通过。
+2026年12月27日12:21，本机main产品源码`34b45df`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/BalloonBox-0.1.0-macOS-arm64-20261227-121610.Jnfqaa.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/build-receipt.txt>)。本机临时签名，应用和Quick Look扩展验签、ZIP解包对比通过。
 
 - [顶板恢复、折叠实测与外部报告核对](Refactor/Parallel-2026-12-27.md)。压入17毫米后继续充气，20和80毫米厚的固定板在三族上首帧最大位移从13.47-15.85毫米降到1.18-1.23毫米，穿入低于0.1毫米需15帧。Treble第9帧仍有5.795毫米的运动。[逐帧图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/顶板恢复与回弹.html>)与[离屏证据](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/README.md>)。
 - 自接触候选按原顺序合并，单独对照两轮总耗时均减少，密集折叠慢帧、膜层自相交和眼孔尖角仍在。接下来优先查恢复后的整体摆动与接触响应，沿用三族共用计算。[人工验收入口](Manual-Acceptance.md)。
