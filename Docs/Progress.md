@@ -19,6 +19,21 @@
   - `--self-check`、`--offscreen-layout-check`、`--offscreen-action-history-check`、`--offscreen-prop-rigid-interaction-check`（53.3 s，97 mm 自由盒 / 100 mm 自由球 360 帧 0 穿模，物理贴地 `3.8e-6 mm`）、`--offscreen-photo-gpu-check`（28 份 CPU/GPU PSD `p99 diff = 0`，水晶壁厚 `654.1 → 16.2 → 10.5 µm`）全绿。
 - **安全清理**：12 个已退役旧求解器文件移入 `__deprecated/LegacyDynamics/`（不入 Git）；远端并行主线（`66a461f`）历史通过无损合并完整保留于 Git 历史中。
 
+### 距全部需求（BX-01–BX-65）完成剩余事项盘点（2026-12-27）
+
+1. **必须由用户实机／外设／宿主程序完成的人工验收（核心未完结项，入口见 [Manual-Acceptance.md](Manual-Acceptance.md) 与 [Pending-Decisions.md](Pending-Decisions.md) 第 5、6、22 项）**：
+   - **7 族充放气与 AVBD 接触实机观感与手感**（BX-34、BX-42–44、BX-49–55、BX-59–60）：包括 7 族无阻碍充放气、`Notes` 细颈、顶板自由颈弯倒回弹、腔内道具包裹横拖、两球相抵、连续调力与拖动松手，以及在重构版真实窗口上复测接触态呈现帧率（BX-34 目标 30 FPS；此前 117.7–120 FPS 前台实测属旧引擎基线）。
+   - **水晶材质与写实摄影视觉验收**（BX-05、BX-56、BX-61）：透粉／透黄／透蓝／清透粉四预设在 3D 视口、轻量预览与 Tier-2 写实静帧中的透光、高光与拉伸变透效果。
+   - **真机与外部宿主验收**（BX-07、BX-14–17、BX-24–25、BX-29、BX-37、BX-62–65）：iPhone Photos 导入导出 HDR+深度 HEIC 作景深锁屏遮挡时钟（及同时带深度与真实高光的实拍原图）；真实 HDR 屏幕人眼观感；Photoshop 打开 32 位分层 PSD 核对图层与蒙版；Finder Quick Look／打开方式／拖入、标题栏拖动、`⌘W`/`⌘H`、未保存 `⌘N` 原生弹窗及外接 exFAT/SMB 读写；VoiceOver 朗读与焦点环、全键盘控制灯光列表 `⌫`、触控板手势与 Mouse 4；VRM MToon／法线贴图／边缘光／MatCap／间接光实机观感及 VRM 1.0 扩展碰撞器真实作者模型。
+2. **工程小缺口与可在命令行补齐的回归核对（非架构阻塞）**：
+   - **菜单与提示文案同步**：[WorkspaceView.swift](../Sources/BalloonBox/WorkspaceView.swift#L221)、[WorkspaceDocumentOpenEvents.swift](../Sources/BalloonBox/WorkspaceDocumentOpenEvents.swift#L7) 与 [WorkspaceDroppedFile.swift](../Sources/BalloonBox/WorkspaceDroppedFile.swift#L65-L66) 仍显示「导入充放气气球（Round v11、Donut、Treble）…」，需更新为涵盖全部 7 族的文案。
+   - **其余 5 族新版 GLB 的 BX-50 全套离屏复核**：目前旧 NPZ 3 族与新版 GLB `Heart`、`Bunny` 已全绿；新版 GLB `Round`、`Donut`、`Treble`、`Notes`、`Rabbit-cookie` 仅完成了无阻碍 12 帧实时审计，尚未逐一跑完固定／自由方块与 `torus.usdz` 8 项 BX-50。
+   - **专项回归补跑**：使用真实历史 v24 Round `.bbproj`（如 `三球同场充放气.bbproj`）实测跨版本重开与续算；在重构版上补跑旧主线同口径的「35% 重开横拖 20 mm 折返 + 放空静置 1 秒」物理中面与绘制双壁自交统计；在 `main` 合流版上复跑一轮未改动模块（VRM、深度编辑／遮挡蒙版、镜头散景、`--offscreen-carrier-regression-check`、`--offscreen-workspace-navigation-check`、`--offscreen-project-checkpoint-save/reopen`）收口回归。
+3. **低优先级项、云端资产微调与暂缓线**：
+   - **静态艺术微调（依赖云端 Blender，BX-09）**：`Bunny` 静态 MAX 主体相对 Normal 略有拉长变形；Treble 画出形进一步微调（BX-57，低优先级，现状已可保底）。
+   - **BX-51 触控板压感（Force Touch）按压膜**：待决第 17 项已定方向，尚未实现。
+   - **可选／暂缓项**：乳胶实测内压标定（[Pending-Decisions.md](Pending-Decisions.md) 第 21 项，可选）、Linux 工作台（待决第 7 项，用户明确低优先级暂缓）、2026-12-07 文档规则拆分选择（待决第 23 项 a–i，按现行默认执行）。
+
 ## 当前接续（历史交接记录，重构前）
 
 2026年12月27日09:17，用户决定暂缓本机开发，由外部agent接手重构。开发时段已结束。本轮只做既有结果归并、证据保全和Git交接。产品源码保持`8f4580f`，本机最后签件见下节。

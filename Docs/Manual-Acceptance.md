@@ -1,15 +1,16 @@
 # 人工验收
 
-## AVBD V2 重构版验收补充（2026-12-27，分支 `refactor/avbd-3d-physics`）
+## AVBD V2 主线版验收补充（2026-12-27，`main` @ `0047505`，含审计加固 `aef935b`）
 
-最新本机验签版本由 `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk BBOX_CONFIGURATION=release bash Scripts/build_app.sh --product BalloonBox` 构建输出至 `${TMPDIR}/BalloonBox-build/BalloonBox.app`（含 `BalloonBoxProjectQuickLook.appex`，`codesign --verify --deep --strict` 通过，无 `AVBDBench`/离屏代码编入）。详细实测指标见 [AVBD-V2-Progress.md](Refactor/AVBD-V2-Progress.md)。
+最新本机验签版本由 `bash Scripts/build_app.sh` 构建输出至 `${TMPDIR}/BalloonBox-build/BalloonBox.app`（含 `BalloonBoxProjectQuickLook.appex`，`codesign --verify --deep --strict` 通过，零 `AVBDBench`/离屏代码编入）。详细实测指标与剩余事项盘点见 [Progress.md](Progress.md) 与 [AVBD-V2-Progress.md](Refactor/AVBD-V2-Progress.md)。
 
-- **七族统一充放气观感验收**：除原有 Round v11 / Donut D20 v5 / Treble `.npz` 交接包外，现可直接导入 2026-12-27 统一交接包中的全部七族 GLB ZIP（`01-round`、`01-donut`、`01-treble`、`01-notes`、`01-bunny`、`01-rabbit-cookie`、`01-heart`）。重点核对：
+- **七族统一充放气观感与交互验收**：除原有 Round v11 / Donut D20 v5 / Treble `.npz` 交接包外，现可直接导入 2026-12-27 统一交接包中的全部七族 GLB ZIP（`01-round`、`01-donut`、`01-treble`、`01-notes`、`01-bunny`、`01-rabbit-cookie`、`01-heart`）。重点核对：
   1. 无阻碍充气（`D → P → Normal → MAX`）与放空（`MAX → Normal → P → D`）全过程圆润饱满、晶莹顺滑，无顶部凹陷、无雪人双球、无放空拉丝；
   2. `Notes` 在 `D → Normal` 区间颈部笔直利落、无过早鼓包（lump），仅在 `Normal → MAX` 与其他族一致地平滑展开颈部；
   3. 顶着固定板/道具继续充气时颈部自由同步拉长撑宽，撤板后同步变短变细回弹，全程不自动暂停、不冻结气量；
-  4. 腔内道具（方块、球体、`torus.usdz`）放空包裹、拖动折返与回充 0 穿模、0 换侧；
-  5. 旧 v24 `.bbproj` 项目无损打开并升级保存为 v25，水晶材质壁厚与写实静帧 Tier-2 精修正常，HDR/HEIC/EXIF/PSD/VRM/Quick Look 无回归。
+  4. 腔内道具（方块、球体、`torus.usdz`）放空包裹、拖动折返与回充 0 穿模、0 换侧；拖动松手最后一段位移连贯，固定道具松手后无异常滑移；
+  5. 同一作用点同向持续调力时场景保持推进，停止单只气泵时其他自由物体照常下落/运动；
+  6. 旧 v24 `.bbproj` 项目（含旧 Round 缩减网格项目如 `三球同场充放气.bbproj`、`Round-自由环形道具.bbproj`）无损打开并升级保存为 v25，水晶材质壁厚与写实静帧 Tier-2 精修正常，HDR/HEIC/EXIF/PSD/VRM/Quick Look 无回归。
 - **已知非阻塞艺术项**：`Bunny` 静态 MAX 姿态主体相对 Normal 略有拉长变形（属静态资产形态微调，非物理阻塞项，待后续有 Blender 环境时低成本调整）。
 
 ---

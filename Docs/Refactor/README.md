@@ -1,4 +1,6 @@
-# BalloonBox重构交接与经验集
+# BalloonBox重构交接与经验集（历史归档）
+
+> **状态更新（2026-12-27）**：基于本经验集开展的 AVBD V2 3D 物理重构已完成、经对照审计加固（吸收原并行主线 `7cdb1f3` 等）并正式合流至 `main`（`0047505`）。最新架构、实测指标与剩余事项请见 [AVBD-V2-Progress.md](AVBD-V2-Progress.md) 与 [开发进展](../Progress.md)。下文保留重构前（`fbd0439`）交接原文作为背景与对照档案。
 
 2026年12月27日。本机开发暂缓，由外部agent接手。最后一份经过本机打包、验签和解包回读的产品源码为[8f4580f](https://github.com/KafuuKion/BalloonBox/commit/8f4580f1a94b975444aba365d4377e97f32ca95c)，随后记录为`6e0d79c`。本次归并不改变产品代码。推荐先读本页和[本机失败案例](Native.md)，再根据任务读[云端试验和交付状态](Cloud.md)或[证据与复现](Evidence.md)。
 
