@@ -78,11 +78,18 @@ struct SceneWall: Sendable {
 extension OpenBalloon {
     func restoreDynamics(_ state: SceneShellState, object: SceneObject) -> Bool {
         guard state.air == object.inflation?.air,
-              let asset = assetForDynamics(id: object.id),
-              state.valid(count: asset.nodeCount) else { return false }
-        let mesh = asset.mesh(localPositions: state.positions, thickness: state.thickness)
+              let asset = assetForDynamics(id: object.id) else { return false }
+        let resolved: SceneShellState
+        if state.valid(count: asset.nodeCount) {
+            resolved = state
+        } else if let migrated = asset.migrateLegacyV24State(state) {
+            resolved = migrated
+        } else {
+            return false
+        }
+        let mesh = asset.mesh(localPositions: resolved.positions, thickness: resolved.thickness)
         publishDynamics(SceneWall(
-            state: state,
+            state: resolved,
             mesh: mesh,
             velocity: DynamicsPoint(object.velocity),
             angularVelocity: DynamicsPoint(object.angularVelocity)
@@ -290,7 +297,14 @@ actor SceneDynamics {
             rebuild(input)
         }
 
-        // Apply editor intents (moves, drags, air targets, surface forces, free-balloon drives)
+        // Apply editor intents (moves, drags, air targets, surface forces, free-balloon drives).
+        // Two-phase release: if a drag ends WITH a final displacement (`moved && !item.dragging`),
+        // keep `dragging = true` during `world.step` so the final swept displacement moves all shell
+        // vertices and keeps dragged props kinematic, then release cleanly with the editor's post-release
+        // velocity right after the sweep completes!
+        var pendingReleases: [UUID: (velocity: DynamicsPoint, angularVelocity: DynamicsPoint)] = [:]
+        var sweptShells = Set<UUID>()
+
         for item in input.items {
             let id = item.id
             let moved = last[id].map { $0 != item.pose } ?? false
@@ -303,14 +317,15 @@ actor SceneDynamics {
                         _ = DynamicsFit.removeRigid(&shell.velocities, current: shell.positions, weights: shell.asset.vertexMasses)
                     }
                     shell.destination = (item.pose.origin, item.pose.rotation)
-                    shell.dragging = item.dragging
+                    shell.dragging = true
+                    sweptShells.insert(id)
                 } else {
                     shell.dragging = item.dragging
                 }
                 if item.dragging {
                     held.insert(id)
                 } else if held.remove(id) != nil || moved {
-                    shell.dragging = false
+                    pendingReleases[id] = (item.velocity, item.angularVelocity)
                 }
                 if case let .wall(balloon, gas, force) = item.source {
                     shell.targetAirStd = gas.target * balloon.volumeScale
@@ -319,22 +334,20 @@ actor SceneDynamics {
                     if let force {
                         applyForce(force, item: item, balloon: balloon, air: gas.air, shell: shell)
                     }
-                    shell.gravity = (item.fixed || item.dragging) ? .zero : [0, -Double(FreeBalloonDynamics.previewGravity), 0]
+                    shell.gravity = (item.fixed || shell.dragging) ? .zero : [0, -Double(FreeBalloonDynamics.previewGravity), 0]
                 }
             } else if let body = world.bodies.first(where: { $0.id == id }) {
                 body.fixed = item.fixed
                 if moved || (item.dragging && !held.contains(id)) {
                     body.destination = (item.pose.origin, item.pose.rotation)
-                    body.dragging = item.dragging
+                    body.dragging = true
                 } else {
                     body.dragging = item.dragging
                 }
                 if item.dragging {
                     held.insert(id)
                 } else if held.remove(id) != nil || moved {
-                    body.dragging = false
-                    body.velocity = item.velocity
-                    body.angularVelocity = item.angularVelocity
+                    pendingReleases[id] = (item.velocity, item.angularVelocity)
                 }
                 if let model = item.balloonBody, !body.fixed, !body.dragging {
                     FreeBalloonDynamics.advanceVelocity(
@@ -364,8 +377,8 @@ actor SceneDynamics {
         simTime += input.dt
 
         // Update free-shell rigid frame (position/rotation) via exact incremental rigid motion
-        // from pre-step positions to post-step positions (never jumps when N/MAX differs from P rest!)
-        for shell in world.shells where !shell.attached && !shell.dragging {
+        // for freely moving shells (shells swept by a drag/release already sit at their exact destination pose).
+        for shell in world.shells where !shell.attached && !shell.dragging && !sweptShells.contains(shell.id) {
             if let before = preStepPositions[shell.id],
                let (dq, dtShift) = DynamicsFit.poseChange(from: before, to: shell.positions, weights: shell.asset.vertexMasses) {
                 shell.rotation = simd_normalize(dq * shell.rotation)
@@ -374,22 +387,111 @@ actor SceneDynamics {
             }
         }
 
+        // Complete pending releases after the final drag sweep finishes.
+        for (id, release) in pendingReleases {
+            if let body = world.bodies.first(where: { $0.id == id }) {
+                body.dragging = false
+                body.velocity = body.fixed ? .zero : release.velocity
+                body.angularVelocity = body.fixed ? .zero : release.angularVelocity
+            }
+            if let shell = world.shells.first(where: { $0.id == id }) {
+                shell.dragging = false
+                if !shell.attached {
+                    _ = DynamicsFit.removeRigid(&shell.velocities, current: shell.positions, weights: shell.asset.vertexMasses)
+                    for i in shell.positions.indices {
+                        shell.velocities[i] += release.velocity + simd_cross(release.angularVelocity, shell.positions[i] - shell.position)
+                    }
+                }
+            }
+        }
+
         return buildResult(for: input, diag: diag)
     }
 
     /// Tier-2 Photorealistic Still / Export Refinement (Spec §2.5.3):
     /// Tightens contact clearance and minimizes the exact same variational energy functional
-    /// without altering live shell velocities or time!
+    /// on an isolated ephemeral `WorldV2` synchronized to `input`, leaving live interactive
+    /// state 100% untouched and always reflecting paused moves / undo / redo!
     func refineForStill(input: SceneDynamicsInput, maxIterations: Int = 45, timeBudgetMs: Double = 120.0) -> [UUID: SceneWall] {
-        if assets.isEmpty { rebuild(input) }
-        guard !world.shells.isEmpty else { return [:] }
-        // Save live velocities so still refinement is strictly non-destructive to interactive motion
-        let savedVels = world.shells.map { $0.velocities }
-        let diag = world.refineForStill(maxIterations: maxIterations, timeBudgetMs: timeBudgetMs)
-        for (i, shell) in world.shells.enumerated() {
-            shell.velocities = savedVels[i]
+        let ephemeralWorld = WorldV2(floorY: 0.0)
+        var localAssets = [UUID: AssetShell]()
+        for item in input.items {
+            if let body = item.makeRigidBodyV2(inside: input.inside[item.id], bvhCache: &bvhCache) {
+                ephemeralWorld.add(body: body)
+            }
         }
-        return buildResult(for: input, diag: diag).walls
+        for item in input.items {
+            guard case let .wall(balloon, gas, force) = item.source,
+                  let asset = assets[item.id] ?? balloon.assetForDynamics(id: item.id) else { continue }
+            var savedPos: [DynamicsPoint]? = nil
+            var savedVel: [DynamicsPoint]? = nil
+            var savedH: [Double]? = nil
+            if let saved = balloon.dynamicsState, saved.air == gas.air, saved.positions.count == asset.nodeCount {
+                savedPos = saved.positions
+                savedVel = saved.velocities
+                savedH = saved.thickness
+            } else if let old = balloon.shown.dent, old.air == gas.air {
+                let mid = asset.middle(of: old.mesh)
+                if mid.count == asset.nodeCount { savedPos = mid }
+            }
+            let shell = asset.makeAVBDShell(
+                air: gas.air,
+                worldPosition: item.pose.origin,
+                worldRotation: item.pose.rotation,
+                attached: item.fixed,
+                savedLocalPositions: savedPos,
+                savedLocalVelocities: savedVel,
+                savedThickness: savedH
+            )
+            shell.targetAirStd = gas.target * balloon.volumeScale
+            shell.inflationRate = gas.rate * balloon.volumeScale
+            if let force {
+                localAssets[item.id] = asset
+                if let mesh = balloon.mesh(air: gas.air),
+                   let patch = force.patch(in: mesh, incidence: &forceIncidence[item.id, default: .init()], stopped: { false }),
+                   let magnitude = force.load.totalNewtons(effectiveSquareMetres: patch.area),
+                   let direction = ImportedSurfaceForce.Control.unit(force.localDirection) {
+                    var weights = [Double](repeating: 0, count: shell.positions.count)
+                    for vertex in patch.vertexAreas.keys.sorted() {
+                        asset.accumulateForce(at: vertex, weight: patch.vertexAreas[vertex]!, into: &weights)
+                    }
+                    let load = item.pose.rotation.act(direction) * (magnitude / patch.area)
+                    for i in weights.indices where weights[i] != 0 {
+                        shell.externalForces[i] += weights[i] * load
+                    }
+                }
+            } else {
+                localAssets[item.id] = asset
+            }
+            ephemeralWorld.add(shell: shell)
+        }
+        guard !ephemeralWorld.shells.isEmpty else { return [:] }
+        _ = ephemeralWorld.refineForStill(maxIterations: maxIterations, timeBudgetMs: timeBudgetMs)
+
+        var walls = [UUID: SceneWall]()
+        for shell in ephemeralWorld.shells {
+            guard let asset = localAssets[shell.id],
+                  let item = input.items.first(where: { $0.id == shell.id }),
+                  case let .wall(_, gas, _) = item.source else { continue }
+            let invRot = shell.rotation.inverse
+            let localPos = shell.positions.map { invRot.act($0 - shell.position) }
+            let localVel = shell.velocities.map { invRot.act($0) }
+            let insideIDs = ephemeralWorld.bodies.compactMap { $0.insideShellID == shell.id ? $0.id : nil }
+            let state = SceneShellState(
+                schemaVersion: 2,
+                positions: localPos,
+                velocities: localVel,
+                thickness: shell.thickness,
+                air: gas.air,
+                volume: shell.lastVolume,
+                pressure: shell.lastPressure,
+                occupiedVolume: shell.occupiedVolume,
+                inside: insideIDs
+            )
+            let mesh = asset.mesh(localPositions: localPos, thickness: shell.thickness)
+            walls[shell.id] = SceneWall(state: state, mesh: mesh)
+        }
+        return walls
     }
 
     private func buildResult(for input: SceneDynamicsInput, diag: AVBDSolver.StepDiagnostics) -> SceneDynamicsResult {

@@ -842,8 +842,9 @@ final class SceneState {
         let oldDelta = old.target - old.air, newDelta = inflation.target - inflation.air
         if oldDelta == 0 || newDelta == 0 || oldDelta.sign != newDelta.sign {
             if dynamicsTask != nil && oldDelta != 0 { interruptedPumps.insert(id) }
-            nextWorldTick?.volume[id] = 0
-            if nextWorldTick?.volume.values.contains(where: { $0 > 0 }) != true { nextWorldTick = nil }
+            // Cancel only this pump. Even with no remaining flow, other
+            // objects still have motion to integrate in the pending interval.
+            nextWorldTick?.volume[id] = nil
         }
         objects[index].inflation = inflation
     }
@@ -3120,8 +3121,8 @@ final class SceneState {
     /// step must not change that quantity after the button was released.
     private func canPublishDynamics(_ result: SceneDynamicsResult, from submitted: [SceneObject],
                                     items: [SceneDynamicsInput.Item], delta: Float, replay: inout WorldTick?) -> Bool {
-        // Changing a load invalidates the coupled pose, but the pumps
-        // still own the time elapsed during that step.
+        // When an edit invalidates the coupled pose, the pumps still
+        // own the time elapsed during that step.
         var superseded = false
         let drives = worldBalloonDrives(submitted)
         for item in items {
@@ -3135,7 +3136,18 @@ final class SceneState {
                           item.angularVelocity == DynamicsPoint(current.angularVelocity) else { return false }
                 }
             }
-            if case let .wall(_, _, force) = item.source, force != activeOpenSurfaceForce(for: item.id) { superseded = true }
+            if case let .wall(_, _, force) = item.source {
+                // Like a pump rate change, tuning an ongoing load changes the
+                // next step. Replaying each in-flight step would starve every
+                // object until editing stopped. Replacing the point, reversing
+                // or removing the force still supersedes the old contact pose.
+                let current = activeOpenSurfaceForce(for: item.id)
+                if force != current {
+                    if let force, let current, force.anchor == current.anchor,
+                       simd_dot(force.localDirection, current.localDirection) > 0 { continue }
+                    superseded = true
+                }
+            }
         }
         for previous in submitted {
             guard let current = objectStorage.first(where: { $0.id == previous.id }),
@@ -3161,7 +3173,8 @@ final class SceneState {
                       gas.air != gas.target, (old.target - old.air).sign == (gas.target - gas.air).sign else { continue }
                 tick.volume[before.id] = old.rate * Double(delta)
             }
-            if !tick.volume.isEmpty { replay = tick }
+            // An empty volume map means zero flow, not zero elapsed time.
+            replay = tick
             return false
         }
         return true
@@ -3237,7 +3250,7 @@ final class SceneState {
                 inside[propID] = wall.id
             }
         }
-        let input = SceneDynamicsInput(items: items, dt: 1.0 / 60.0, reset: dynamicsWorker == nil, inside: inside)
+        let input = SceneDynamicsInput(items: items, dt: 1.0 / 60.0, reset: true, inside: inside)
         let refined = await worker.refineForStill(input: input, maxIterations: 45, timeBudgetMs: 120.0)
         return refined.mapValues(\.mesh)
     }

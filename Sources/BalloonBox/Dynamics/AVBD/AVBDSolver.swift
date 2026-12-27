@@ -198,12 +198,13 @@ public final class ShellInstanceV2 {
     public var equilibriumOracle: (@Sendable (Double) -> [Vec3]?)? = nil
     internal var lastOracleAir: Double? = nil
     internal var lastOracleLocal: [Vec3]? = nil
-    internal var unobstructedSteps: Int = 60
+    public var unobstructedSteps: Int = 60
 
     // Pre-allocated scratch buffers (zero heap allocations during AVBD iterations!)
     internal var xTilde: [Vec3]
     internal var xPrevIt: [Vec3]
     internal var xSubstepStart: [Vec3]
+    internal var xColorRead: [Vec3]
     internal var gradV: [Vec3]
     internal var areaAccum: [Double]
     internal var obsDualLambda: [Double]  // per-vertex AVBD dual multiplier for obstacle contacts
@@ -254,6 +255,7 @@ public final class ShellInstanceV2 {
         self.xTilde = worldPos
         self.xPrevIt = worldPos
         self.xSubstepStart = worldPos
+        self.xColorRead = worldPos
         self.gradV = [Vec3](repeating: .zero, count: n)
         self.areaAccum = [Double](repeating: 0, count: n)
         self.obsDualLambda = [Double](repeating: 0, count: n)
@@ -506,7 +508,16 @@ public final class AVBDSolver {
                         b.angularVelocity = axisLen > 1e-12 ? (dq.imag / axisLen) * (ang / h) : .zero
                         b.position = newPos
                         b.rotation = simd_normalize(newRot)
-                        if sub == substeps - 1 { b.destination = nil }
+                        if sub == substeps - 1 {
+                            b.destination = nil
+                            if b.fixed {
+                                b.velocity = .zero
+                                b.angularVelocity = .zero
+                            }
+                        }
+                    } else if b.fixed {
+                        b.velocity = .zero
+                        b.angularVelocity = .zero
                     } else if b.inverseMass > 0 {
                         let linDecay = exp(-1.5 * h)
                         b.velocity = b.velocity * linDecay + b.gravity * h
@@ -551,8 +562,9 @@ public final class AVBDSolver {
                 let n = shell.positions.count
 
                 // Exact incremental continuation predictor along global Gent equilibrium branch (zero family special cases!):
-                // eliminates low-frequency Gauss-Seidel lag (polar dimples, snowman buckling, deflation noodles) while
-                // never pushing contacting vertices into obstacles and keeping necks 100% free under contact (BX-53)!
+                // ONLY active when strictly unobstructed (single shell, zero finite obstacles, zero external forces,
+                // zero obstacle contacts, attached, not dragging). Whenever any prop/obstacle, local force, free release,
+                // or second shell is present, runs 100% pure Coupled-Gas AVBD (BX-50 / BX-53)!
                 if !isRefineOnly, let oracle = shell.equilibriumOracle {
                     let shellHasExt = shell.externalForces.contains { simd_length_squared($0) > 1e-18 }
                     let shellHasContact = shell.obsInContact.contains { $0 != 0 }
@@ -561,10 +573,12 @@ public final class AVBDSolver {
                         shell.unobstructedSteps = min(120, shell.unobstructedSteps + 1)
                     } else {
                         shell.unobstructedSteps = 0
+                        shell.lastOracleAir = nil
+                        shell.lastOracleLocal = nil
                     }
 
                     let airChanged = abs(shell.airStd - prevShellAirs[si]) > 1e-12
-                    if airChanged || (strictlyUnobstructed && shell.unobstructedSteps >= 45) {
+                    if strictlyUnobstructed && (airChanged || shell.unobstructedSteps >= 45) {
                         let eqNext: [Vec3]?
                         if let cachedAir = shell.lastOracleAir, abs(cachedAir - shell.airStd) <= 1e-12, let cached = shell.lastOracleLocal {
                             eqNext = cached
@@ -582,7 +596,6 @@ public final class AVBDSolver {
                                 if let eqPrev, eqPrev.count == n {
                                     for i in 0..<n {
                                         if shell.attached && shell.asset.lipPinWeight[i] > 0.5 { continue }
-                                        if shell.obsInContact[i] != 0 { continue }
                                         let dxEq = shell.rotation.act(eqNext[i] - eqPrev[i])
                                         shell.positions[i] += dxEq
                                         shell.velocities[i] *= 0.70
@@ -592,7 +605,7 @@ public final class AVBDSolver {
                             // Strictly unobstructed steady tracking: smoothly eliminate residual local-GS drift
                             // ONLY when zero obstacles, zero forces, zero contacts, attached (ramped after 45 pure-AVBD
                             // frames if an obstacle was recently removed, so post-release retraction is 100% pure elastic!).
-                            if strictlyUnobstructed && shell.unobstructedSteps >= 45 {
+                            if shell.unobstructedSteps >= 45 {
                                 let ramp = min(1.0, Double(shell.unobstructedSteps - 44) / 16.0)
                                 let blend = 0.85 * ramp
                                 for i in 0..<n {
@@ -1004,15 +1017,18 @@ public final class AVBDSolver {
         // exclusivity overhead and ZERO array bounds checks!
         let hasObstacles = !obstacles.isEmpty
         let hasSelfContacts = !activeSelfContacts.isEmpty
-        // Parallel color batches stay active even with self-contacts: each vertex writes ONLY to its own disjoint index v,
-        // and dynamic self-contacts carry a 1.5x diagonal Hessian safety factor guaranteeing monotone descent!
+        // Parallel color batches stay active even with self-contacts: each vertex writes ONLY to its own disjoint
+        // index v in posPtr, while self-contact stencils read an immutable per-color snapshot (xColorRead) so there
+        // are ZERO cross-thread read/write data races and 100% deterministic results!
         let useParallelColors = nVerts >= 768
 
         shell.positions.withUnsafeMutableBufferPointer { posBuf in
+            shell.xColorRead.withUnsafeMutableBufferPointer { readBuf in
             shell.obsInContact.withUnsafeMutableBufferPointer { icBuf in
                 shell.obsDeepPen.withUnsafeMutableBufferPointer { dpBuf in
                     shell.obsDualLambda.withUnsafeMutableBufferPointer { dlBuf in
                         let pMut = SendableMut(posBuf.baseAddress!)
+                        let rMut = SendableMut(readBuf.baseAddress!)
                         let icMut = SendableMut(icBuf.baseAddress!)
                         let dpMut = SendableMut(dpBuf.baseAddress!)
                         let dlMut = SendableMut(dlBuf.baseAddress!)
@@ -1024,6 +1040,11 @@ public final class AVBDSolver {
                             if batchLen <= 0 { continue }
 
                             if useParallelColors && batchLen >= 96 {
+                                if hasSelfContacts {
+                                    rMut.ptr.update(from: pMut.ptr, count: nVerts)
+                                }
+                                let scReadPtr = hasSelfContacts ? UnsafePointer(rMut.ptr) : UnsafePointer(pMut.ptr)
+                                let scReadBox = SendableConst(scReadPtr)
                                 let chunks = min(6, max(2, batchLen / 64))
                                 let chunkSize = (batchLen + chunks - 1) / chunks
                                 var chunkDeltaVol = [Double](repeating: 0.0, count: chunks)
@@ -1031,6 +1052,7 @@ public final class AVBDSolver {
                                 var chunkObsCount = [Int](repeating: 0, count: chunks)
                                 var chunkDeepCount = [Int](repeating: 0, count: chunks)
                                 var chunkMaxPen = [Double](repeating: 0.0, count: chunks)
+                                var chunkImpulses = [[(obsIndex: Int, impulse: Vec3, point: Vec3)]](repeating: [], count: chunks)
 
                                 let rawShell = Unmanaged.passUnretained(shell)
                                 let rawSelf = Unmanaged.passUnretained(self)
@@ -1041,42 +1063,47 @@ public final class AVBDSolver {
                                         chunkObsCount.withUnsafeMutableBufferPointer { ocBuf in
                                             chunkDeepCount.withUnsafeMutableBufferPointer { dcBuf in
                                                 chunkMaxPen.withUnsafeMutableBufferPointer { mpBuf in
-                                                    let dvPtr = SendableMut(dvBuf.baseAddress!)
-                                                    let acPtr = SendableMut(acBuf.baseAddress!)
-                                                    let ocPtr = SendableMut(ocBuf.baseAddress!)
-                                                    let dcPtr = SendableMut(dcBuf.baseAddress!)
-                                                    let mpPtr = SendableMut(mpBuf.baseAddress!)
-                                                    let shellBox = SendableUnmanaged(rawShell)
-                                                    let solverBox = SendableUnmanaged(rawSelf)
-                                                    let obsBox = SendableRef(obsCopy)
-                                                    DispatchQueue.concurrentPerform(iterations: chunks) { ci in
-                                                        let lo = cStart + ci * chunkSize
-                                                        let hi = min(cEnd, lo + chunkSize)
-                                                        if lo >= hi { return }
-                                                        let res = solverBox.val.takeUnretainedValue().solveColorSlice(
-                                                            shell: shellBox.val.takeUnretainedValue(),
-                                                            posPtr: pMut.ptr,
-                                                            inContactPtr: icMut.ptr,
-                                                            deepPenPtr: dpMut.ptr,
-                                                            dualLambdaPtr: dlMut.ptr,
-                                                            obstacles: obsBox.val,
-                                                            slotRange: lo..<hi,
-                                                            dpBlend: dpBlend,
-                                                            gasState: curGas,
-                                                            gasStiffBoost: gasStiffBoost,
-                                                            h: h,
-                                                            inertiaScale: inertiaScale,
-                                                            dHatObs: dHatObs,
-                                                            iter: iter,
-                                                            isRefineOnly: isRefineOnly,
-                                                            hasObstacles: hasObstacles,
-                                                            hasSelfContacts: hasSelfContacts
-                                                        )
-                                                        dvPtr.ptr[ci] = res.deltaVol
-                                                        acPtr.ptr[ci] = res.anyContact ? 1 : 0
-                                                        ocPtr.ptr[ci] = res.activeObsCount
-                                                        dcPtr.ptr[ci] = res.deepPenCount
-                                                        mpPtr.ptr[ci] = res.maxPen
+                                                    chunkImpulses.withUnsafeMutableBufferPointer { impBuf in
+                                                        let dvPtr = SendableMut(dvBuf.baseAddress!)
+                                                        let acPtr = SendableMut(acBuf.baseAddress!)
+                                                        let ocPtr = SendableMut(ocBuf.baseAddress!)
+                                                        let dcPtr = SendableMut(dcBuf.baseAddress!)
+                                                        let mpPtr = SendableMut(mpBuf.baseAddress!)
+                                                        let impPtr = SendableMut(impBuf.baseAddress!)
+                                                        let shellBox = SendableUnmanaged(rawShell)
+                                                        let solverBox = SendableUnmanaged(rawSelf)
+                                                        let obsBox = SendableRef(obsCopy)
+                                                        DispatchQueue.concurrentPerform(iterations: chunks) { ci in
+                                                            let lo = cStart + ci * chunkSize
+                                                            let hi = min(cEnd, lo + chunkSize)
+                                                            if lo >= hi { return }
+                                                            let res = solverBox.val.takeUnretainedValue().solveColorSlice(
+                                                                shell: shellBox.val.takeUnretainedValue(),
+                                                                posPtr: pMut.ptr,
+                                                                selfContactPosPtr: scReadBox.ptr,
+                                                                inContactPtr: icMut.ptr,
+                                                                deepPenPtr: dpMut.ptr,
+                                                                dualLambdaPtr: dlMut.ptr,
+                                                                obstacles: obsBox.val,
+                                                                slotRange: lo..<hi,
+                                                                dpBlend: dpBlend,
+                                                                gasState: curGas,
+                                                                gasStiffBoost: gasStiffBoost,
+                                                                h: h,
+                                                                inertiaScale: inertiaScale,
+                                                                dHatObs: dHatObs,
+                                                                iter: iter,
+                                                                isRefineOnly: isRefineOnly,
+                                                                hasObstacles: hasObstacles,
+                                                                hasSelfContacts: hasSelfContacts
+                                                            )
+                                                            dvPtr.ptr[ci] = res.deltaVol
+                                                            acPtr.ptr[ci] = res.anyContact ? 1 : 0
+                                                            ocPtr.ptr[ci] = res.activeObsCount
+                                                            dcPtr.ptr[ci] = res.deepPenCount
+                                                            mpPtr.ptr[ci] = res.maxPen
+                                                            impPtr.ptr[ci] = res.bodyImpulses
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1090,6 +1117,9 @@ public final class AVBDSolver {
                                     activeObsCount += chunkObsCount[ci]
                                     deepPenCount += chunkDeepCount[ci]
                                     if chunkMaxPen[ci] > maxPen { maxPen = chunkMaxPen[ci] }
+                                    for entry in chunkImpulses[ci] {
+                                        obstacles[entry.obsIndex].applyImpulse(entry.impulse, at: entry.point)
+                                    }
                                 }
                                 curVol += batchDeltaVol
                                 gasState = GasCavity.evaluatePressure(
@@ -1102,6 +1132,7 @@ public final class AVBDSolver {
                                 let res = solveColorSlice(
                                     shell: shell,
                                     posPtr: pMut.ptr,
+                                    selfContactPosPtr: UnsafePointer(pMut.ptr),
                                     inContactPtr: icMut.ptr,
                                     deepPenPtr: dpMut.ptr,
                                     dualLambdaPtr: dlMut.ptr,
@@ -1122,6 +1153,9 @@ public final class AVBDSolver {
                                 activeObsCount += res.activeObsCount
                                 deepPenCount += res.deepPenCount
                                 if res.maxPen > maxPen { maxPen = res.maxPen }
+                                for entry in res.bodyImpulses {
+                                    obstacles[entry.obsIndex].applyImpulse(entry.impulse, at: entry.point)
+                                }
                                 curVol += res.deltaVol
                                 gasState = GasCavity.evaluatePressure(
                                     shellVolume: curVol,
@@ -1133,6 +1167,7 @@ public final class AVBDSolver {
                         }
                     }
                 }
+            }
             }
         }
 
@@ -1220,6 +1255,10 @@ public final class AVBDSolver {
         let ptr: UnsafeMutablePointer<T>
         init(_ ptr: UnsafeMutablePointer<T>) { self.ptr = ptr }
     }
+    private struct SendableConst<T>: @unchecked Sendable {
+        let ptr: UnsafePointer<T>
+        init(_ ptr: UnsafePointer<T>) { self.ptr = ptr }
+    }
     private struct SendableUnmanaged<T: AnyObject>: @unchecked Sendable {
         let val: Unmanaged<T>
         init(_ val: Unmanaged<T>) { self.val = val }
@@ -1235,6 +1274,7 @@ public final class AVBDSolver {
         var activeObsCount: Int = 0
         var deepPenCount: Int = 0
         var maxPen: Double = 0.0
+        var bodyImpulses: [(obsIndex: Int, impulse: Vec3, point: Vec3)] = []
     }
 
     /// Evaluates and updates an independent slice of vertices belonging to the same graph color.
@@ -1243,6 +1283,7 @@ public final class AVBDSolver {
     private func solveColorSlice(
         shell: ShellInstanceV2,
         posPtr: UnsafeMutablePointer<Vec3>,
+        selfContactPosPtr: UnsafePointer<Vec3>,
         inContactPtr: UnsafeMutablePointer<UInt8>,
         deepPenPtr: UnsafeMutablePointer<UInt8>,
         dualLambdaPtr: UnsafeMutablePointer<Double>,
@@ -1446,7 +1487,7 @@ public final class AVBDSolver {
                     let (gsc, hsc, active) = evaluateSelfContactVertexPtr(
                         contact: c,
                         slot: cSlot,
-                        posPtr: posPtr
+                        posPtr: selfContactPosPtr
                     )
                     if active {
                         activeSelfCount += 1
@@ -1500,7 +1541,7 @@ public final class AVBDSolver {
             res.deltaVol += simd_dot(gVi, xNew - xv)
 
             if hasMovableObs && vInObsContact {
-                for obs in obstacles where obs.inverseMass > 0 {
+                for (obsIdx, obs) in obstacles.enumerated() where obs.inverseMass > 0 {
                     if let hit = obs.signedDistance(at: xNew, maxDist: dEffHat) {
                         let d = hit.dist - vThick
                         if d < dHatObs {
@@ -1511,7 +1552,7 @@ public final class AVBDSolver {
                             let relV = simd_dot(shell.velocities[v] - hit.surfaceVel, nObs)
                             let jMag = min(0.0025, mv * (normalDisp / h + max(0.0, -relV) * 0.25))
                             if jMag > 1e-9 {
-                                obs.applyImpulse((-jMag) * nObs, at: xNew)
+                                res.bodyImpulses.append((obsIdx, (-jMag) * nObs, xNew))
                             }
                         }
                     }
@@ -1525,7 +1566,7 @@ public final class AVBDSolver {
     private func evaluateSelfContactVertexPtr(
         contact c: ActiveSelfContact,
         slot: UInt8,
-        posPtr: UnsafeMutablePointer<Vec3>
+        posPtr: UnsafePointer<Vec3>
     ) -> (grad: Vec3, hess: Mat3, active: Bool) {
         let p0 = posPtr[Int(c.v0)]
         let p1 = posPtr[Int(c.v1)]

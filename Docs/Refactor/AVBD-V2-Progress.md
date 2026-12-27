@@ -88,3 +88,12 @@
 - **安全清理与正式版严格验签封版**：
   - 将 `Sources/BalloonBox/Dynamics/` 下 12 个已完全退役的旧求解器文件（`BroadCompression.swift`, `Contacts.swift`, `ContactsGeometry.swift`, `ContactsMesh.swift`, `Gas.swift`, `Material.swift`, `Mouth.swift`, `OpenWorldReference.swift`, `RingGrid.swift`, `SelfContact.swift`, `World.swift`, `WorldIntegration.swift`）移入 `__deprecated/LegacyDynamics/`（不入 Git）。
   - 构建发布版 `BalloonBox.app`（不含 `BALLOONBOX_OFFSCREEN` 与 `AVBDBench`，嵌入 `BalloonBoxProjectQuickLook.appex`），`codesign --verify --deep --strict --verbose=2`（App 与 Quick Look 扩展）及 `--self-check` 全部通过。
+
+### 2026-12-27 · 主线对照审计加固、吸收 `7cdb1f3` 与合流 `main`
+- 对照远端并行主线（`origin/main` @ `66a461f`）完成逐项源码审计并修复 7 处实检问题：
+  1. **吸收 `origin/main` `7cdb1f3`**：`SceneState.swift` 保留同锚点同向连续调力已完成步，并分离单泵取消与场景待积分时间。
+  2. **修复 v24 Round 存档迁移**：`AssetShell.migrateLegacyV24State` + `OpenBalloon.restoreDynamics` 自动将旧版 v24 `RingGrid` 缩减网格无损上采样至 v25 全节点网格（保留位置、速度、非负壁厚及 `inside` 道具列表）。
+  3. **修复拖动释放连续性与固定道具残留速度**：`SceneDynamics.step` 采用两阶段释放（先完成最后一段扫掠再解除 `dragging` 与写入释放速度），`AVBDSolver` 清除固定道具扫掠后的残留速度。
+  4. **根治 Round BX-50 放空自碰爆炸回归**：`equilibriumOracle` 严格限定于 `strictlyUnobstructed`，`SpatialHashContact` EE 通道补全法向锥剔除（`dot > 0.55`）与每点/每边/总量硬上限，Round 全套 BX-50 从 14.6 GB 内存飙升/49+ 分钟卡死降至 **2 分 20 秒**且 0 穿模 0 异侧。
+  5. **消除并发数据竞争与静态精修隔离**：`solveColorSlice` 刚体冲量按 chunk 规约、自碰并行使用只读 `xColorRead` 快照；`refineForStill` 在隔离的临时 `WorldV2` 上执行，不污染实时状态；恢复历史帧时 `unobstructedSteps = 0`。
+- 全套复验通过：`--self-check`、`--offscreen-layout-check`、`--offscreen-action-history-check`、`--offscreen-prop-rigid-interaction-check`（53.3 s）、`Round`（2m20s）/ `Donut`（1m27s）/ `Treble`（1m24s）全套 BX-50 + `torus.usdz`（0 穿模、0 异侧）、`Round` / `Notes` GLB 实时充放气审计（`25.44 ms` / `23.01 ms`）、`--offscreen-photo-gpu-check`（28 份 PSD `p99 = 0`）。正式版 Release `BalloonBox.app` 重新构建严格验签后合流至 `main` 并推送远端。

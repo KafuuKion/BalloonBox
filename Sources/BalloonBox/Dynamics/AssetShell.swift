@@ -22,6 +22,8 @@ struct AssetShell: Sendable {
     /// Reference mid-surface equilibrium keys (D, P, N, MAX) in object-local coordinates,
     /// used ONLY as an instant warm-start initial pose when spawning a balloon already at N or MAX.
     private let warmKeys: [(air: Double, positions: [V])]
+    /// Source triangle stiffnesses scaled by `lengthScale` (kept for on-demand migration of legacy v24 RingGrid archives).
+    private let legacySourceStiffness: [Double]
 
     var surfaceCount: Int { wallStride }
     var nodeCount: Int { rest.count }
@@ -118,6 +120,7 @@ struct AssetShell: Sendable {
         self.triangles = shell.triangles
         self.mouth = boundary
         self.warmKeys = sortedKeys
+        self.legacySourceStiffness = shell.stiffness.map { $0 * scale }
         self.displayNodes = vertices
         self.wallStride = offset
         self.equilibriumOracle = { [weak balloon] gasStd in
@@ -243,6 +246,9 @@ struct AssetShell: Sendable {
         let localPos: [V]
         if let saved = savedLocalPositions, saved.count == nodeCount {
             localPos = saved
+            // Restored or post-edit states start with 0 unobstructed steps so any removed obstacle
+            // gets 45 frames of 100% pure elastic AVBD rebound before steady tracking engages.
+            shell.unobstructedSteps = 0
         } else {
             localPos = warmStartPositions(forAir: air)
         }
@@ -291,5 +297,195 @@ struct AssetShell: Sendable {
 
     func accumulateForce(at vertex: Int, weight: Double, into nodes: inout [Double]) {
         surface.accumulate(vertex, weight: weight, into: &nodes)
+    }
+
+    /// Losslessly migrates a legacy v24 `SceneShellState` saved on a `RingGrid`-reduced periodic mesh
+    /// (Round v11 `.bbproj` from before the AVBD refactor) onto this asset's full v25 node set.
+    /// Returns `nil` if the state does not match the legacy v24 reduced grid topology.
+    func migrateLegacyV24State(_ state: SceneShellState) -> SceneShellState? {
+        guard state.schemaVersion == nil,
+              let legacy = Self.legacyV24RingGridMapping(
+                keys: warmKeys.map(\.positions),
+                boundary: mouth,
+                triangles: triangles,
+                stiffness: legacySourceStiffness
+              ),
+              state.valid(count: legacy.reducedCount) else {
+            return nil
+        }
+        var positions = [V](repeating: .zero, count: nodeCount)
+        var velocities = [V](repeating: .zero, count: nodeCount)
+        var thickness = [Double](repeating: 0.0, count: nodeCount)
+        let defaultH = avbdAsset.restThickness.first ?? 3e-4
+
+        for i in 0..<nodeCount {
+            let lo = legacy.starts[i], hi = legacy.starts[i + 1]
+            var p = V.zero
+            var v = V.zero
+            var hPos = 0.0
+            var wPosSum = 0.0
+            for k in lo..<hi {
+                let j = legacy.indices[k]
+                let w = legacy.weights[k]
+                p += w * state.positions[j]
+                v += w * state.velocities[j]
+                if w > 0 {
+                    hPos += w * state.thickness[j]
+                    wPosSum += w
+                }
+            }
+            positions[i] = p
+            velocities[i] = v
+            thickness[i] = wPosSum > 1e-12 ? max(1e-6, hPos / wPosSum) : defaultH
+        }
+
+        let migrated = SceneShellState(
+            schemaVersion: 2,
+            positions: positions,
+            velocities: velocities,
+            thickness: thickness,
+            air: state.air,
+            volume: state.volume,
+            pressure: state.pressure,
+            occupiedVolume: state.occupiedVolume,
+            inside: state.inside
+        )
+        return migrated.valid(count: nodeCount) ? migrated : nil
+    }
+
+    private struct LegacyRingGridMapping {
+        let reducedCount: Int
+        let starts: [Int]
+        let indices: [Int]
+        let weights: [Double]
+    }
+
+    /// Reconstructs the exact deterministic v24 `RingGrid` sparse upsampling matrix (reduced -> full nodes)
+    /// for periodic uniform-band meshes (Round v11 NPZ). Never invoked on v25 archives or non-periodic meshes.
+    private static func legacyV24RingGridMapping(
+        keys: [[V]],
+        boundary: [Int32],
+        triangles: [DynamicsTriangle],
+        stiffness: [Double]
+    ) -> LegacyRingGridMapping? {
+        let m = boundary.count
+        guard m >= 3, let first = keys.first, first.count > m + 1,
+              (first.count - 1) % m == 0,
+              boundary.indices.allSatisfy({ boundary[$0] == Int32($0) }),
+              keys.allSatisfy({ $0.count == first.count }),
+              triangles.count == stiffness.count else { return nil }
+        let rings = (first.count - 1) / m
+        guard triangles.count == m * (2 * rings - 1) else { return nil }
+        for row in 0..<rings {
+            let step = row * m
+            guard keys.contains(where: { x in
+                (0..<m).contains { c in x[step + c] != x[min(step + m + c, first.count - 1)] }
+            }) else { return nil }
+            let begin = 2 * m * row
+            for c in 0..<m {
+                let a = Int32(row * m + c), b = Int32(row * m + (c + 1) % m)
+                let k = begin + (row == rings - 1 ? c : 2 * c)
+                guard stiffness[k] == stiffness[begin] else { return nil }
+                if row == rings - 1 {
+                    guard triangles[k] == DynamicsTriangle(a, b, Int32(first.count - 1)) else { return nil }
+                } else {
+                    let lower = a + Int32(m)
+                    guard triangles[k] == DynamicsTriangle(a, b, lower),
+                          triangles[k + 1] == DynamicsTriangle(b, b + Int32(m), lower),
+                          stiffness[k + 1] == stiffness[begin] else { return nil }
+                }
+            }
+        }
+
+        let last = first.count - 1
+        func node(_ row: Int, _ column: Int) -> Int { min(last, row * m + column) }
+        var arc = [Double](repeating: 0, count: rings + 1)
+        for x in keys {
+            var d = [Double](repeating: 0, count: rings + 1)
+            for j in 1...rings {
+                var sum = 0.0
+                for c in 0..<m { sum += simd_distance(x[node(j - 1, c)], x[node(j, c)]) }
+                d[j] = d[j - 1] + sum
+            }
+            for j in 1...rings { arc[j] += d[j] / (Double(keys.count) * d[rings]) }
+        }
+        let count = 40
+        var rows = [0]
+        for j in 1..<count {
+            let t = Double(j) / Double(count)
+            let best = arc.indices.min { abs(arc[$0] - t) < abs(arc[$1] - t) }!
+            if best > rows.last!, best < rings { rows.append(best) }
+        }
+        if rows[1] >= 4 { rows.insert(rows[1] / 2, at: 1) }
+        rows.append(rings)
+        let bands = rows.count - 1
+        var density = [Double]()
+        for i in 0..<bands {
+            let row = rows[i], next = rows[i + 1], prev = rows[max(0, i - 1)]
+            var values = [Double]()
+            for x in keys {
+                var circumference = 0.0, width = 0.0
+                for c in 0..<m {
+                    let p = x[node(row, c)]
+                    circumference += simd_distance(p, x[node(row, (c + 1) % m)])
+                    let up = simd_distance(p, x[node(next, c)])
+                    width += i == 0 ? up : (up + simd_distance(p, x[node(prev, c)])) * 0.5
+                }
+                values.append(circumference * Double(m) / width)
+            }
+            values.sort()
+            density.append((values[1] + values[2]) * 0.5)
+        }
+        var sizes = [Int]()
+        for i in 0..<bands {
+            var average = 0.0
+            for k in -2...2 { average += Double(3 - abs(k)) * density[min(bands - 1, max(0, i + k))] }
+            let n = 1 << Int(max(3.0, log2(average / 9).rounded()))
+            sizes.append(min(n, m))
+        }
+        sizes.append(1)
+        var reducedCount = 0
+        var offsets = [Int]()
+        for j in 0..<rows.count {
+            offsets.append(reducedCount)
+            reducedCount += sizes[j]
+        }
+
+        var starts = [0], indices = [Int](), weights = [Double]()
+        var band = 0
+        for j in 0..<rings {
+            while rows[band + 1] <= j { band += 1 }
+            let left = max(0, band - 1), right = min(bands, band + 2)
+            let lo = arc[rows[band]], hi = arc[rows[band + 1]]
+            let t = (arc[j] - lo) / (hi - lo)
+            let blend = t * t * (3 - 2 * t)
+            let d0 = t * (1 - t) * (1 - t) * (hi - lo) / (hi - arc[rows[left]])
+            let d1 = t * t * (1 - t) * (hi - lo) / (arc[rows[right]] - lo)
+            let spans = [left, band, band + 1, right]
+            let meridian = [-d0, 1 - blend + d1, blend + d0, -d1]
+            for c in 0..<m {
+                for k in 0..<4 where meridian[k] != 0 {
+                    let ring = spans[k], n = sizes[ring], offset = offsets[ring]
+                    if n == 1 {
+                        indices.append(offset)
+                        weights.append(meridian[k])
+                        continue
+                    }
+                    let q = c * n / m, f = Double((c * n) % m) / Double(m)
+                    let smooth = f * f * (3 - 2 * f)
+                    let a = 0.5 * f * (1 - f) * (1 - f), b = 0.5 * f * f * (1 - f)
+                    let around = [-a, 1 - smooth + b, smooth + a, -b]
+                    for r in 0..<4 where around[r] != 0 {
+                        indices.append(offset + (q + r + n - 1) % n)
+                        weights.append(meridian[k] * around[r])
+                    }
+                }
+                starts.append(indices.count)
+            }
+        }
+        indices.append(reducedCount - 1)
+        weights.append(1)
+        starts.append(indices.count)
+        return LegacyRingGridMapping(reducedCount: reducedCount, starts: starts, indices: indices, weights: weights)
     }
 }

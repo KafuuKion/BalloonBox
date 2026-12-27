@@ -487,6 +487,7 @@ public final class FlatSpatialHashContact {
 
     private var activeContacts: [ActiveSelfContact] = []
     private var vertexNearContact: [UInt8] = []
+    private var vertexPTCount: [UInt16] = []
     private var vertexNormals: [Vec3] = []
 
     public private(set) var lastPairsTested: Int = 0
@@ -567,11 +568,17 @@ public final class FlatSpatialHashContact {
 
         activeContacts.removeAll(keepingCapacity: true)
         if vertexNearContact.count < nVerts { vertexNearContact = [UInt8](repeating: 0, count: nVerts) }
+        if vertexPTCount.count < nVerts { vertexPTCount = [UInt16](repeating: 0, count: nVerts) }
         if vertexNormals.count < nVerts { vertexNormals = [Vec3](repeating: .zero, count: nVerts) }
         for i in 0..<nVerts {
             vertexNearContact[i] = 0
+            vertexPTCount[i] = 0
             vertexNormals[i] = .zero
         }
+        let maxPTPerVertex: UInt16 = 8
+        let maxTotalPT = 16_384
+        let maxEEPerEdge = 4
+        let maxTotalContacts = 24_576
         // Precompute smooth outward vertex normals once per substep for Spec §2.4.1 Normal Cone Culling!
         for ti in 0..<nTris {
             let t = tris[ti]
@@ -645,6 +652,7 @@ public final class FlatSpatialHashContact {
                             let vIdx = Int(vi)
                             if stampBuf[vIdx] == stamp { continue }
                             stampBuf[vIdx] = stamp
+                            if vertexPTCount[vIdx] >= maxPTPerVertex || lastPTCount >= maxTotalPT { continue }
 
                             let p = positions[vIdx]
                             if p.x < bMin.x || p.x > bMax.x ||
@@ -683,6 +691,7 @@ public final class FlatSpatialHashContact {
                                 vertexNearContact[ia] = 1
                                 vertexNearContact[ib] = 1
                                 vertexNearContact[ic] = 1
+                                vertexPTCount[vIdx] += 1
                                 lastPTCount += 1
                             }
                         }
@@ -729,9 +738,13 @@ public final class FlatSpatialHashContact {
                 }
 
                 for ei32 in activeEdgeIndices {
+                    if activeContacts.count >= maxTotalContacts { break }
                     let ei = Int(ei32)
                     let eA = edges[ei]
                     let a0 = positions[Int(eA.x)], a1 = positions[Int(eA.y)]
+                    let sA = vertexNormals[Int(eA.x)] + vertexNormals[Int(eA.y)]
+                    let lA = simd_length(sA)
+                    let nA = lA > 1e-12 ? (sA / lA) : .zero
                     let midA = 0.5 * (a0 + a1)
                     let cx = Int32(floor(midA.x * invCell))
                     let cy = Int32(floor(midA.y * invCell))
@@ -741,17 +754,25 @@ public final class FlatSpatialHashContact {
                     let aMin = simd_min(a0, a1) - Vec3(repeating: padA)
                     let aMax = simd_max(a0, a1) + Vec3(repeating: padA)
                     let stamp = nextStamp(capacity: nEdges)
+                    var edgeEECount = 0
 
-                    for dx in Int32(-1)...Int32(1) {
+                    eeSearch: for dx in Int32(-1)...Int32(1) {
                         for dy in Int32(-1)...Int32(1) {
                             for dz in Int32(-1)...Int32(1) {
                                 let h = hashCell(cx + dx, cy + dy, cz + dz)
                                 let s = Int(cellStarts[h]), e = Int(cellStarts[h + 1])
                                 for k in s..<e {
+                                    if edgeEECount >= maxEEPerEdge || activeContacts.count >= maxTotalContacts {
+                                        break eeSearch
+                                    }
                                     let ej = Int(cellEntries[k])
                                     if ej <= ei || stampBuf[ej] == stamp { continue }
                                     stampBuf[ej] = stamp
                                     let eB = edges[ej]
+                                    // Normal-cone culling for EE: smooth co-oriented sheets cannot collide!
+                                    let sB = vertexNormals[Int(eB.x)] + vertexNormals[Int(eB.y)]
+                                    let lB = simd_length(sB)
+                                    if lA > 1e-12 && lB > 1e-12 && simd_dot(nA, sB / lB) > 0.55 { continue }
                                     let b0 = positions[Int(eB.x)], b1 = positions[Int(eB.y)]
                                     let bMin = simd_min(b0, b1), bMax = simd_max(b0, b1)
                                     if aMax.x < bMin.x || aMin.x > bMax.x ||
@@ -786,6 +807,7 @@ public final class FlatSpatialHashContact {
                                             dHat: dHat, mollifier: ee.mollifier,
                                             lambda: 0.0, penalty: initialPenalty
                                         ))
+                                        edgeEECount += 1
                                         lastEECount += 1
                                     }
                                 }
