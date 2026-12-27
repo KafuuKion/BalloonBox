@@ -1,0 +1,19 @@
+Sources/BalloonBox/Dynamics/AssetSurface.swift
+  s_3dfdabfb74d881::t_f4a31a54f22110 138-148,150-163
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "1db25e9627fbe5c130f6d309591b0724ef5869e8",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
