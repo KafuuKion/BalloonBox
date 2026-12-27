@@ -1,0 +1,30 @@
+Docs/Refactor/Evidence/Seam.csv
+  s_3dfdabfb74d881::t_16b79b79c5c9e9 1-33
+Docs/Refactor/Evidence/SeamMotion.csv
+  s_3dfdabfb74d881::t_16b79b79c5c9e9 1-17
+Docs/Folds-2026-12-27.md
+  s_3dfdabfb74d881::t_0267ad3c2aba81 160-165
+  s_3dfdabfb74d881::t_716543c3d374ec 133-159
+Docs/Progress.md
+  s_3dfdabfb74d881::t_30b9b1285876e4 5,10
+Docs/Refactor/Native.md
+  s_3dfdabfb74d881::t_0267ad3c2aba81 33-34
+Docs/Manual-Acceptance.md
+  s_3dfdabfb74d881::t_30b9b1285876e4 3,31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "07aed4ee2c89aa1c9d8a9b4632f3a62bf3b9e519",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
