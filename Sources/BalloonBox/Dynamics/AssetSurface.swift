@@ -25,10 +25,137 @@ struct SurfaceContact: Codable, Equatable, Sendable {
     }
 }
 
+/// Both walls join the two cut loops of a separately meshed rolled lip.
+/// Carry the join's directions with the lip when the membrane bends back.
+/// All lengths are measured on the asset, in its local frame.
+private struct RollBinding: Sendable {
+    typealias V = DynamicsPoint
+    private struct Sample: Sendable {
+        let index: Int
+        let height, falloff: Double
+    }
+    private let seam: [(Int,V)]
+    private let band: [Sample]
+    private let origin: V
+    private let radius, inner, outer, depth, offset: Double
+
+    init?(_ mesh: PhotoMesh, _ count: Int) {
+        guard mesh.positions.count > 2*count, let roles = mesh.latexFaces else { return nil }
+        var ids = Set<Int>()
+        for range in roles.rolledLip {
+            for k in (range.lowerBound*3)..<(range.upperBound*3) {
+                let i = Int(mesh.indices[k])
+                if i < 2*count { ids.insert(i % count) }
+            }
+        }
+        guard ids.count >= 3 else { return nil }
+        func middle(_ i: Int) -> V {
+            0.5 * (V(mesh.positions[i]) + V(mesh.positions[i+count]))
+        }
+        let rim = ids.sorted()
+        let c = rim.reduce(V.zero) { $0 + middle($1) } / Double(rim.count)
+        func radial(_ v: V) -> Double { simd_length(SIMD2(v.x-c.x,v.z-c.z)) }
+        let r = rim.reduce(0.0) { $0 + radial(middle($1)) } / Double(rim.count)
+        var lo = Double.infinity, hi = -lo, low = lo, top = hi
+        for v in mesh.positions.dropFirst(2*count) {
+            let distance = radial(V(v))
+            lo = min(lo,distance); hi = max(hi,distance)
+            low = min(low,Double(v.y)); top = max(top,Double(v.y))
+        }
+        guard r > 0, top > low else { return nil }
+        var directions: [(Int,V)] = [], gauge = 0.0
+        for i in rim {
+            let delta = V(mesh.positions[i])-V(mesh.positions[i+count])
+            let length = simd_length(delta)
+            guard length > 0 else { return nil }
+            directions.append((i,delta/length))
+            gauge = max(gauge,length*0.5)
+        }
+        seam = directions
+        origin = V(c.x,top,c.z)
+        radius = r; inner = lo; outer = hi; depth = top-low; offset = gauge
+        // A cubic bend returns to zero displacement and slope over three
+        // opening radii. Its maximum response is one radius from the join.
+        var samples: [Sample] = []
+        for i in 0..<count {
+            let p = middle(i)
+            let z = ids.contains(i) ? 0 : max(0,p.y-top)
+            guard z < 3*r && radial(p) < hi + 3*r else { continue }
+            let a = 1-z/(3*r)
+            samples.append(Sample(index:i,height:z,falloff:a*a))
+        }
+        band = samples
+    }
+
+    func bend(_ mid: inout [V], _ walls: [Float], _ pose: (simd_quatd,V)?,
+              _ bounds: [SurfaceContact], _ planes: [SIMD4<Double>]) -> Double {
+        let up = pose?.0.act(V(0,1,0)) ?? V(0,1,0)
+        let centre = pose.map { $0.0.act(origin)+$0.1 } ?? origin
+        var lower = V(repeating: .infinity), upper = -lower
+        var slope = 0.0, width = 0.0
+        for sample in band {
+            let i = sample.index, x = mid[i], h = 0.5*Double(walls[i])
+            lower = simd_min(lower,x); upper = simd_max(upper,x)
+            width = max(width,h)
+            let z = sample.height
+            guard z > 0, z < 2*radius else { continue }
+            let v = x-centre, y = simd_dot(v,up)
+            let r = simd_length(v-y*up)
+            // Only the finite annulus can support a returning fold. Leave
+            // the opening clear and taper this response away from the roll.
+            let distance = max(0,inner-r-h,r-outer-h)
+            let weight = max(0,1-distance/depth)*min(1,2-z/radius)
+            let gap = min(2*depth+h, max(0,h-y-offset*sample.falloff))
+            slope = max(slope, weight*gap/(z*max(sample.falloff,0.25)))
+        }
+        // External contact already fixes the display surface. Allow the
+        // bend only in the clearance left by the prop and support planes.
+        // Fade over the full length of the transition. A prop can
+        // otherwise release the entire band within one frame.
+        let extent = offset+3*radius
+        var gap = Double.infinity
+        for contact in bounds {
+            if contact.rotation == nil {
+                // Mesh contacts also store their enclosing sphere. At a
+                // corner of the band the sphere can clear the neck well
+                // before its axis-aligned box does.
+                let nearest = simd_clamp(contact.centre,lower,upper)
+                gap = min(gap,simd_distance(contact.centre,nearest)-contact.half.x)
+            } else {
+                let box = contact.primitive.bounds
+                gap = min(gap,simd_reduce_max(simd_max(lower-box.high,box.low-upper)))
+            }
+        }
+        for plane in planes {
+            let n = V(plane.x,plane.y,plane.z)
+            gap = min(gap,simd_reduce_add(simd_min(lower*n,upper*n))+plane.w)
+        }
+        let amount = min(1,max(0,(gap-width)/extent))
+        guard amount > 0 else { return 0 }
+        // z(1-z/3r)^2 peaks at 4r/9. Keep the additional excursion
+        // within one radius of the join even for a collapsed neck.
+        slope = min(slope,9.0/4.0)
+        for sample in band {
+            let step = (offset+sample.height*slope)*sample.falloff
+            mid[sample.index] += (amount*step)*up
+        }
+        return amount
+    }
+
+    func attach(_ field: inout [V], _ pose: (simd_quatd,V)?, _ amount: Double) {
+        for (i,n) in seam {
+            let direction = pose?.0.act(n) ?? n
+            let mixed = (1-amount)*field[i] + amount*direction
+            if simd_length_squared(mixed) > 0 { field[i] = simd_normalize(mixed) }
+        }
+    }
+}
+
 /// Scatter the solved material nodes onto both walls of the original mesh.
 /// Picking and surface loads use the transpose of the position interpolation.
 struct AssetSurface: Sendable {
     private let template: PhotoMesh
+    private let binding: RollBinding?
     private let creases: SurfaceCreases
     private let scale: Double
     private let stride: Int
@@ -54,6 +181,7 @@ struct AssetSurface: Sendable {
          contactNodes: [Int], contactTriangles: [DynamicsTriangle], creases: SurfaceCreases, scale: Double, reduction: RingGrid?) {
         self.reduction = reduction
         self.creases = creases
+        binding = RollBinding(template,stride)
         self.scale = scale
         self.contactNodes = contactNodes
         var retained = [Bool](repeating: false, count: stride)
@@ -204,7 +332,9 @@ struct AssetSurface: Sendable {
             creaseBounds += patch.creaseBounds
             capture(patch)
         }
-        let directions = ShellOpenFit.vertexNormals(mid, faces)
+        let bend = binding?.bend(&mid,walls,lip,creaseBounds,peerPlanes) ?? 0
+        var directions = ShellOpenFit.vertexNormals(mid, faces)
+        if bend > 0 { binding?.attach(&directions,lip,bend) }
         for i in 0..<stride where starts[i] != starts[i + 1] {
             let n = SIMD3<Float>(directions[i])
             let radius = 0.5 * walls[i]
