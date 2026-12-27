@@ -1,0 +1,49 @@
+Docs/Refactor/README.md
+  s_3dfdabfb74d881::t_3471df1919f9ba 3
+Docs/Refactor/Evidence/FoldApp.csv
+  s_3dfdabfb74d881::t_5454a18c92b9f9 1-13
+  s_3dfdabfb74d881::t_3991af52a042a2 14-25
+Docs/Refactor/Evidence/FoldTrials.csv
+  s_3dfdabfb74d881::t_984e36b75e4cdf 1,3-19
+  s_3dfdabfb74d881::t_3471df1919f9ba 2
+Docs/Progress.md
+  s_3dfdabfb74d881::t_e49e92c168caef 5-12
+Docs/Refactor/Native.md
+  s_3dfdabfb74d881::t_3471df1919f9ba 40-41,46
+Docs/Folds-2026-12-27.md
+  s_3dfdabfb74d881::t_137054c59efd69 1-27
+  s_3dfdabfb74d881::t_6f8293dffb6d65 62-73
+  s_3dfdabfb74d881::t_ddbe7d14805cce 74-80,82-86
+  s_3dfdabfb74d881::t_d316437e836160 59-60,81
+  s_3dfdabfb74d881::t_498267bfbde725 28-40
+  s_3dfdabfb74d881::t_bfba6c06183e31 41-47,49-58,61
+  s_3dfdabfb74d881::t_3991af52a042a2 48
+Docs/Refactor/Evidence/FoldStretch.csv
+  s_3dfdabfb74d881::t_3991af52a042a2 13-23
+  s_3dfdabfb74d881::t_c0ca8c14d6afc6 1-12
+Docs/Refactor/Evidence/FoldLength.csv
+  s_3dfdabfb74d881::t_c0ca8c14d6afc6 1-6
+  s_3dfdabfb74d881::t_3991af52a042a2 7-11
+Docs/Refactor/Evidence/FoldSearch.csv
+  s_3dfdabfb74d881::t_f9de061860e64d 1-17
+Docs/Refactor/Evidence/FoldClusters.csv
+  s_3dfdabfb74d881::t_ddbe7d14805cce 1-14
+Docs/Manual-Acceptance.md
+  s_3dfdabfb74d881::t_e49e92c168caef 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "0a32cf19824f8c83cf60ce4331e0005d18d8f90b",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
