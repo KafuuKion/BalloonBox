@@ -1,0 +1,25 @@
+Docs/Progress.md
+  s_3dfdabfb74d881::t_a084cca07a9080 5-6
+Docs/Refactor/ContactReplay-2026-12-27.md
+  s_3dfdabfb74d881::t_f49fb4f9696a4b 1-31
+Docs/Refactor/Evidence/NeighbourReplay.csv
+  s_3dfdabfb74d881::t_bf767d1aee193f 1-35
+Docs/Refactor/README.md
+  s_3dfdabfb74d881::t_a084cca07a9080 5-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "765f1b6834fe06abcf188fe0de750d99aa6a4581",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
