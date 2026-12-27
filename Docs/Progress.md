@@ -2,6 +2,14 @@
 
 ## 当前接续
 
+2026年12月27日16:11，本机main与外部重构并行。产品源码`6b60216`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox-0.1.0-macOS-arm64-20261227-160637.LAdVlk.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/build-receipt.txt>)。应用及Quick Look扩展采用本机临时签名，严格验签和ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。
+
+- [接触、颈部与眼孔](Contact-2026-12-27.md)。Treble自由环回充正常时，颈部双壁相交从89对降到0，立即换向路径从93对降到0。复核直接充放气1,788帧、6次重开。[回充后颈部对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/回充后颈部对照.html>)和[眼孔与上环实测](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/眼孔与上环实测.html>)。最大气量时眼孔右端超出原件轮廓的距离从3.60降至0.20毫米。
+- [交叉计时](Refactor/Evidence/ContactTiming.csv)。保持段独立物理计算的中位耗时下降6.5%-15.1%。Treble固定环仍需140.30毫秒。两轮正反顺序各版每次1,840帧、122份快照，物理结果逐值一致。
+- 继续追踪放空时的自交和贴地过度拉伸。Treble固定环放空保持1秒后物理中面仍有16对相交。自由环同阶段物理中面相交0对，但显示内外壁相交10,681对，一条材料边长达88.94毫米。35%重开横拖后回充的91对物理相交在1秒内消退。[本机记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/README.md>)。
+
+## 12月27日14:47密集折叠和卷口支撑
+
 2026年12月27日14:47，本机main与外部重构并行。产品源码`a16083d`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox-0.1.0-macOS-arm64-20261227-144331.fuJ6m2.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/build-receipt.txt>)。本机临时签名，应用与Quick Look扩展严格验签、ZIP解包回读一致。[人工验收入口](Manual-Acceptance.md)。
 
 - [密集折叠和膜层自交](Folds-2026-12-27.md)。先按原顺序修正保留的接触对，同时只读查找新接触。相同轨迹的四组密集保持场景单帧中位耗时降低2.4%-11.6%。固定支撑改动后，快速排除使四组中位耗时降低7.3%-10.4%，固定环降至159.84毫秒。详见[交叉计时](Refactor/Evidence/FoldOverlap.csv)。密集保持段仍有慢帧。

@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox-0.1.0-macOS-arm64-20261227-144331.fuJ6m2.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/build-receipt.txt>)。产品源提交`a16083d`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。离屏结果见[密集折叠和膜层自交](Folds-2026-12-27.md)和[膜层自交对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/膜层自交对照.html>)。
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox-0.1.0-macOS-arm64-20261227-160637.LAdVlk.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/build-receipt.txt>)。产品源提交`6b60216`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。离屏结果见[接触、颈部与眼孔](Contact-2026-12-27.md)和[密集折叠与膜层自交](Folds-2026-12-27.md)。
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -28,7 +28,7 @@
 
 ## 3. 充放气、接触和形状
 
-[卷口接缝对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/卷口接缝对照.html>)取自应用内外壁和卷口连接面。先看Treble自由环放空后回充，旋转近看颈部与卷边的连接，再看Donut自由环回充时是否有突跳。[逐阶段交叠与连续运动](Folds-2026-12-27.md#卷口接缝与颈部弯折)。
+[回充后颈部对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/回充后颈部对照.html>)取自应用内外壁和卷口连接面。先看Treble自由环放空后回充，旋转近看颈部与卷边的连接，再看Donut自由环回充时是否有突跳。[逐阶段相交与运动记录](Contact-2026-12-27.md)。
 
 [顶板恢复对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/顶板恢复与回弹.html>)可切换三种气球和板厚。复看现版时，让固定板完整覆盖气球顶部，暂停摆位压入约17毫米，再继续充气。留意恢复首帧、Treble随后的侧摆和中途撤板时的回弹。
 
@@ -42,7 +42,7 @@
 
 重开Treble自由环样例，横拖后稍放气，再回充至「正常」。留意接近地板的一小块膜面在离地时是否突然弹动。[逐帧位移对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/curvature/横拖后显示位移-tri65.html>)可切换回充和到达目标后的2秒，重点看回充第73帧和保持第56帧。
 
-用[眼孔与上环对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/late/surface21/眼孔与上环对照.html>)查看Treble从正常气量到最大气量的五个运行状态，重点比较眼孔右侧尖角和上环褶痕。
+用[眼孔与上环实测](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/眼孔与上环实测.html>)查看Treble从正常到最大气量的5个运行状态，比较眼孔右缘、上环褶痕及原件轮廓。实际操作时再观察贴近道具和移开时的过渡。
 
 用Treble对照[板边充气侧视](/Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/world/treble-review/Treble对比.html)，重点看上部在15至18升之间从板的侧边绕出时是否连续。侧视图可按气量拖动。
 
