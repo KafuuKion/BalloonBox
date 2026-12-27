@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-b64ba75/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-b64ba75/BalloonBox-0.1.0-macOS-arm64-20261227-142219.00XX5W.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-b64ba75/build-receipt.txt>)。产品源提交`b64ba75`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。离屏结果见[密集折叠和膜层自交](Folds-2026-12-27.md)和[膜层自交对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/膜层自交对照.html>)。
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/BalloonBox-0.1.0-macOS-arm64-20261227-144331.fuJ6m2.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-a16083d/build-receipt.txt>)。产品源提交`a16083d`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。离屏结果见[密集折叠和膜层自交](Folds-2026-12-27.md)和[膜层自交对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/膜层自交对照.html>)。
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -27,6 +27,8 @@
 3. 在Photoshop打开PSD，查看背景、气球图层及深度层；编辑或关闭蒙版，确认图层可继续编辑且画面关系正确。
 
 ## 3. 充放气、接触和形状
+
+[卷口接缝对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/卷口接缝对照.html>)取自应用内外壁和卷口连接面。先看Treble自由环放空后回充，旋转近看颈部与卷边的连接，再看Donut自由环回充时是否有突跳。[逐阶段交叠与连续运动](Folds-2026-12-27.md#卷口接缝与颈部弯折)。
 
 [顶板恢复对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/顶板恢复与回弹.html>)可切换三种气球和板厚。复看现版时，让固定板完整覆盖气球顶部，暂停摆位压入约17毫米，再继续充气。留意恢复首帧、Treble随后的侧摆和中途撤板时的回弹。
 
