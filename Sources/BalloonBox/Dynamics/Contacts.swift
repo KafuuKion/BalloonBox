@@ -52,6 +52,7 @@ final class DynamicsContacts {
     func begin(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double) {
         ground = floor
         checkedFolds = false
+        for shell in shells { shell.roll?.begin(shell,bodies) }
         if placementChanged { easing.removeAll(keepingCapacity: true) }
         else if !easing.isEmpty { easing = easing.compactMapValues { $0 > dt ? $0-dt : nil } }
         if !meshes.isEmpty {
@@ -174,7 +175,12 @@ final class DynamicsContacts {
                 if a.inverseMass == 0 && b.inverseMass == 0 { continue }
                 rigidPair(a,b,dt,audit)
             }
-            for shell in shells { softPair(shell,a,dt,audit) }
+            for shell in shells {
+                softPair(shell,a,dt,audit)
+                if let roll = shell.roll, let (rim,tree) = roll.support(near: a) {
+                    rigidPair(a,rim,dt,audit,anchored: tree,clearance: roll.clearance)
+                }
+            }
         }
         guard let floor else { return }
         for s in shells {
@@ -449,31 +455,40 @@ final class DynamicsContacts {
         return false
     }
 
-    private func rigidPair(_ a: DynamicsBody, _ b: DynamicsBody, _ dt: Double, _ audit: Bool) {
-        let reach = a.radius+b.radius
+    private func rigidPair(_ a: DynamicsBody, _ b: DynamicsBody, _ dt: Double, _ audit: Bool,
+                           anchored: ContactMesh? = nil, clearance: Double = 0) {
+        let reach = a.radius+b.radius+clearance
         let path = simd_length(a.position-a.previousPosition)+simd_length(b.position-b.previousPosition)
         if simd_length_squared(a.position-b.position) > (reach+path)*(reach+path) { return }
-        let mesh = meshes[ObjectIdentifier(b)]
+        let mesh = anchored ?? meshes[ObjectIdentifier(b)]
         if mesh == nil && meshes[ObjectIdentifier(a)] != nil {
             rigidPair(b,a,dt,audit)
             return
         }
-        for x in ContactObstacle.parts(a) {
+        func project(_ x: ContactObstacle) {
             let oldP = x.primitive(previous: true)
             let sweep = oldP.bounds.union(x.primitive(previous: false).bounds)
             func projectPair(_ face: DynamicsTriangle?) {
                 let y = ContactObstacle(body: b,face: face)
                 let p = x.primitive(previous: false), q = y.primitive(previous: false)
                 let oldQ = y.primitive(previous: true)
-                guard sweep.touches(q.bounds.union(oldQ.bounds),0),
-                      let c = p.contact(from: q, before: oldP, previousBody: oldQ, margin: 0),
-                      c.gap < 0 else { return }
-                if audit { report(-c.gap); return }
+                guard sweep.touches(q.bounds.union(oldQ.bounds),clearance),
+                      let c = p.contact(from: q, before: oldP, previousBody: oldQ, margin: clearance),
+                      c.gap < clearance else { return }
+                if audit { report(clearance-c.gap); return }
                 let fraction = separationFraction(Pair(a: a.id,b: b.id),oldP,oldQ,dt)
-                resolve(.rigid(a,c.point-a.position),.rigid(b,c.point-b.position),c.n,-c.gap,dt,fraction)
+                resolve(.rigid(a,c.point-a.position),.rigid(b,c.point-b.position),c.n,clearance-c.gap,dt,fraction)
             }
-            if let mesh { mesh.visit(sweep,margin: 0,body: b) { projectPair($0) } }
+            if let mesh { mesh.visit(sweep,margin: clearance,body: b) { projectPair($0) } }
             else { projectPair(nil) }
+        }
+        if anchored != nil, let hull = meshes[ObjectIdentifier(a)] {
+            let r = V(repeating: b.radius)
+            let box = ContactBounds(low: simd_min(b.position,b.previousPosition)-r,
+                                    high: simd_max(b.position,b.previousPosition)+r)
+            hull.visit(box,margin: clearance,body: a) { project(ContactObstacle(body: a,face: $0)) }
+        } else {
+            for x in ContactObstacle.parts(a) { project(x) }
         }
     }
 

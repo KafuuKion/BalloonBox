@@ -192,3 +192,72 @@ final class DynamicsMouth {
         return false
     }
 }
+
+/// The prescribed part of the rolled lip follows the same fitted frame
+/// as the rendered triangles. Its open facets enter contact only. The
+/// volume integral and passage test keep the original open mouth.
+final class DynamicsRoll {
+    typealias V = DynamicsPoint
+    struct Source: Sendable {
+        let centre: V
+        let points: [V]
+        let faces: [DynamicsTriangle]
+        let clearance: Double
+    }
+
+    private let source: Source
+    var clearance: Double { source.clearance }
+    private let reference: [V]
+    private let weights: [Double]
+    private let id: UUID
+    private let radius: Double
+    private typealias Pose = (rotation: simd_quatd, position: V)
+    private var motion: (from: Pose, to: Pose)?
+    private var prepared = false
+
+    // Neither the kinematic proxy nor its index is needed until a movable
+    // object reaches this neighbourhood. A fixed body's inverse mass and
+    // inverse inertia are zero, independent of the initializer's placeholders.
+    private lazy var shape = DynamicsBody(id: id, shape: .mesh(vertices: source.points, triangles: source.faces),
+                                          position: source.centre, mass: 1, inertia: V(repeating: 1), fixed: true)
+    private lazy var mesh = ContactMesh(vertices: source.points, triangles: source.faces, needsExterior: false)
+
+    init(_ source: Source, shell: DynamicsShell) {
+        self.source = source
+        reference = shell.mouth.map { shell.rest[Int($0)] }
+        weights = Array(repeating: 1, count: reference.count)
+        id = shell.id
+        radius = source.points.reduce(0) { max($0, simd_length($1)) }
+    }
+
+    func begin(_ shell: DynamicsShell, _ bodies: [DynamicsBody]) {
+        motion = nil
+        prepared = false
+        guard bodies.contains(where: { $0.inverseMass > 0 }),
+              shell.mouth.allSatisfy({ shell.inverseMass[Int($0)] == 0 }) else { return }
+        func fit(_ points: [V]) -> Pose? {
+            let x = shell.mouth.map { points[Int($0)] }
+            guard let (q,t) = DynamicsFit.poseChange(from: reference, to: x, weights: weights) else { return nil }
+            return (q, q.act(source.centre) + t)
+        }
+        guard let start = fit(shell.previous), let end = fit(shell.positions) else { return }
+        motion = (start,end)
+    }
+
+    func support(near body: DynamicsBody) -> (DynamicsBody, ContactMesh)? {
+        // Another contact can move the obstacle into range during this step.
+        guard let (start,end) = motion, body.inverseMass > 0 else { return nil }
+        let travel = simd_distance(start.position,end.position) + simd_distance(body.previousPosition,body.position)
+        let reach = body.radius + radius + travel + clearance
+        guard simd_distance_squared(body.position,end.position) <= reach * reach else { return nil }
+        if !prepared {
+            shape.previousRotation = start.rotation
+            shape.previousPosition = start.position
+            shape.rotation = end.rotation
+            shape.position = end.position
+            mesh.begin(shape)
+            prepared = true
+        }
+        return (shape,mesh)
+    }
+}

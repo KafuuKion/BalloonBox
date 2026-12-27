@@ -80,6 +80,7 @@ final class DynamicsShell {
     var rate = 0.001
     var occupiedVolume = 0.0
     var compression: [DynamicsCompression] = []
+    var roll: DynamicsRoll?
     var pressure = 0.0
     var volume = 0.0
     var iterations = 3

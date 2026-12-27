@@ -263,6 +263,42 @@ struct AssetSurface: Sendable {
         self.weights = weights
     }
 
+    // Only the faces transported rigidly by the rim belong to this
+    // support. The open boundary and flexible neck remain material faces.
+    func fixedRoll(at position: DynamicsPoint, rotation: simd_quatd) -> DynamicsRoll.Source? {
+        guard let roles = template.latexFaces else { return nil }
+        var lookup = [Int32](repeating: -1, count: template.positions.count)
+        var vertices = [V](), triangles = [DynamicsTriangle]()
+        let indices = template.indices
+        func anchored(_ i: UInt32) -> Bool {
+            let j = Int(i)
+            return j >= 2*stride || starts[j%stride] == starts[j%stride+1]
+        }
+        func index(_ i: UInt32) -> Int32 {
+            if lookup[Int(i)] >= 0 { return lookup[Int(i)] }
+            let j = Int32(vertices.count)
+            vertices.append(position + rotation.act(V(template.positions[Int(i)])))
+            lookup[Int(i)] = j
+            return j
+        }
+        for band in roles.rolledLip {
+            for f in band {
+                let a = indices[3*f], b = indices[3*f+1], c = indices[3*f+2]
+                if anchored(a) && anchored(b) && anchored(c) {
+                    triangles.append(DynamicsTriangle(index(a),index(b),index(c)))
+                }
+            }
+        }
+        guard !triangles.isEmpty else { return nil }
+        let centre = vertices.reduce(.zero,+) / Double(vertices.count)
+        // Contact is solved in Double. The displayed rim and obstacle pose
+        // are published in Float, in the asset's local coordinate system.
+        let extent = vertices.reduce(0.0) { max($0, simd_distance($1,position)) }
+        let clearance = 2 * Double(Float(extent).ulp)
+        return DynamicsRoll.Source(centre: centre, points: vertices.map { $0 - centre },
+                                   faces: triangles, clearance: clearance)
+    }
+
     mutating func bindRelief(_ mesh: PhotoMesh, peak: Double) {
         guard creases.needsRelief else { return }
         let cage = contactNodes.map { (V(mesh.positions[$0]) + V(mesh.positions[$0+stride])) * 0.5 }

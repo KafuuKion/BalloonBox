@@ -89,9 +89,10 @@ final class ContactMesh {
         solid.normal(t,tri,start,body,incoming,current.inverse,startMap: self.start.inverse)
     }
 
-    init(vertices: [DynamicsPoint], triangles: [DynamicsTriangle]) {
+    init(vertices: [DynamicsPoint], triangles: [DynamicsTriangle], needsExterior: Bool = true) {
         self.vertices = vertices
-        solid = SolidFeatures(vertices,triangles)
+        // Two-sided kinematic facets only need the triangle hierarchy.
+        solid = SolidFeatures(vertices, needsExterior ? triangles : [])
         let bounds = triangles.map { ContactBounds(vertices[Int($0.x)],vertices[Int($0.y)],vertices[Int($0.z)]) }
         var order = Array(triangles.indices)
         nodes.reserveCapacity(2*triangles.count)

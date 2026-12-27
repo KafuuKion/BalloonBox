@@ -18,6 +18,7 @@ struct AssetShell: Sendable {
     private let mouthArea: Double
     private let reference: OpenWorldReference
     private let surface: AssetSurface
+    private let roll: DynamicsRoll.Source?
     private let reduction: RingGrid?
     private let displayNodes: [Int]
     private let wallStride: Int
@@ -82,6 +83,7 @@ struct AssetShell: Sendable {
             drawn.bindRelief(mesh, peak: pose.freeAir)
         }
         surface = drawn
+        roll = drawn.fixedRoll(at: position, rotation: rotation)
     }
 
     private static func boundary(_ faces: [DynamicsTriangle]) -> [Int32]? {
@@ -111,6 +113,7 @@ struct AssetShell: Sendable {
                                   limit: limit, referenceThickness: thickness, positions: initial.positions,
                                   fixed: fixed, air: gas, mouth: mouth, mouthArea: mouthArea,
                                   puffedAir: reference.segments[0].end.air)
+        if let roll { shell.roll = DynamicsRoll(roll, shell: shell) }
         shell.position = position
         shell.rotation = rotation
         shell.referenceAt = { [reference] in reference.at($0) }
