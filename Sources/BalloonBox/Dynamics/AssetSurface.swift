@@ -135,9 +135,32 @@ private struct RollBinding: Sendable {
         // z(1-z/3r)^2 peaks at 4r/9. Keep the additional excursion
         // within one radius of the join even for a collapsed neck.
         slope = min(slope,9.0/4.0)
+        // The uniform bend can flatten a returning fold against the rim:
+        // its axial advance vanishes while the radial tangent reverses.
+        // Recover a local departure angle before taking wall normals. Only
+        // use the excursion left by the peak of the uniform bend.
+        let reserve = amount*radius*max(0,1-4*slope/9)
+        let freedom = min(1,max(0,(gap-width-offset-radius)/(2*radius)))
+        let response = min(1,slope)*freedom
+        func taper(_ distance: Double) -> Double {
+            let a = min(1,max(0,2-distance))
+            return a*a*(3-2*a)
+        }
         for sample in band {
-            let step = (offset+sample.height*slope)*sample.falloff
-            mid[sample.index] += (amount*step)*up
+            let i = sample.index, z = sample.height
+            var step = amount*((offset+z*slope)*sample.falloff)
+            if reserve > 0, response > 0, z > 0, z < 2*radius {
+                let rise = simd_dot(mid[i]-centre,up)+amount*z*slope*sample.falloff
+                if abs(rise) < 2*depth {
+                    // The departure slope starts at depth/radius. Its rise
+                    // peaks at half the roll depth one radius from the seam.
+                    let u = z/radius, scale = depth*u/(1+u*u)
+                    let ratio = rise/scale
+                    let weight = taper(u)*taper(abs(rise)/depth)
+                    step += min(reserve,response*weight*scale/(1+ratio*ratio))
+                }
+            }
+            mid[i] += step*up
         }
         return amount
     }
