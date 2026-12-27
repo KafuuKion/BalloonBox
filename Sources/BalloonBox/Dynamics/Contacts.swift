@@ -8,6 +8,7 @@ final class DynamicsContacts {
     private let selfContact = DynamicsSelfContact()
     private(set) var meshes: [ObjectIdentifier: ContactMesh] = [:]
     private var finishing = false
+    private var fixedReaction: DynamicsSelfContact.Reactions?
     private var stabilizing = false
     private var candidates: [Pair: ContactMesh.Candidates] = [:]
     // Tangential impulses arise from the attempted motion. Once a whole
@@ -77,9 +78,11 @@ final class DynamicsContacts {
     }
 
     func project(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double, iteration: Int) {
+        fixedReaction = bodies.contains { $0.fixed && !$0.dragging } ? [:] : nil
         projectExternal(shells: shells, bodies: bodies, floor: floor, dt: dt)
         checkedFolds = true
-        selfContact.project(shells: shells)
+        selfContact.project(shells: shells, reactions: fixedReaction)
+        fixedReaction = nil
         projected += selfContact.projected
     }
 
@@ -128,13 +131,24 @@ final class DynamicsContacts {
                 // A small lift can transfer a residual to another patch with
                 // a larger normal gap. Stop when no feature moved; the sweep
                 // budget still bounds the cost of incompatible supports.
+                var lifted = [DynamicsBody]()
                 for _ in 0..<16 {
+                    lifted.removeAll(keepingCapacity: true)
                     let before = projected
                     correctionPeak = 0
                     for b in bodies where meshes[ObjectIdentifier(b)] != nil {
+                        let y = b.position.y
                         for s in shells { softPair(s,b,dt,false) }
+                        if b.position.y > y { lifted.append(b) }
                     }
                     if before == projected { break }
+                }
+                // At touchdown a sliding vertex can trade the same gap with
+                // its neighbour. Finish the shared vertical displacement
+                // before closing the opposite side at the resulting pose.
+                for b in lifted {
+                    for s in shells { softPair(s,b,dt,false,closure: .lift) }
+                    for s in shells { softPair(s,b,dt,false,closure: .upper) }
                 }
                 stabilizing = false
             }
@@ -181,7 +195,10 @@ final class DynamicsContacts {
         }
     }
 
-    private func softPair(_ s: DynamicsShell, _ body: DynamicsBody, _ dt: Double, _ audit: Bool) {
+    private enum FloorClosure { case lift, upper }
+
+    private func softPair(_ s: DynamicsShell, _ body: DynamicsBody, _ dt: Double, _ audit: Bool,
+                          closure: FloorClosure? = nil) {
         let pair = Pair(a: s.id,b: body.id)
         let mesh = meshes[ObjectIdentifier(body)]
         let obstacle = ContactObstacle(body: body,face: nil)
@@ -225,6 +242,27 @@ final class DynamicsContacts {
                 if stabilizing {
                     let separation = tri.separation(from: q, margin: 0)
                     if separation.gap >= 0 { return false }
+                    if closure == .lift {
+                        // The floor supports the trapped layer. Only use a
+                        // floor-facing plane on the exterior of a closed prop.
+                        // The dominant vertical component bounds the lift
+                        // even at a grazing contact.
+                        let n = separation.n
+                        guard n.y < 0, n.y*n.y >= n.x*n.x + n.z*n.z,
+                              let face = feature.face, let exterior = mesh?.exterior(face),
+                              simd_dot(exterior,n) > 0,
+                              separationFraction(pair,start,q0,dt) == 1 else { return false }
+                        let support = q.range(n).y
+                        var depth = 0.0
+                        for k in 0..<3 {
+                            depth = max(depth, support + thickness[k] - simd_dot(n,tri.frame[k]))
+                        }
+                        let lift = depth / -n.y
+                        body.position.y += lift
+                        body.bias.y += lift
+                        projected += 1
+                        return true
+                    }
                     correctionPeak = max(correctionPeak,-separation.gap)
                 }
                 guard var contact = tri.contact(from: q, before: start, previousBody: q0, margin: margin, planeOnly: true)
@@ -246,6 +284,7 @@ final class DynamicsContacts {
                 // still cuts the obstacle. Keep all three nodes on the incident side of
                 // the same plane. For a mesh the plane belongs only to this face.
                 let n = contact.n
+                if closure == .upper && n.y <= 0 { return false }
                 var shape = q
                 var support = shape.range(n).y
                 var active = false
@@ -500,6 +539,15 @@ final class DynamicsContacts {
         let depth = gapDepth-(1-fraction)*previous
         guard depth > 1e-12 else { return }
         correctionPeak = max(correctionPeak,depth)
+        // Only a stationary support keeps its plane across projections.
+        // A handled prop sweeps its own path, even with zero inverse mass.
+        // Exclude tangential slip and friction from the support normal.
+        if fixedReaction != nil, case let .rigid(prop,_) = b, prop.fixed, !prop.dragging,
+           case let .membrane(s,t,w) = a {
+            for k in 0..<3 where w[k] != 0 {
+                fixedReaction?[ObjectIdentifier(s), default: [:]][Int(t[k]), default: .zero] += n * (w[k] * depth)
+            }
+        }
         let old = min(depth,previous*fraction)
         if n.y < 0, let ground, case let .membrane(s,t,w) = a,
            case let .rigid(body,_) = b, body.inverseMass > 0 {

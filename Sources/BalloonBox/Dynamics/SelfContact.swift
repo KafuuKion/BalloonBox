@@ -34,7 +34,10 @@ final class DynamicsSelfContact {
     private(set) var unresolved = 0
     private(set) var maxPenetration = 0.0
 
-    func project(shells: [DynamicsShell], final: Bool = false, freePose: [[DynamicsPoint]]? = nil) {
+    typealias Reactions = [ObjectIdentifier: [Int: DynamicsPoint]]
+
+    func project(shells: [DynamicsShell], final: Bool = false, freePose: [[DynamicsPoint]]? = nil,
+                 reactions: Reactions? = nil) {
         projected = 0
         unresolved = 0
         maxPenetration = 0
@@ -49,7 +52,7 @@ final class DynamicsSelfContact {
             group = FoldGroup(shells)
             groups[key] = group
         }
-        group.solver.solve(shells, final: final, freePose: freePose)
+        group.solver.solve(shells, final: final, freePose: freePose, reactions: reactions)
         projected = group.solver.projected
         unresolved = group.solver.unresolved
         maxPenetration = group.solver.maxPenetration
@@ -175,6 +178,8 @@ private struct FoldSolver {
     private var crossedPlane = false
     private var x: [V] = []
     private var h: [Double] = []
+    private var supports: [V] = []
+    private var supported = [Int]()
     private var inv: [Double] = []
     private var bias: [V] = []
 
@@ -399,7 +404,8 @@ private struct FoldSolver {
         return 0
     }
 
-    mutating func solve(_ shells: [DynamicsShell], final: Bool, freePose: [[V]]?) {
+    mutating func solve(_ shells: [DynamicsShell], final: Bool, freePose: [[V]]?,
+                        reactions: DynamicsSelfContact.Reactions?) {
         let separationOnly = freePose != nil
         crossedPlane = false
         projected = 0
@@ -425,6 +431,25 @@ private struct FoldSolver {
             h = shells.flatMap { $0.thickness }
             inv = shells.flatMap { $0.inverseMass }
             bias = shells.flatMap { $0.bias }
+        }
+        // The last material iteration and the closing sweeps share a rigid
+        // pose. Replace its normals at the next external projection.
+        if !final {
+            for i in supported { supports[i] = .zero }
+            supported.removeAll(keepingCapacity: true)
+            if let reactions, !reactions.isEmpty {
+                if supports.isEmpty { supports = Array(repeating: .zero, count: x.count) }
+                var first = 0
+                for shell in shells {
+                    if let patch = reactions[ObjectIdentifier(shell)] {
+                        for (i,normal) in patch where simd_length_squared(normal) > 0 {
+                            supports[first+i] = simd_normalize(normal)
+                            supported.append(first+i)
+                        }
+                    }
+                    first += shell.positions.count
+                }
+            }
         }
         if let freePose {
             // The rigid sweep just pushed these nodes out of a solid.
@@ -720,6 +745,35 @@ private struct FoldSolver {
         return true
     }
 
+    // Project each contact gradient onto the directions allowed by its
+    // support. Compute the effective inverse mass in those same directions.
+    private mutating func slide(_ q: I4, _ hit: FoldHit, _ start: FoldGeometry, _ depth: Double) -> Bool {
+        let a = Int(q.x), b = Int(q.y), c = Int(q.z), d = Int(q.w)
+        let n = hit.normal, w = hit.weights
+        let blocked = simd_min(W(simd_dot(n,supports[a]),simd_dot(n,supports[b]),
+                                 simd_dot(n,supports[c]),simd_dot(n,supports[d])) * w, W.zero)
+        guard blocked != .zero else { return false }
+        let u = w.x*n - blocked.x*supports[a]
+        let v = w.y*n - blocked.y*supports[b]
+        let r = w.z*n - blocked.z*supports[c]
+        let s = w.w*n - blocked.w*supports[d]
+        let mass = inv[a]*simd_length_squared(u) + inv[b]*simd_length_squared(v)
+                 + inv[c]*simd_length_squared(r) + inv[d]*simd_length_squared(s)
+        guard mass > 0 else { return false }
+        let peak = max(inv[a]*simd_length(u),inv[b]*simd_length(v),inv[c]*simd_length(r),inv[d]*simd_length(s))
+        let dx = depth / max(mass,peak)
+        let prior = min(depth, max(0,hit.gap - simd_dot(n,start.vector(w)))) / max(mass,peak)
+        x[a] += inv[a]*dx*u
+        x[b] += inv[b]*dx*v
+        x[c] += inv[c]*dx*r
+        x[d] += inv[d]*dx*s
+        bias[a] += inv[a]*prior*u
+        bias[b] += inv[b]*prior*v
+        bias[c] += inv[c]*prior*r
+        bias[d] += inv[d]*prior*s
+        return true
+    }
+
     private mutating func resolve(_ index: Int, measure: Bool, protect: Bool = false, separationOnly: Bool = false) {
         let pair = pairs[index]
         let q = pair.ids
@@ -771,6 +825,10 @@ private struct FoldSolver {
             return
         }
         let scale = W(inv[a],inv[b],inv[c],inv[d]) * w
+        if !supported.isEmpty && !separationOnly && slide(q,hit,start,penetration) {
+            projected += 1
+            return
+        }
         let denom = simd_dot(w,scale)
         guard denom > 0 else {
             unresolved += 1
