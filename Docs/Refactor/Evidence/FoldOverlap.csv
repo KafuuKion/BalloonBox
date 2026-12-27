@@ -1,0 +1,9 @@
+版本,场景,阶段,帧数,中位毫秒,P95毫秒,最慢毫秒
+原版,treble-sphere,settled,120,60.621,75.161,110.853
+快速排除,treble-sphere,settled,120,54.717,62.438,69.93
+原版,donut-mesh,settled,120,70.702,89.477,114.367
+快速排除,donut-mesh,settled,120,65.54,82.622,120.741
+原版,treble-torus,fixedhold,120,175.787,233.877,275.94
+快速排除,treble-torus,fixedhold,120,159.835,214.259,255.929
+原版,treble-torus,freehold,120,103.929,132.752,190.954
+快速排除,treble-torus,freehold,120,93.155,118.726,138.873

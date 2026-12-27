@@ -2,11 +2,12 @@
 
 ## 当前接续
 
-2026年12月27日14:11，本机main与外部重构并行。产品源码`12bd562`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-12bd562/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-12bd562/BalloonBox-0.1.0-macOS-arm64-20261227-140628.9BSCcT.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-12bd562/build-receipt.txt>)。本机临时签名，应用与Quick Look扩展严格验签、ZIP解包回读一致。[人工验收入口](Manual-Acceptance.md)。
+2026年12月27日14:38，本机main与外部重构并行。产品源码`b64ba75`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-b64ba75/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-b64ba75/BalloonBox-0.1.0-macOS-arm64-20261227-142219.00XX5W.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-b64ba75/build-receipt.txt>)。本机临时签名，应用与Quick Look扩展严格验签、ZIP解包回读一致。[人工验收入口](Manual-Acceptance.md)。
 
-- [密集折叠和膜层自交](Folds-2026-12-27.md)。先按原顺序修正保留的接触对，同时只读查找新接触。相同轨迹的四组密集保持场景单帧中位耗时降低2.4%-11.6%。改进后的求解仍有慢帧，固定环改变受力轨迹后独立保持段为176.22毫秒。
+- [密集折叠和膜层自交](Folds-2026-12-27.md)。先按原顺序修正保留的接触对，同时只读查找新接触。相同轨迹的四组密集保持场景单帧中位耗时降低2.4%-11.6%。固定支撑改动后，快速排除使四组中位耗时降低7.3%-10.4%，固定环降至159.84毫秒。详见[交叉计时](Refactor/Evidence/FoldOverlap.csv)。密集保持段仍有慢帧。
 - 只保留静止固定道具的支撑法向，手持移动沿实际路径扫掠。自由道具被地面抬高后，复核下方余隙及上侧接触。Treble固定环放空自交从272降至76对，保持1秒从214降至16对。应用直接充放气1,120帧没有道具穿膜和换侧，4次放空保存重开保持一致。[膜层自交对照图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/膜层自交对照.html>)和[离屏证据](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/fold-study/README.md>)。
 - 自由环有静置的路径在放空时从7增至16对，交线变长，1秒后消除。重开横拖折返再回充的91对也在1秒后消除。下一步分开追踪短距离折层和相隔10-24条网格边的穿入，同时处理密集帧耗时。三族共用同一套计算。最大气量眼孔尖角仍待解决。
+- [显示双壁和卷口](Folds-2026-12-27.md#显示内外壁与卷口)。按原件重建回充后的显示双壁，固定环有25对相交，自由环有1,460对。后者1,379对涉及卷口或连接面。物理中面回充时已清零。接缝和颈部连续弯折在独立离屏版验证。
 
 ## 12月27日13:15连续调力与同场运动
 
