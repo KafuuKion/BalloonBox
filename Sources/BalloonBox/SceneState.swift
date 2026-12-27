@@ -3219,6 +3219,29 @@ final class SceneState {
         return published
     }
 
+    /// Record the editor's round trip to Float and Euler angles.
+    /// Tier-2 Photorealistic Still / Export Refinement (Spec §2.5.3):
+    /// Refines active OPEN balloon meshes under the exact same AVBD variational energy functional
+    /// with tightened contact clearance (0.5 * dHat) without disturbing live velocities.
+    func refinedOpenSurfacesForStill(objects sourceObjects: [SceneObject]) async -> [UUID: PhotoMesh] {
+        let active = sourceObjects.filter(\.participatesInPhysics)
+        guard active.contains(where: { $0.inflation != nil }) else { return [:] }
+        let worker = dynamicsWorker ?? SceneDynamics()
+        let drives = worldBalloonDrives(active)
+        let items = active.compactMap { object in
+            SceneDynamicsInput.Item(object, held: manipulatedID, force: activeOpenSurfaceForce(for: object.id), drive: drives[object.id])
+        }
+        var inside: [UUID: UUID] = [:]
+        for wall in active where wall.inflation != nil {
+            for propID in wall.kind.roundOpenBalloon?.dynamicsState?.inside ?? [] {
+                inside[propID] = wall.id
+            }
+        }
+        let input = SceneDynamicsInput(items: items, dt: 1.0 / 60.0, reset: dynamicsWorker == nil, inside: inside)
+        let refined = await worker.refineForStill(input: input, maxIterations: 45, timeBudgetMs: 120.0)
+        return refined.mapValues(\.mesh)
+    }
+
     func advance(by delta: Float) {
         guard !workspaceHidden, !isPaused, documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
         validateRunningRoundAnchorPlacement()

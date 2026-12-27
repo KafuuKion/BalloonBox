@@ -19,9 +19,10 @@ public enum GasCavity {
     public typealias Tri = SIMD3<Int32>
 
     public static let atmosphericPressure: Double = 101_325.0
-    /// Gentle vacuum floor (-60 Pa) for OPEN deflation wrapping: gently drapes membrane around
-    /// interior props (BX-50) without crushing the shell into a violent vacuum-sucked crumple.
-    public static let vacuumFloorPressure: Double = -60.0
+    /// Physical atmospheric floor (0 Pa) for OPEN untied balloons: deflating membranes gently relax
+    /// and drape tautly around interior props (BX-50) without artificial vacuum suction pinching
+    /// opposing walls through a torus prop's central hole.
+    public static let vacuumFloorPressure: Double = 0.0
     public static let vacuumSoftplusBeta: Double = 0.04
 
     public struct State: Sendable {

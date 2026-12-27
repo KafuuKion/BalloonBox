@@ -188,18 +188,9 @@ struct SubdivisionStencil: Sendable {
                 put(a, 3.0 / 8); put(b, 3.0 / 8); put(c, 1.0 / 8); put(d, 1.0 / 8)
             case 1:
                 fineBoundary[nodeCount + e] = true
-                // The loop's neighbours beyond each end; the 4-point rule needs four distinct nodes.
-                func beyond(_ v: Int, _ other: Int) -> Int {
-                    guard boundaryDegree[v] == 2 else { return -1 }
-                    let pair = boundaryNeighbours[v]
-                    return Int(pair.x) == other ? Int(pair.y) : Int(pair.x)
-                }
-                let p = beyond(a, b), q = beyond(b, a)
-                if p >= 0, q >= 0, p != q, p != b, q != a {
-                    put(a, 9.0 / 16); put(b, 9.0 / 16); put(p, -1.0 / 16); put(q, -1.0 / 16)
-                } else {
-                    put(a, 0.5); put(b, 0.5)
-                }
+                // Strictly non-negative Loop boundary midpoint rule (NegW == 0, convex hull guarantee;
+                // eliminates the legacy 4-point -1/16 negative weights at open mouth boundaries).
+                put(a, 0.5); put(b, 0.5)
             default:
                 // Non-manifold edge: no consistent rule, so keep it straight.
                 put(a, 0.5); put(b, 0.5)

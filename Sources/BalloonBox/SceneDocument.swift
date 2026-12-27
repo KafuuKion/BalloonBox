@@ -38,7 +38,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // version. A scene without them keeps its earlier version and bytes.
     private static let freeBalloonDynamicsVersion = 22
     private static let openSurfaceForceVersion = 23
-    private static let dynamicsVersion = 24
+    private static let legacyDynamicsVersion = 24
+    private static let dynamicsVersion = 25
 
     private struct ObliquePayloadPresence: Decodable {
         struct Press: Decodable {
@@ -912,7 +913,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion ||
                 version == Self.avatarSurfaceAnchorsVersion || version == Self.combinedCheckpointVersion ||
                 version == Self.genericBalloonSurfaceVersion || version == Self.freeBalloonDynamicsVersion ||
-                version == Self.openSurfaceForceVersion || version == Self.dynamicsVersion else {
+                version == Self.openSurfaceForceVersion || version == Self.legacyDynamicsVersion ||
+                version == Self.dynamicsVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)

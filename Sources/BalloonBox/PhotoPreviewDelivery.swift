@@ -508,10 +508,12 @@ final class PhotoPreviewDelivery {
     }
 
     private func makeRequest(scene: SceneState, photography: PhotoBackground, sample: SimulationSample,
-                             camera: WorkspaceCamera) throws -> PhotoBackground.RenderRequest {
-        try photography.prepareRender(objects: sample.objects, mode: photography.renderMode,
+                             camera: WorkspaceCamera, refinedOpenSurfaces: [UUID: PhotoMesh] = [:]) throws -> PhotoBackground.RenderRequest {
+        var openSurfaces = sample.openSurfaces
+        for (id, mesh) in refinedOpenSurfaces { openSurfaces[id] = mesh }
+        return try photography.prepareRender(objects: sample.objects, mode: photography.renderMode,
             avatars: sample.avatars, workspaceCamera: camera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces, openSurfaces: sample.openSurfaces)
+            importedMembranes: scene.importedMembraneSurfaces, openSurfaces: openSurfaces)
     }
 
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
@@ -533,11 +535,19 @@ final class PhotoPreviewDelivery {
         let probePose = scene.objectPoseRevision
         #endif
         let renderedSample = sample ?? SimulationSample(scene: scene, vrm: vrm)
-        let request = try makeRequest(scene: scene, photography: photography, sample: renderedSample, camera: revision.camera)
+        let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
+        let refinedOpen: [UUID: PhotoMesh]
+        if photography.isPhotorealistic && quality != .fast && renderedSample.objects.contains(where: { $0.inflation != nil }) {
+            refinedOpen = await scene.refinedOpenSurfacesForStill(objects: renderedSample.objects)
+            guard isCurrent() else { throw CancellationError() }
+        } else {
+            refinedOpen = [:]
+        }
+        let request = try makeRequest(scene: scene, photography: photography, sample: renderedSample,
+                                      camera: revision.camera, refinedOpenSurfaces: refinedOpen)
         #if BALLOONBOX_OFFSCREEN
         let prepareSeconds = CACurrentMediaTime() - probeStart
         #endif
-        let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
         let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
         let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)
         // Before a complete frame larger than a drag frame, show the released pose at drag size,

@@ -7,6 +7,12 @@ public enum RigidShapeV2: Sendable {
     case sphere(radius: Double)
     case box(halfExtents: SIMD3<Double>)
     case mesh(StaticTriangleMeshBVH)
+
+    @inline(__always)
+    public var isPlane: Bool {
+        if case .plane = self { return true }
+        return false
+    }
 }
 
 /// Static Triangle Mesh BVH in body-local coordinates (built once on import; zero per-frame rebuild!).

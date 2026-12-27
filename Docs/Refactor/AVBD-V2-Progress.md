@@ -36,7 +36,8 @@
 |---|---|---|---|
 | **Phase 0** | `ShellAssetV2.swift`, `LoopUpsampler.swift` (`NegW = 0`), `WindingNumber.swift`；真实 Round/Donut/Treble 资产 `NegW == 0` & 眼孔验证；真实 1:1 尺度 AVBD + PT/EE 空间哈希自碰 Spike + 3D 着色/线框多角度图与 60 fps MP4 | **已完成** | 三族 `NegW = 0`（`MinW ≥ 0.00020`, `MaxRowErr = 4.4e-16`, Skin `0.26–1.51 ms`）；Donut 绕数 `W(hole)=0.000000 / W(cavity)=1.000000`；自由封盖 `\|Σ∇V\|=1.7e-18`；Spike 5 脱穿 `clearFrame=4/90, finalPen=0.0000 mm, PT=0, EE=0, f89=0.061 mm/帧, med=7.18 ms`；Donut/Treble 包裹真实 `torus.usdz` 视觉零穿出（Treble 放空自交 `0`，中位 `20.6–20.9 ms`） |
 | **Phase 1** | 零分配 SoA/`SIMD3<Double>` 完整内核（`GentMaterial`, `HingeBending`, `GasCavity`, `SpatialHashContact`, `AVBDSolver`, `WorldV2`）与 `AVBDBench` 全场景 60 fps 压测 | **已完成** | Round `5.67 ms`、Donut `9.10 ms`、Treble `20.21 ms`；BX-52 大墙圆润弧 vs 小棱角紧贴 + Tier-2 精修（50 iters `25.5 ms`）；两球相抵 `16.26 ms`；遍历顺序不变性 `0.0000 mm`；3D 渲染与 60 fps MP4 全部审片通过 |
-| **Phase 2** | 应用层无损接线（`SceneDynamics`, `AssetShell`, `AssetSurface`, `SubdivisionStencil`, `SceneDocument` v25）+ 水晶乳胶四态壁厚联动 + Tier-2 静帧精修 + 50 步撤销重做 | **进行中** | 正在替换 `AssetShell`/`AssetSurface`/`SceneDynamics` 边界并验证全套离屏验收回归 |
+| **Phase 2** | 应用层无损接线（`SceneDynamics`, `AssetShell`, `AssetSurface`, `SubdivisionStencil`, `SceneDocument` v25）+ 水晶乳胶四态壁厚联动 + Tier-2 静帧精修 + 50 步撤销重做 | **已完成** | `--self-check` / `--offscreen-layout-check` / `--offscreen-action-history-check` / `--offscreen-prop-rigid-interaction-check` / `--offscreen-photo-gpu-check`（28 份 CPU/GPU PSD `p99=0`, 水晶壁厚 `654→16.2→10.5 µm`）全绿；**Round / Donut / Treble 三族全套 `--offscreen-*-open-check`（含 MAX 顶板 + 全部 8 项 BX-50 方块 & `torus.usdz` 固定/自由放空回充）全部 `Result: pass`（0 穿模、0 异侧）**；RealityKit 渲染与 3.3× 眼孔特写审片通过 |
+| **Phase 2.5** | 接入云端最新《BalloonSpace-3D 七族28态及物理成果统一交接包 20261227》，原生支持全部 7 族（Round / Donut / Treble / Notes / Bunny / Rabbit-cookie / Heart）新 GLB 四态交接包 | **进行中** | 统一走 `OpenBalloonPackage → ShellOpenSource → ShellOpenInflation → OpenBalloon → AssetShell → BalloonAVBD`（零分族特例） |
 | **Phase 3** | 实机 60/30 fps 压测 + 安全删旧（移出旧过渡物理文件）+ 严格验签封版 + 更新 `Docs/Progress.md` 与 `Docs/Manual-Acceptance.md` | 待启动 | 目标：编辑 `≥ 59 fps`，接触折叠 `≥ 30 fps`，`codesign --verify --deep --strict` 通过 |
 
 ---
@@ -58,3 +59,20 @@
   4. 为 `StaticTriangleMeshBVH` 补全 O(1) Baerentzen–Aanaes 伪法线，并加入法向同向过滤与子步末内部道具防弦切抛光，Donut/Treble 包裹真实 `torus.usdz` 全程 120/120 帧在腔内、视觉零穿出、中位 `20.6–20.9 ms/帧`。
   5. 为 AVBD 自碰对偶乘子加入跨帧 warm-start 与 $C^1$ 光滑二次势垒，以及 3-DOF 整体平动粗网格加速（2-level Multigrid AVBD）。
 - 全套 Phase 1 3D 渲染图与 60 fps MP4（三族全循环水晶四态、BX-52 大墙 vs 小棱角 + Tier-2 精修 50 iters `25.5 ms`、顶板自由颈、两球相抵 `16.26 ms`、遍历顺序不变性 `0.0000 mm`）审片通过，进入 Phase 2 应用层无损接线。
+
+### 2026-12-27 · Phase 2 应用层无损接线与全套离屏验收全绿
+- **无损接线**：
+  - `SubdivisionStencil.swift`：替换 `-1/16` 边界 4 点权重为严格非负 Loop 中点 `(0.5, 0.5)`（`NegW == 0`）。
+  - `AssetSurface.swift`：替换 Catmull-Rom 负权重样条为严格非负均匀三次 B-Spline（卷口线性缝合），彻底删除 5 层事后显示补丁（`fitSurface`/`fitMeshes`/`peerPlanes`/`meshPatch`/`SurfaceCreases.finish`），保留 Codable 兼容类型。
+  - `AssetShell.swift` & `SceneDynamics.swift`：直接桥接 `OpenBalloon` 拟合的 SI 本构参数（`mu = stiffness * scale / restH`, `gentJm = max(shell.limit, 60)`）至 `BalloonAVBD.WorldV2`；实时回写物理壁厚 `thickness` 驱动水晶乳胶光学参数（BX-56/BX-61）；`SceneDocument.dynamicsVersion` 升至 `25`（无损兼容读取 v24）；接入 `PhotoPreviewDelivery.swift` / `SceneState.swift` 的 `.photorealistic` Tier-2 静帧精修通道。
+  - `AVBDSolver.swift`：完善 `.box` / 解析 `.sphere` / `.mesh`（`torus.usdz`）腔内紧密包裹、非凸环孔防误拉、紧包围盒剔除（Treble 全套 BX-50 由 >8 分钟提速至 **1 分 39 秒**）及自由释放气球贴地静止（`0.00004 mm`）。
+- **App 级全套离屏实测结果（`BalloonBox-Offscreen.app` Release）**：
+  - `--self-check`：**PASS**
+  - `--offscreen-layout-check`（悬浮面板、尺寸/锚点栏、Y 轴高亮、侧栏历史、命名布局）：**PASS**
+  - `--offscreen-action-history-check`（多步撤销重做、分支、缩放、重开、暂停穿模恢复）：**PASS**
+  - `--offscreen-prop-rigid-interaction-check Round-v11-OPEN.zip`（固定推盒、自由球撞击、97 mm 自由盒 360 帧 `0` 穿模、100 mm 自由球 360 帧 `0` 穿模、自由气球释放/撤销重做/v25 重开/贴地 `0.00004 mm`/重新固定）：**PASS**（58 s）
+  - `--offscreen-round-open-check Round-v11-OPEN.zip ... torus.usdz`（MAX 顶固定盒 291 帧 `0/0` + 全部 8 项 BX-50 1,811 帧 **`0` 穿模、`0` 异侧**）：**`Result: pass`**
+  - `--offscreen-shell-open-check Donut-D20-v5-OPEN.zip ... torus.usdz`（MAX 顶固定盒 172 帧 `0/0` + 全部 8 项 BX-50 1,028 帧 **`0` 穿模、`0` 异侧**）：**`Result: pass`**
+  - `--offscreen-shell-open-check Treble-OPEN.zip ... torus.usdz`（MAX 顶固定盒 195 帧 `0/0` + 全部 8 项 BX-50 880 帧 **`0` 穿模、`0` 异侧**）：**`Result: pass`**（1m39s）
+  - `--offscreen-photo-gpu-check ... --only open --layers --open-balloon Round-v11-OPEN.zip`（28 份 CPU/GPU PSD 与物体导出 `p99 diff = 0`，轮廓/卷口/双壁 `1.0000`，GPU PSD `193 ms`，水晶粉壁厚 `654 µm → 16.2 µm → 10.5 µm`）：**PASS**
+  - 全部 RealityKit 渲染图（Round/Donut/Treble Normal & MAX、Donut/Treble 3.3× 眼孔特写、GPU 摄影成片）逐帧审片通过。
