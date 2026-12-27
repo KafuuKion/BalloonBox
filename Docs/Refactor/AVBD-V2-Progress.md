@@ -1,0 +1,60 @@
+# BalloonBox 3D 气球物理子系统重构进展（AVBD V2）
+
+- **开始日期**：2026-12-27
+- **基线标签**：`baseline-pre-avbd-20261227`（`main` @ `fbd0439`，产品验签源 `8f4580f`）
+- **开发分支**：`refactor/avbd-3d-physics`
+- **主架构规格**：`BalloonBox-Physics-Refactor-Spec-v1.md`（Coupled-Gas AVBD + `NegW = 0` Loop 极限上采样 + Van Oosterom–Strackee 广义绕数 + Tier-1 实时 / Tier-2 写实双档精修）
+- **权威需求**：仅以 `Docs/BalloonBox-Requirements.md` A 区（BX-01–BX-65）及产品北极星为准；B 区暂定阈值与历史试验门槛一律作废。
+
+---
+
+## 一、最终架构方案与相对旧引擎的核心取舍
+
+### 1.1 架构选型：Coupled-Gas AVBD + `NegW = 0` Loop 上采样 + 广义绕数
+
+1. **统一单一变分能量泛函（取代多 Pass 补丁打架）**：
+   - 将隐式 BDF1 惯性、不可压缩 Gent + $C^2$ 延伸尾超弹性膜（BX-54）、Discrete Shells 铰链弯曲、等温理想气体势能（含软负压下界与自由态封盖体积梯度）、局部施力与 $C^2$ 接触障壁 / AVBD 对偶乘子合并到同一个变分能量泛函中。
+   - **彻底废除**：`OpenWorldReference` 世界空间顶点强拉、`BroadCompression` 宏观压扁、`SurfaceCreases` 与五层显示补丁、`AssetSurface` 的负权重 Catmull-Rom 样条。
+2. **修正云端参考原型 `avbd_3d_spikes.py` 的 6 处已知缺陷**：
+   - **真图着色顺序 Gauss-Seidel AVBD**：按预计算图着色批次串行、同色批内并行更新（取代原型的 `0.55` 松弛 Block-Jacobi），保证严格遍历顺序无关与高刚度收敛。
+   - **消除接触-气压乒乓颤动**：禁止在迭代末尾对接触点做二次无约束全局气压位置推拉；将气压梯度与接触障壁 / AVBD 对偶乘子 $\lambda_c$ 联合纳入局部 $3\times 3$ 块更新，接触区自动关闭 Chebyshev 并叠加平滑接触阻尼，确保静止帧 `maxDisp < 0.05 mm/帧`。
+   - **完整 PT + EE 空间哈希自碰撞 + AVBD 对偶乘子 + 双向刚体耦合与光滑摩擦**：在真实 1:1 尺度 Donut/Treble（2,200–3,200 顶点）与真实 `Docs/Refactor/Evidence/torus.usdz` 上先跑通完整放空包裹 → 35% 重开 → 横拖折返 → 30% → 回充轨迹。
+   - **真实 1:1 尺度自由颈验证（30–50 L）**：仅固定卷边（`lipPinWeight = 1`），悬空与贴地双工况验证肩颈平滑同时拉长与撑宽、撤压同步变短与变细、无压扁/吞没/印章隆起/单帧跳变。
+   - **自由态封盖体积梯度精确分摊**：`!attached` 时将卷口虚拟封盖的体积梯度与压力反力精确分摊到 `lipRing` 顶点，确保净外力/净力矩严格为零。
+   - **`D → P → N → MAX` 内在参考度量光滑演化**：以标准化对数气量 $\tilde{a} = \ln(1 + V_{\text{air}}/V_P)$ 的单调保形 PCHIP 在内在度量空间演化 D/P 温和弯曲参考，P→N→MAX 保持颈部完全自由。
+3. **严格非负上采样（`NegW = 0`）**：
+   - 全族统一使用严格非负凸组合 Loop 极限/细分算子（含边界非负规则，同时消除 `AssetSurface` Catmull-Rom、旧 `RingGrid` 负 Hermite 与旧 `SubdivisionStencil` `-1/16` 4 点边界权重），保证显示顶点严格位于物理控制笼凸包内。
+4. **应用层无损隔离与双档精修**：
+   - 核心求解器独立为 SwiftPM 库目标 `BalloonAVBD`（位于 `Sources/BalloonBox/Dynamics/AVBD/`），`AVBDBench` 独立离屏基准工具不编入发布 `.app`。
+   - `SceneShellState` 升级为 v25（向下无损兼容读取 v24），严禁破坏非物理模块（HDR/深度 HEIC/EXIF/PSD/Metal 摄影/VRM/Liquid Glass 工作区/50 步撤销重做/TextEdit 暂存/QuickLook/只读授权）。
+
+---
+
+## 二、阶段路线图与实时进展
+
+| 阶段 | 核心交付 | 状态 | 关键证据与指标 |
+|---|---|---|---|
+| **Phase 0** | `ShellAssetV2.swift`, `LoopUpsampler.swift` (`NegW = 0`), `WindingNumber.swift`；真实 Round/Donut/Treble 资产 `NegW == 0` & 眼孔验证；真实 1:1 尺度 AVBD + PT/EE 空间哈希自碰 Spike + 3D 着色/线框多角度图与 60 fps MP4 | **已完成** | 三族 `NegW = 0`（`MinW ≥ 0.00020`, `MaxRowErr = 4.4e-16`, Skin `0.26–1.51 ms`）；Donut 绕数 `W(hole)=0.000000 / W(cavity)=1.000000`；自由封盖 `\|Σ∇V\|=1.7e-18`；Spike 5 脱穿 `clearFrame=4/90, finalPen=0.0000 mm, PT=0, EE=0, f89=0.061 mm/帧, med=7.18 ms`；Donut/Treble 包裹真实 `torus.usdz` 视觉零穿出（Treble 放空自交 `0`，中位 `20.6–20.9 ms`） |
+| **Phase 1** | 零分配 SoA/`SIMD3<Double>` 完整内核（`GentMaterial`, `HingeBending`, `GasCavity`, `SpatialHashContact`, `AVBDSolver`, `WorldV2`）与 `AVBDBench` 全场景 60 fps 压测 | **已完成** | Round `5.67 ms`、Donut `9.10 ms`、Treble `20.21 ms`；BX-52 大墙圆润弧 vs 小棱角紧贴 + Tier-2 精修（50 iters `25.5 ms`）；两球相抵 `16.26 ms`；遍历顺序不变性 `0.0000 mm`；3D 渲染与 60 fps MP4 全部审片通过 |
+| **Phase 2** | 应用层无损接线（`SceneDynamics`, `AssetShell`, `AssetSurface`, `SubdivisionStencil`, `SceneDocument` v25）+ 水晶乳胶四态壁厚联动 + Tier-2 静帧精修 + 50 步撤销重做 | **进行中** | 正在替换 `AssetShell`/`AssetSurface`/`SceneDynamics` 边界并验证全套离屏验收回归 |
+| **Phase 3** | 实机 60/30 fps 压测 + 安全删旧（移出旧过渡物理文件）+ 严格验签封版 + 更新 `Docs/Progress.md` 与 `Docs/Manual-Acceptance.md` | 待启动 | 目标：编辑 `≥ 59 fps`，接触折叠 `≥ 30 fps`，`codesign --verify --deep --strict` 通过 |
+
+---
+
+## 三、阶段工作日志
+
+### 2026-12-27 · 启动与基线核验
+- 核对 `main` 位于 `fbd0439`（产品验签提交 `8f4580f`），工作树干净。
+- 已在 `main` 上创建只读标签 `baseline-pre-avbd-20261227`，切出开发分支 `refactor/avbd-3d-physics`。
+- 已拉取云端 `BalloonBox-Physics-Refactor-Spec-v1.md`、`avbd_3d_spikes.py`、`spikes_verification_report.json` 及三族真实 12月4日 OPEN 交接包（Round v11 / Donut D20 v5 / Treble）至临时工作区（不入 Git）。
+- 盘点现有管线发现：`AssetSurface.swift`（Catmull-Rom）、`RingGrid.swift`（三次 Hermite）与 `SubdivisionStencil.swift`（边界 4 点 `-1/16`）三处均存在负权重，Phase 0 的 `LoopUpsampler.swift` 将一并彻底清除，确保全族全边界 `NegW == 0`。
+
+### 2026-12-27 · Phase 0 & Phase 1 完成与 3D 审片自检
+- 完成零分配 Swift 6.2 `BalloonAVBD` 核心库（`WindingNumber.swift`, `LoopUpsampler.swift`, `ShellAssetV2.swift`, `GentMaterial.swift`, `HingeBending.swift`, `GasCavity.swift`, `SpatialHashContact.swift`, `AVBDSolver.swift`, `WorldV2.swift`）及独立离屏基准/3D 渲染工具 `Experiments/AVBDBench/`（不编入发布 `.app`）。
+- 逐帧审片自检并自行打回修复的关键根因：
+  1. 修正 `GentMaterial` 压缩区 `+2 J_reg^{-6} g_A g_A^T` 曲率 Hessian 项，消除压缩棋盘折皱。
+  2. 修正 `HingeBending` 二面角梯度 `g2/g3` 符号取反缺陷（曾导致厚壁颈部在自由充气时反而向内收缩折皱），修正后 Spike 5 降至 `PT=0, EE=0, f89=0.061 mm/帧, med=7.18 ms/帧`，Treble 放空包裹自交降至 `0`。
+  3. 修正 `ShellAssetV2` 测地排除 4 跳截断（改为 20 mm 完整最短路排除，覆盖 11 mm 细颈半周长），消除光滑颈部 4,333 对假自碰并提速 3×。
+  4. 为 `StaticTriangleMeshBVH` 补全 O(1) Baerentzen–Aanaes 伪法线，并加入法向同向过滤与子步末内部道具防弦切抛光，Donut/Treble 包裹真实 `torus.usdz` 全程 120/120 帧在腔内、视觉零穿出、中位 `20.6–20.9 ms/帧`。
+  5. 为 AVBD 自碰对偶乘子加入跨帧 warm-start 与 $C^1$ 光滑二次势垒，以及 3-DOF 整体平动粗网格加速（2-level Multigrid AVBD）。
+- 全套 Phase 1 3D 渲染图与 60 fps MP4（三族全循环水晶四态、BX-52 大墙 vs 小棱角 + Tier-2 精修 50 iters `25.5 ms`、顶板自由颈、两球相抵 `16.26 ms`、遍历顺序不变性 `0.0000 mm`）审片通过，进入 Phase 2 应用层无损接线。
