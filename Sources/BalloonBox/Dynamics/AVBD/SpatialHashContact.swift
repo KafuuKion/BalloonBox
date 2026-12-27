@@ -559,8 +559,10 @@ public final class FlatSpatialHashContact {
         }
         let meanEdge = sCount > 0 ? sumEdge / Double(sCount) : 0.010
         let searchDist = max(dMargin + broadphasePadding, 0.0025)
-        // Dynamic cellSize tracks current stretched triangles so each triangle only visits 1-8 cells!
-        let cellSize = max(searchDist * 2.5, meanEdge * 1.45, maxSampledEdge * 0.85, 0.010)
+        // Dynamic cellSize tracks current stretched triangles, capped at 3x meanEdge so a single
+        // outlier stretched triangle can NEVER collapse the spatial hash into one giant cell!
+        let rawCell = max(searchDist * 2.5, meanEdge * 1.45, maxSampledEdge * 0.85, 0.010)
+        let cellSize = min(rawCell, max(meanEdge * 3.0, 0.045))
         let invCell = 1.0 / cellSize
 
         activeContacts.removeAll(keepingCapacity: true)

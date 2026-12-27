@@ -18,6 +18,7 @@ struct AssetShell: Sendable {
     private let surface: AssetSurface
     private let displayNodes: [Int]
     private let wallStride: Int
+    private let equilibriumOracle: @Sendable (Double) -> [V]?
     /// Reference mid-surface equilibrium keys (D, P, N, MAX) in object-local coordinates,
     /// used ONLY as an instant warm-start initial pose when spawning a balloon already at N or MAX.
     private let warmKeys: [(air: Double, positions: [V])]
@@ -71,20 +72,15 @@ struct AssetShell: Sendable {
         let nVerts = base.count
         let nTris = shell.triangles.count
 
-        // Convert fitted InflationShell stiffness (mu * h0 in N/m) into true shear modulus mu (Pa),
-        // with universal smooth negative-Gaussian-curvature saddle reinforcement for genus >= 1 holes!
-        var baseMu = [Double](repeating: 3.5e5, count: nTris)
+        // Convert fitted InflationShell stiffness (mu * h0 in N/m) directly into true shear modulus mu (Pa).
+        // `shell.stiffness[fi]` is already fitted per-triangle by RoundOpenInflation / ShellOpenFit to match
+        // the approved Normal & MAX shapes across all 7 families (do NOT double-stiffen saddles!).
+        var triMu = [Double](repeating: 3.5e5, count: nTris)
         for fi in 0..<nTris {
             let kScaled = shell.stiffness[fi] * scale // (mu * h0) * scale = mu * restH
             let mu = kScaled / restH
-            baseMu[fi] = max(5.0e4, min(5.0e6, mu))
+            triMu[fi] = max(5.0e4, min(5.0e6, mu))
         }
-        let triMu = Self.applyUniversalSaddleReinforcement(
-            positions: base,
-            triangles: shell.triangles,
-            lipRing: boundary,
-            baseMu: baseMu
-        )
 
         var lipPin = [Float](repeating: 0.0, count: nVerts)
         for idx in boundary { lipPin[Int(idx)] = 1.0 }
@@ -107,7 +103,7 @@ struct AssetShell: Sendable {
             triangleShearModulus: triMu,
             gentJm: gentJm,
             gentAlphaTail: 0.90,
-            bendingModulus: 2.0e5,
+            bendingModulus: 3.0e4,
             density: 940.0,
             deflatedPositions: deflatedKey.positions,
             deflatedAir: deflatedKey.air,
@@ -124,6 +120,9 @@ struct AssetShell: Sendable {
         self.warmKeys = sortedKeys
         self.displayNodes = vertices
         self.wallStride = offset
+        self.equilibriumOracle = { [weak balloon] gasStd in
+            balloon?.equilibriumMidSurfaceNodes(air: gasStd / cube, vertices: vertices, stride: offset)
+        }
         self.surface = AssetSurface(template: source.template, stride: offset, sampling: source.sampling)
     }
 
@@ -263,6 +262,7 @@ struct AssetShell: Sendable {
             )
         }
         shell.updateLipTargets()
+        shell.equilibriumOracle = equilibriumOracle
         return shell
     }
 

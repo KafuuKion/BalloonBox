@@ -216,7 +216,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     var displayName: String {
         switch model {
         case .round: "Round v11（解开）"
-        case .shell(let shell): shell.family == .treble ? "Treble（解开）" : "Donut D20 v5（解开）"
+        case .shell(let shell): "\(shell.family.displayName)（解开）"
         }
     }
 
@@ -224,7 +224,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     var geometryDescription: String {
         switch model {
         case .round: "Round v11 OPEN 中面＋壁厚"
-        case .shell(let shell): (shell.family == .treble ? "Treble" : "Donut D20 v5") + " OPEN 外壁膜＋壁厚，气嘴卷边按 P 原样"
+        case .shell(let shell): "\(shell.family.displayName) OPEN 外壁膜＋壁厚，气嘴卷边按 P 原样"
         }
     }
 
@@ -294,6 +294,16 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// Both walls at `air` without a dent.
     func undentedMesh(air: Double) -> PhotoMesh? {
         undentedMeshes(air: air)?.scene
+    }
+
+    /// Exact mid-surface node positions of the unobstructed equilibrium at `air` in object-local coordinates,
+    /// used purely as an incremental continuation predictor in `BalloonAVBD` (zero family special cases).
+    func equilibriumMidSurfaceNodes(air: Double, vertices: [Int], stride: Int) -> [DynamicsPoint]? {
+        guard let mesh = undentedMeshes(air: air)?.scene,
+              mesh.positions.count >= 2 * stride else { return nil }
+        return vertices.map { i in
+            (DynamicsPoint(mesh.positions[i]) + DynamicsPoint(mesh.positions[i + stride])) * 0.5
+        }
     }
 
     private func sourceMesh(_ pose: Pose) -> PhotoMesh? {
@@ -1233,8 +1243,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             let resource = try reference?.recordingFingerprint(package.fingerprint) ?? .capture(url, sha256: package.fingerprint)
             let model: Model
             let cache: ShellOpenCache.PendingWrite?
-            switch package.family {
-            case .round:
+            if package.format == .npz && package.family == .round {
                 if roundFitCacheEnabled, let fitted = recentRoundFit.withLock({ entry in
                     entry?.fingerprint == package.fingerprint ? entry?.model : nil
                 }) {
@@ -1245,7 +1254,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                     model = .round(try RoundOpenInflation(source: source))
                 }
                 cache = nil
-            case .donut, .treble:
+            } else {
                 let prepared = try ShellOpenCache.prepareModel(for: package, cancellation: cancellation) { stage in
                     progress?("\(lead) \(package.family.name) · \(stage)")
                 }

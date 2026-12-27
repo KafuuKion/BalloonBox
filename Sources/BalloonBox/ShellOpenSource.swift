@@ -14,7 +14,19 @@ import simd
 /// `mouth_origin_m` (−71.64 mm, 0, 0), and D, P and MAX record none. Donut's mouth already lay on the axis.
 struct ShellOpenSource: Sendable {
     enum Family: String, CaseIterable, Sendable {
-        case donut, treble
+        case round, donut, treble, notes, bunny, rabbitCookie, heart
+
+        var displayName: String {
+            switch self {
+            case .round: "Round"
+            case .donut: "Donut"
+            case .treble: "Treble"
+            case .notes: "Notes"
+            case .bunny: "Bunny"
+            case .rabbitCookie: "Rabbit-cookie"
+            case .heart: "Heart"
+            }
+        }
     }
 
     /// deflated, puffed, normal, max ↔ the handoff's D, P, N, MAX.
@@ -31,18 +43,18 @@ struct ShellOpenSource: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .missing(let name): "所选文件中没有找到 \(name)。请选择 Donut 或 Treble 解开态物理补充包（zip 或解压后的文件夹）。"
+            case .missing(let name): "所选文件中没有找到 \(name)。请选择四态充放气交接包（zip 或解压后的文件夹）。"
             case .unexpected(let detail): "解开态网格与交接包不符：\(detail)。"
             }
         }
     }
 
-    /// Upper bound on triangles per state, well above the handoffs and far below `Int32` indices.
-    static let triangleLimit = 1 << 22
+    /// Upper bound on triangles per state, well above the 7-family GLB handoffs and far below `Int32` indices.
+    static let triangleLimit = 1 << 23
 
     let family: Family
     let shapes: [Endpoint: Shape]
-    /// SHA-256 over the four npz files' bytes, in D, P, N, MAX order.
+    /// SHA-256 over the four source files' bytes, in D, P, N, MAX order.
     let fingerprint: String
 
     /// The handoff's state label for an endpoint.
@@ -60,6 +72,7 @@ struct ShellOpenSource: Sendable {
         switch family {
         case .donut: "models/\(stateName(endpoint))-candidate-D20-normalized-v5.npz"
         case .treble: "\(stateName(endpoint))/approved.npz"
+        default: "\(family.rawValue)-\(stateName(endpoint)).glb"
         }
     }
 
@@ -69,21 +82,24 @@ struct ShellOpenSource: Sendable {
     }
 
     static func decode(_ package: OpenBalloonPackage, cancellation: OpenBalloonFitCancellation? = nil) throws -> ShellOpenSource {
-        let family: Family
-        switch package.family {
-        case .donut: family = .donut
-        case .treble: family = .treble
-        case .round:
-            throw LoadError.missing("Donut 或 Treble 的 D/P/N/MAX 网格")
+        let family = package.family.shellFamily
+        if package.format == .npz && package.family == .round {
+            throw LoadError.missing("三维网格形式的 D/P/N/MAX 交接包")
         }
         try Task.checkCancellation()
         // Each state decodes independently; P and N dominate, so four workers roughly halve the wait.
-        let npzFiles = Endpoint.allCases.map { package.files[$0]! }
-        let results = Mutex<[Result<Shape, any Error>?]>(Array(repeating: nil, count: npzFiles.count))
-        DiagnosticParallel.perform(iterations: npzFiles.count) { k in
+        let payloadFiles = Endpoint.allCases.map { package.files[$0]! }
+        let format = package.format
+        let results = Mutex<[Result<Shape, any Error>?]>(Array(repeating: nil, count: payloadFiles.count))
+        DiagnosticParallel.perform(iterations: payloadFiles.count) { k in
             let endpoint = Endpoint.allCases[k]
             let result = Result {
-                try shape(npz: npzFiles[k], name: relativePath(family, endpoint), cancellation: cancellation)
+                switch format {
+                case .npz:
+                    return try shape(npz: payloadFiles[k], name: relativePath(family, endpoint), cancellation: cancellation)
+                case .glb:
+                    return try shape(glb: payloadFiles[k], name: "\(family.displayName) \(stateName(endpoint))", cancellation: cancellation)
+                }
             }
             results.withLock { $0[k] = result }
         }
@@ -93,6 +109,94 @@ struct ShellOpenSource: Sendable {
             shapes[Endpoint.allCases[k]] = try result!.get()
         }
         return ShellOpenSource(family: family, shapes: shapes, fingerprint: package.fingerprint)
+    }
+
+    private struct ExactVertexKey: Hashable {
+        let x: UInt64, y: UInt64, z: UInt64
+    }
+
+    /// Decodes a standard glTF 2.0 Y-up GLB mesh into handoff Z-up axes `(x, -z, y)`, welds ONLY
+    /// bitwise-identical coordinates (preserving ultra-thin < 1 µm MAX double-wall separation!),
+    /// and translates the lowest bead ring centre onto the origin `(0, 0, 0)`.
+    private static func shape(glb data: Data, name: String, cancellation: OpenBalloonFitCancellation?) throws -> Shape {
+        if cancellation?.isCancelled == true { throw CancellationError() }
+        let gltf = try StaticGLTF(glb: data)
+        guard !gltf.parts.isEmpty else { throw LoadError.unexpected("\(name) GLB 中没有网格") }
+
+        var rawVerts: [SIMD3<Double>] = []
+        var rawTris: [SIMD3<Int32>] = []
+        for part in gltf.parts {
+            if cancellation?.isCancelled == true { throw CancellationError() }
+            let base = Int32(rawVerts.count)
+            rawVerts.reserveCapacity(rawVerts.count + part.mesh.positions.count)
+            for p in part.mesh.positions {
+                guard p.x.isFinite, p.y.isFinite, p.z.isFinite else {
+                    throw LoadError.unexpected("\(name) 的顶点坐标不是有限数")
+                }
+                // Right-handed glTF Y-up (x, y, z) -> right-handed handoff Z-up (x, -z, y)
+                rawVerts.append(SIMD3<Double>(Double(p.x), Double(-p.z), Double(p.y)))
+            }
+            let idx = part.mesh.indices
+            let triCount = idx.count / 3
+            rawTris.reserveCapacity(rawTris.count + triCount)
+            for t in 0..<triCount {
+                rawTris.append(SIMD3<Int32>(
+                    base + Int32(idx[3 * t]),
+                    base + Int32(idx[3 * t + 1]),
+                    base + Int32(idx[3 * t + 2])
+                ))
+            }
+        }
+        guard !rawVerts.isEmpty, rawVerts.count <= Int(Int32.max) else {
+            throw LoadError.unexpected("\(name) 的顶点数 \(rawVerts.count)")
+        }
+        guard !rawTris.isEmpty, rawTris.count < triangleLimit else {
+            throw LoadError.unexpected("\(name) 的三角形数 \(rawTris.count)")
+        }
+
+        // Weld ONLY bitwise-identical coordinates (handles UV-split seams without ever fusing thin outer/inner walls!)
+        var map = Dictionary<ExactVertexKey, Int32>(minimumCapacity: rawVerts.count)
+        var welded: [SIMD3<Double>] = []
+        welded.reserveCapacity(rawVerts.count)
+        var remap = [Int32](repeating: 0, count: rawVerts.count)
+        for i in 0..<rawVerts.count {
+            if (i & 16383) == 0, cancellation?.isCancelled == true { throw CancellationError() }
+            let p = rawVerts[i]
+            let key = ExactVertexKey(x: p.x.bitPattern, y: p.y.bitPattern, z: p.z.bitPattern)
+            if let existing = map[key] {
+                remap[i] = existing
+            } else {
+                let idx = Int32(welded.count)
+                map[key] = idx
+                welded.append(p)
+                remap[i] = idx
+            }
+        }
+
+        // Centre the lowest bead ring onto the z-axis with z = 0 at the bottom of the bead.
+        let bottom = welded.reduce(Double.infinity) { min($0, $1.z) }
+        var ring = SIMD2<Double>.zero, ringCount = 0.0
+        for p in welded where p.z < bottom + 0.3e-3 {
+            ring += SIMD2(p.x, p.y)
+            ringCount += 1
+        }
+        let mouth = SIMD3(ring.x / max(ringCount, 1.0), ring.y / max(ringCount, 1.0), bottom)
+        guard mouth.x.isFinite, mouth.y.isFinite, mouth.z.isFinite else {
+            throw LoadError.unexpected("\(name) 的口沿坐标不是有限数")
+        }
+        for i in 0..<welded.count {
+            welded[i] -= mouth
+        }
+
+        var triangles: [SIMD3<Int32>] = []
+        triangles.reserveCapacity(rawTris.count)
+        for t in rawTris {
+            let a = remap[Int(t.x)], b = remap[Int(t.y)], c = remap[Int(t.z)]
+            if a != b && b != c && c != a {
+                triangles.append(SIMD3(a, b, c))
+            }
+        }
+        return Shape(vertices: welded, triangles: triangles)
     }
 
     private static func shape(npz: Data, name: String, cancellation: OpenBalloonFitCancellation?) throws -> Shape {

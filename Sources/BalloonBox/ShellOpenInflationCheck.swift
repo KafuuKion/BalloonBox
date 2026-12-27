@@ -39,7 +39,7 @@ enum ShellOpenInflationCheck {
             return String(format: "%.2f / %.2f / %.2f", values[values.count / 2] * 1000,
                           values[Int(0.9 * Double(values.count - 1))] * 1000, values.last! * 1000)
         }
-        let family = model.family == .treble ? "Treble" : "Donut"
+        let family = model.family.displayName
         var lines = ["# \(family) OPEN inflation check", "",
                      "- source fingerprint \(source.fingerprint.prefix(16)); first load \(String(format: "%.1f", firstLoad)) s, second load \(String(format: "%.2f", secondLoad)) s",
                      "- cache round trip (\(data.count) bytes): \(roundTrip)",

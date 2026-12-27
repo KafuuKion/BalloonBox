@@ -8,13 +8,6 @@ struct SurfaceContact: Codable, Equatable, Sendable {
     let half: DynamicsPoint
     let rotation: SIMD4<Double>?
 
-    var primitive: ContactPrimitive {
-        if let rotation {
-            return ContactPrimitive(centre: centre, rotation: simd_quatd(vector: rotation), half: half)
-        }
-        return ContactPrimitive(centre: centre, radius: half.x)
-    }
-
     var valid: Bool {
         simd_length_squared(centre).isFinite && simd_length_squared(half).isFinite &&
             simd_reduce_min(half) > 0 && (rotation.map { abs(simd_length_squared($0) - 1) < 1e-6 } ?? true)
@@ -66,6 +59,8 @@ struct AssetSurface: Sendable {
     private let indices: [Int32]
     private let weights: [Double]
     private let faces: [DynamicsTriangle]
+    private let vertFaceStarts: [Int32]
+    private let vertFaceIndices: [Int32]
     /// Diagnostic count of negative weights (invariant: MUST always be 0).
     let negativeWeightCount: Int
 
@@ -83,6 +78,32 @@ struct AssetSurface: Sendable {
             let k = i * 3
             return DynamicsTriangle(Int32(list[k]), Int32(list[k + 1]), Int32(list[k + 2]))
         }
+        // Build per-vertex incident face CSR once for lock-free 8-core exact vertex normal computation.
+        var vfCounts = [Int32](repeating: 0, count: stride)
+        for f in self.faces {
+            let a = Int(f.x), b = Int(f.y), c = Int(f.z)
+            if a < stride { vfCounts[a] += 1 }
+            if b < stride { vfCounts[b] += 1 }
+            if c < stride { vfCounts[c] += 1 }
+        }
+        var vfStarts = [Int32](repeating: 0, count: stride + 1)
+        var vfSum: Int32 = 0
+        for i in 0..<stride {
+            vfStarts[i] = vfSum
+            vfSum += vfCounts[i]
+            vfCounts[i] = vfStarts[i]
+        }
+        vfStarts[stride] = vfSum
+        var vfIndices = [Int32](repeating: 0, count: Int(vfSum))
+        for (fi, f) in self.faces.enumerated() {
+            let f32 = Int32(fi)
+            let a = Int(f.x), b = Int(f.y), c = Int(f.z)
+            if a < stride { let p = Int(vfCounts[a]); vfCounts[a] += 1; vfIndices[p] = f32 }
+            if b < stride { let p = Int(vfCounts[b]); vfCounts[b] += 1; vfIndices[p] = f32 }
+            if c < stride { let p = Int(vfCounts[c]); vfCounts[c] += 1; vfIndices[p] = f32 }
+        }
+        self.vertFaceStarts = vfStarts
+        self.vertFaceIndices = vfIndices
 
         switch sampling {
         case .subdivision(let stencil):
@@ -219,8 +240,15 @@ struct AssetSurface: Sendable {
         }
     }
 
+    private struct MutPtr<T>: @unchecked Sendable {
+        let base: UnsafeMutablePointer<T>
+    }
+    private struct ConstPtr<T>: @unchecked Sendable {
+        let base: UnsafePointer<T>
+    }
+
     /// Evaluates the dual-wall rendered `PhotoMesh` strictly via `NegW == 0` convex combination of
-    /// physical simulation positions `x` and physical wall thicknesses `thickness`.
+    /// physical simulation positions `x` and physical wall thicknesses `thickness` (8-core parallel).
     func mesh(_ x: [DynamicsPoint], thickness: [Double], lip: (simd_quatd, DynamicsPoint)?) -> PhotoMesh {
         var positions = template.positions
         var normals = template.normals!
@@ -234,36 +262,131 @@ struct AssetSurface: Sendable {
             }
         }
 
-        var mid = [DynamicsPoint](repeating: .zero, count: stride)
-        for i in 0..<stride {
-            let row = Int(starts[i])..<Int(starts[i + 1])
-            if row.isEmpty {
-                mid[i] = 0.5 * (DynamicsPoint(positions[i]) + DynamicsPoint(positions[i + stride]))
-                continue
+        let nStride = stride
+        let nFaces = faces.count
+        var mid = [DynamicsPoint](repeating: .zero, count: nStride)
+        var faceNormals = [DynamicsPoint](repeating: .zero, count: nFaces)
+        let chunks = 8
+
+        // Pass 1 (parallel): NegW == 0 convex-combination upsampling of mid-surface & physical wall thickness
+        mid.withUnsafeMutableBufferPointer { midBuf in
+            walls.withUnsafeMutableBufferPointer { wallBuf in
+                positions.withUnsafeBufferPointer { posBuf in
+                    starts.withUnsafeBufferPointer { stBuf in
+                        indices.withUnsafeBufferPointer { idxBuf in
+                            weights.withUnsafeBufferPointer { wBuf in
+                                x.withUnsafeBufferPointer { xBuf in
+                                    thickness.withUnsafeBufferPointer { thBuf in
+                                        let mP = MutPtr(base: midBuf.baseAddress!)
+                                        let waP = MutPtr(base: wallBuf.baseAddress!)
+                                        let pP = ConstPtr(base: posBuf.baseAddress!)
+                                        let stP = ConstPtr(base: stBuf.baseAddress!)
+                                        let idP = ConstPtr(base: idxBuf.baseAddress!)
+                                        let wtP = ConstPtr(base: wBuf.baseAddress!)
+                                        let xP = ConstPtr(base: xBuf.baseAddress!)
+                                        let thP = ConstPtr(base: thBuf.baseAddress!)
+                                        let per = (nStride + chunks - 1) / chunks
+                                        DiagnosticParallel.perform(iterations: chunks) { ci in
+                                            let lo = ci * per
+                                            let hi = Swift.min(nStride, lo + per)
+                                            guard lo < hi else { return }
+                                            for i in lo..<hi {
+                                                let s = Int(stP.base[i]), e = Int(stP.base[i + 1])
+                                                if s == e {
+                                                    mP.base[i] = 0.5 * (DynamicsPoint(pP.base[i]) + DynamicsPoint(pP.base[i + nStride]))
+                                                    continue
+                                                }
+                                                var p = DynamicsPoint.zero
+                                                var width = 0.0
+                                                for k in s..<e {
+                                                    let j = Int(idP.base[k])
+                                                    let w = wtP.base[k]
+                                                    p += w * xP.base[j]
+                                                    width += w * thP.base[j]
+                                                }
+                                                mP.base[i] = p
+                                                let h = Float(max(width, 1e-6))
+                                                waP.base[i] = h
+                                                waP.base[i + nStride] = h
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            var p = DynamicsPoint.zero
-            var width = 0.0
-            for k in row {
-                let j = Int(indices[k])
-                let w = weights[k]
-                p += w * x[j]
-                width += w * thickness[j]
-            }
-            mid[i] = p
-            let h = Float(max(width, 1e-6))
-            walls[i] = h
-            walls[i + stride] = h
         }
 
-        let directions = ShellOpenFit.vertexNormals(mid, faces)
-        for i in 0..<stride where starts[i] != starts[i + 1] {
-            let n = SIMD3<Float>(directions[i])
-            let half = n * (0.5 * walls[i])
-            let p = SIMD3<Float>(mid[i])
-            positions[i] = p + half
-            positions[i + stride] = p - half
-            normals[i] = n
-            normals[i + stride] = -n
+        // Pass 2 (parallel): exact area-weighted face normals
+        faceNormals.withUnsafeMutableBufferPointer { fnBuf in
+            mid.withUnsafeBufferPointer { midBuf in
+                faces.withUnsafeBufferPointer { fBuf in
+                    let fnP = MutPtr(base: fnBuf.baseAddress!)
+                    let mP = ConstPtr(base: midBuf.baseAddress!)
+                    let fP = ConstPtr(base: fBuf.baseAddress!)
+                    let per = (nFaces + chunks - 1) / chunks
+                    DiagnosticParallel.perform(iterations: chunks) { ci in
+                        let lo = ci * per
+                        let hi = Swift.min(nFaces, lo + per)
+                        guard lo < hi else { return }
+                        for fi in lo..<hi {
+                            let f = fP.base[fi]
+                            let a = mP.base[Int(f.x)]
+                            fnP.base[fi] = simd_cross(mP.base[Int(f.y)] - a, mP.base[Int(f.z)] - a)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 3 (parallel): gather exact vertex normals from CSR & write dual-wall positions/normals
+        positions.withUnsafeMutableBufferPointer { posBuf in
+            normals.withUnsafeMutableBufferPointer { normBuf in
+                walls.withUnsafeBufferPointer { wallBuf in
+                    mid.withUnsafeBufferPointer { midBuf in
+                        starts.withUnsafeBufferPointer { stBuf in
+                            vertFaceStarts.withUnsafeBufferPointer { vfsBuf in
+                                vertFaceIndices.withUnsafeBufferPointer { vfiBuf in
+                                    faceNormals.withUnsafeBufferPointer { fnBuf in
+                                        let posP = MutPtr(base: posBuf.baseAddress!)
+                                        let normP = MutPtr(base: normBuf.baseAddress!)
+                                        let waP = ConstPtr(base: wallBuf.baseAddress!)
+                                        let mP = ConstPtr(base: midBuf.baseAddress!)
+                                        let stP = ConstPtr(base: stBuf.baseAddress!)
+                                        let vfsP = ConstPtr(base: vfsBuf.baseAddress!)
+                                        let vfiP = ConstPtr(base: vfiBuf.baseAddress!)
+                                        let fnP = ConstPtr(base: fnBuf.baseAddress!)
+                                        let per = (nStride + chunks - 1) / chunks
+                                        DiagnosticParallel.perform(iterations: chunks) { ci in
+                                            let lo = ci * per
+                                            let hi = Swift.min(nStride, lo + per)
+                                            guard lo < hi else { return }
+                                            for i in lo..<hi {
+                                                if stP.base[i] == stP.base[i + 1] { continue }
+                                                let s = Int(vfsP.base[i]), e = Int(vfsP.base[i + 1])
+                                                var acc = DynamicsPoint.zero
+                                                for k in s..<e {
+                                                    acc += fnP.base[Int(vfiP.base[k])]
+                                                }
+                                                let len = simd_length(acc)
+                                                let n = len > 1e-18 ? SIMD3<Float>(acc / len) : SIMD3<Float>(0, 1, 0)
+                                                let half = n * (0.5 * waP.base[i])
+                                                let p = SIMD3<Float>(mP.base[i])
+                                                posP.base[i] = p + half
+                                                posP.base[i + nStride] = p - half
+                                                normP.base[i] = n
+                                                normP.base[i + nStride] = -n
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         return PhotoMesh(

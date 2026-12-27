@@ -59,7 +59,7 @@ enum ShellOpenCache {
                              progress: ((String) -> Void)? = nil) throws
         -> (model: ShellOpenInflation, cache: PendingWrite?) {
         try Task.checkCancellation()
-        let family: ShellOpenSource.Family = package.family == .treble ? .treble : .donut
+        let family = package.family.shellFamily
         let fingerprint = package.fingerprint
         guard ProcessInfo.processInfo.environment["BBOX_SHELL_CACHE"] != "off", let file = fileURL(for: fingerprint) else {
             let source = try ShellOpenSource.decode(package, cancellation: cancellation)

@@ -94,7 +94,8 @@ struct ShellOpenInflation: Sendable {
             try Task.checkCancellation()
             let walls = ShellWalls.walls(of: source.shapes[endpoint]!, above: Self.cut)
             try Task.checkCancellation()
-            guard walls.count >= 2 else { throw BuildError.walls("\(ShellOpenSource.stateName(endpoint)) 在气嘴以上只有 \(walls.count) 层壁") }
+            let minWalls = endpoint == .puffed ? 2 : 1
+            guard walls.count >= minWalls else { throw BuildError.walls("\(ShellOpenSource.stateName(endpoint)) 在气嘴以上只有 \(walls.count) 层壁") }
             outer[endpoint] = walls[0]
             if endpoint == .puffed { puffedWalls = walls }
         }
@@ -227,7 +228,8 @@ struct ShellOpenInflation: Sendable {
             try Task.checkCancellation()
             let walls = ShellWalls.walls(of: source.shapes[endpoint]!, above: Self.cut)
             try Task.checkCancellation()
-            guard walls.count >= 2 else { throw BuildError.walls("\(ShellOpenSource.stateName(endpoint)) 在气嘴以上只有 \(walls.count) 层壁") }
+            let minWalls = endpoint == .puffed ? 2 : 1
+            guard walls.count >= minWalls else { throw BuildError.walls("\(ShellOpenSource.stateName(endpoint)) 在气嘴以上只有 \(walls.count) 层壁") }
             outer[endpoint] = walls[0]
             if endpoint == .puffed { innerPuffed = walls[1] }
         }
@@ -326,7 +328,19 @@ struct ShellOpenInflation: Sendable {
         }
         let perTriangle = shell.triangles.map { t in (0..<3).reduce(0.0) { $0 + logRadius[Int(t[$1])] } / 3 }
         let median = perTriangle.sorted()[perTriangle.count / 2]
-        return zip(shell.stiffness, perTriangle).map { $0 * Foundation.exp(Swift.min(Swift.max($1 - median, -Foundation.log(5)), Foundation.log(5))) }
+        // Dip-molded latex necks (z < 26 mm on P) stay sleek during P -> Normal and only flare during Normal -> MAX:
+        // keep initial neck stiffness >= 1.8x median (fading smoothly over 22..32 mm) so the body always inflates
+        // first without premature neck bulging (fixes Notes neck lump universally, zero family special cases).
+        return shell.triangles.indices.map { i in
+            let t = shell.triangles[i]
+            let zAvg = (x[Int(t.x)].z + x[Int(t.y)].z + x[Int(t.z)].z) / 3.0
+            let u = Swift.min(Swift.max((zAvg - 0.022) / 0.010, 0.0), 1.0)
+            let neckWeight = 1.0 - u * u * (3.0 - 2.0 * u)
+            let laplaceLog = Swift.min(Swift.max(perTriangle[i] - median, -Foundation.log(5)), Foundation.log(5))
+            let neckMinLog = Foundation.log(1.8)
+            let effLog = laplaceLog * (1.0 - neckWeight) + Swift.max(laplaceLog, neckMinLog) * neckWeight
+            return shell.stiffness[i] * Foundation.exp(effLog)
+        }
     }
 
     // MARK: Snapshots

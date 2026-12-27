@@ -30,6 +30,7 @@ enum OffscreenCommands {
         "--offscreen-imported-balloon-check", "--offscreen-static-balloon-import-check",
         "--offscreen-balloon-surface-check", "--offscreen-balloon-surface-frame-check", "--offscreen-free-balloon-check",
         "--offscreen-carrier-regression-check", "--offscreen-round-open-check", "--offscreen-shell-open-check", "--offscreen-shell-check",
+        "--offscreen-live-inflate-audit",
         "--offscreen-project-checkpoint-save", "--offscreen-project-checkpoint-reopen",
         "--offscreen-photo-check", "--offscreen-photo-set-check", "--offscreen-camera-lens-check",
         "--offscreen-photo-export-check", "--offscreen-photo-exif-check", "--offscreen-photo-hdr-read",
@@ -128,6 +129,11 @@ enum OffscreenCommands {
                 usage("--offscreen-shell-open-check <donut-handoff.zip|folder> <output-directory> [inside-mesh-prop.usdz]")
             }
             try await ShellOpenInflationCheck.run(source: url(2), output: url(3), meshProp: arguments.count == 5 ? url(4) : nil)
+        case "--offscreen-live-inflate-audit":
+            guard arguments.count == 4 else {
+                usage("--offscreen-live-inflate-audit <open-balloon.zip|folder> <output-directory>")
+            }
+            try await SceneViewport.captureLiveInflateAuditOffscreen(source: url(2), output: url(3))
         case "--offscreen-shell-check":
             guard arguments.count == 4 else { usage("--offscreen-shell-check <round-v11-handoff.zip|folder> <output-directory>") }
             try InflationShellCheck.run(round: url(2), output: url(3))

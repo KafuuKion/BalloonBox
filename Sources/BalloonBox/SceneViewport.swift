@@ -3554,6 +3554,17 @@ extension SceneViewport {
         return try await viewport.captureRoundOpen(state: state, id: id, airs: airs, in: window, output: output)
     }
 
+    static func captureLiveInflateAuditOffscreen(source url: URL, output: URL) async throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let balloon = try await OpenBalloon.load(from: url)
+        let state = SceneState()
+        state.isPaused = true
+        state.removeObjectsFromScene(Set(state.objects.map(\.id)))
+        let id = state.placeOpenBalloon(balloon)
+        let (viewport, window) = try makeOffscreenViewport()
+        try await viewport.captureLiveInflateAudit(state: state, balloon: balloon, id: id, in: window, output: output)
+    }
+
     @MainActor
     private static func makeOffscreenViewport() throws -> (WorkspaceARView, NSWindow) {
         guard hasMetalDevice else { throw HeartPreviewMesh.LoadError.metalUnavailable }
@@ -4034,6 +4045,142 @@ extension WorkspaceARView {
             urls.append(url)
         }
         return urls
+    }
+
+    /// Captures LIVE-PHYSICS unobstructed inflation (P -> Normal -> MAX) and deflation (MAX -> P -> D)
+    /// through the real `SceneDynamics` + `BalloonAVBD` + RealityKit viewport, logging per-step solve ms,
+    /// pressure, extent vs approved static shape, and stitching a 4x3 contact sheet for direct visual audit!
+    fileprivate func captureLiveInflateAudit(state: SceneState, balloon: OpenBalloon, id: UUID,
+                                             in window: NSWindow, output: URL) async throws {
+        let airD = balloon.air(at: .deflated)
+        let airP = balloon.air(at: .puffed)
+        let airN = balloon.air(at: .normal)
+        let airM = balloon.air(at: .max)
+        let rate = 0.005 // 5 L/s (matches onscreen frame-rate check!)
+        let dt: Float = 1.0 / 60.0
+
+        state.isPaused = true
+        state.setInflationTarget(airP, for: id)
+        state.setInflationRate(rate, for: id)
+        update(state: state, objects: state.objects, selection: id, tool: state.transformTool, showsOverlays: false, framingRequest: 0)
+        update(state: state, objects: state.objects, selection: id, tool: state.transformTool, showsOverlays: false, framingRequest: 1)
+
+        var shots: [(label: String, url: URL)] = []
+        var stepTimesMs: [Double] = []
+
+        func snap(_ tag: String, _ label: String) async throws {
+            update(state: state, objects: state.objects, selection: id, tool: state.transformTool, showsOverlays: false, framingRequest: 1)
+            let targetRev = balloon.shownWall.dynamics != nil ? balloon.shown.revision : -1
+            for _ in 0..<200 {
+                if let rev = shownOpenRevision(for: id), (targetRev < 0 || rev == targetRev) { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let fileURL = output.appending(path: "live_\(tag).png")
+            try await captureOffscreen(in: window, to: fileURL)
+            shots.append((label, fileURL))
+            let curAir = state.workspaceObject(id)?.inflation?.air ?? 0
+            let dyn = balloon.dynamicsState
+            let refMesh = balloon.undentedMesh(air: curAir)
+            let liveMesh = balloon.mesh(air: curAir)
+            func ext(_ m: PhotoMesh?) -> SIMD3<Double> {
+                guard let m, !m.positions.isEmpty else { return .zero }
+                var lo = SIMD3<Float>(repeating: .infinity), hi = SIMD3<Float>(repeating: -.infinity)
+                for p in m.positions { lo = simd_min(lo, p); hi = simd_max(hi, p) }
+                return SIMD3<Double>(hi - lo) * 1000.0
+            }
+            let le = ext(liveMesh), re = ext(refMesh)
+            let pPa = dyn?.pressure ?? 0
+            let volL = (dyn?.volume ?? 0) * 1000.0
+            print(String(format: "[%@] air=%.3fL vol=%.3fL P=%.0fPa | live=(%.1f,%.1f,%.1f)mm ref=(%.1f,%.1f,%.1f)mm | diff=(%+.1f,%+.1f,%+.1f)mm",
+                         tag, curAir * 1000, volL, pPa, le.x, le.y, le.z, re.x, re.y, re.z, le.x - re.x, le.y - re.y, le.z - re.z))
+        }
+
+        // Start live physics at P
+        state.isPaused = false
+        for _ in 0..<3 {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            await state.advanceOffscreen(by: dt)
+            stepTimesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+        }
+        try await snap("00_P", "P")
+
+        // Inflate P -> MAX at 5 L/s, capturing 7 milestones along the live trajectory
+        state.setInflationTarget(airM, for: id)
+        let upTargets: [(String, Double)] = [
+            ("01_early", airP + 0.08 * (airN - airP)),
+            ("02_mid1", airP + 0.25 * (airN - airP)),
+            ("03_mid2", airP + 0.55 * (airN - airP)),
+            ("04_Normal", airN),
+            ("05_NtoM1", airN + 0.33 * (airM - airN)),
+            ("06_NtoM2", airN + 0.67 * (airM - airN)),
+            ("07_MAX", airM),
+        ]
+        var nextUp = 0
+        let upSteps = Int(ceil((airM - airP) / (rate * Double(dt)))) + 30
+        for _ in 0..<upSteps {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            await state.advanceOffscreen(by: dt)
+            stepTimesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+            let cur = state.workspaceObject(id)?.inflation?.air ?? 0
+            while nextUp < upTargets.count && cur >= upTargets[nextUp].1 - 1e-6 {
+                try await snap(upTargets[nextUp].0, upTargets[nextUp].0)
+                nextUp += 1
+            }
+            if nextUp >= upTargets.count { break }
+        }
+        // Let MAX settle 15 frames and re-check
+        for _ in 0..<15 {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            await state.advanceOffscreen(by: dt)
+            stepTimesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+        }
+        try await snap("08_MAX_settled", "MAX settled")
+
+        // Deflate MAX -> D at 5 L/s, capturing 3 deflation milestones
+        state.setInflationTarget(airD, for: id)
+        let downTargets: [(String, Double)] = [
+            ("09_def_N", airN),
+            ("10_def_mid", airP + 0.25 * (airN - airP)),
+            ("11_def_D", airD),
+        ]
+        var nextDown = 0
+        let downSteps = Int(ceil((airM - airD) / (rate * Double(dt)))) + 30
+        for _ in 0..<downSteps {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            await state.advanceOffscreen(by: dt)
+            stepTimesMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+            let cur = state.workspaceObject(id)?.inflation?.air ?? 0
+            while nextDown < downTargets.count && cur <= downTargets[nextDown].1 + 1e-6 {
+                try await snap(downTargets[nextDown].0, downTargets[nextDown].0)
+                nextDown += 1
+            }
+            if nextDown >= downTargets.count { break }
+        }
+
+        // Stitch 4x3 contact sheet
+        let cols = 4, rows = 3, tw = 437, th = 320
+        let sheetW = cols * tw, sheetH = rows * th
+        if let ctx = CGContext(data: nil, width: sheetW, height: sheetH, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.setFillColor(CGColor(gray: 0.1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: sheetW, height: sheetH))
+            for (idx, item) in shots.prefix(cols * rows).enumerated() {
+                if let img = NSImage(contentsOf: item.url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    let c = idx % cols, r = idx / cols
+                    ctx.draw(img, in: CGRect(x: c * tw, y: (rows - 1 - r) * th, width: tw, height: th))
+                }
+            }
+            if let cg = ctx.makeImage(),
+               let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                try png.write(to: output.appending(path: "live_audit_sheet.png"))
+            }
+        }
+        let sorted = stepTimesMs.sorted()
+        let med = sorted.isEmpty ? 0 : sorted[sorted.count / 2]
+        let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
+        print(String(format: "Live inflate audit (%@): %d steps, median %.2f ms, p95 %.2f ms -> %@",
+                     balloon.displayName, stepTimesMs.count, med, p95, output.appending(path: "live_audit_sheet.png").path))
     }
 
     private func captureOffscreen(in window: NSWindow, to url: URL) async throws {

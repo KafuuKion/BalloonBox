@@ -37,8 +37,8 @@
 | **Phase 0** | `ShellAssetV2.swift`, `LoopUpsampler.swift` (`NegW = 0`), `WindingNumber.swift`；真实 Round/Donut/Treble 资产 `NegW == 0` & 眼孔验证；真实 1:1 尺度 AVBD + PT/EE 空间哈希自碰 Spike + 3D 着色/线框多角度图与 60 fps MP4 | **已完成** | 三族 `NegW = 0`（`MinW ≥ 0.00020`, `MaxRowErr = 4.4e-16`, Skin `0.26–1.51 ms`）；Donut 绕数 `W(hole)=0.000000 / W(cavity)=1.000000`；自由封盖 `\|Σ∇V\|=1.7e-18`；Spike 5 脱穿 `clearFrame=4/90, finalPen=0.0000 mm, PT=0, EE=0, f89=0.061 mm/帧, med=7.18 ms`；Donut/Treble 包裹真实 `torus.usdz` 视觉零穿出（Treble 放空自交 `0`，中位 `20.6–20.9 ms`） |
 | **Phase 1** | 零分配 SoA/`SIMD3<Double>` 完整内核（`GentMaterial`, `HingeBending`, `GasCavity`, `SpatialHashContact`, `AVBDSolver`, `WorldV2`）与 `AVBDBench` 全场景 60 fps 压测 | **已完成** | Round `5.67 ms`、Donut `9.10 ms`、Treble `20.21 ms`；BX-52 大墙圆润弧 vs 小棱角紧贴 + Tier-2 精修（50 iters `25.5 ms`）；两球相抵 `16.26 ms`；遍历顺序不变性 `0.0000 mm`；3D 渲染与 60 fps MP4 全部审片通过 |
 | **Phase 2** | 应用层无损接线（`SceneDynamics`, `AssetShell`, `AssetSurface`, `SubdivisionStencil`, `SceneDocument` v25）+ 水晶乳胶四态壁厚联动 + Tier-2 静帧精修 + 50 步撤销重做 | **已完成** | `--self-check` / `--offscreen-layout-check` / `--offscreen-action-history-check` / `--offscreen-prop-rigid-interaction-check` / `--offscreen-photo-gpu-check`（28 份 CPU/GPU PSD `p99=0`, 水晶壁厚 `654→16.2→10.5 µm`）全绿；**Round / Donut / Treble 三族全套 `--offscreen-*-open-check`（含 MAX 顶板 + 全部 8 项 BX-50 方块 & `torus.usdz` 固定/自由放空回充）全部 `Result: pass`（0 穿模、0 异侧）**；RealityKit 渲染与 3.3× 眼孔特写审片通过 |
-| **Phase 2.5** | 接入云端最新《BalloonSpace-3D 七族28态及物理成果统一交接包 20261227》，原生支持全部 7 族（Round / Donut / Treble / Notes / Bunny / Rabbit-cookie / Heart）新 GLB 四态交接包 | **进行中** | 统一走 `OpenBalloonPackage → ShellOpenSource → ShellOpenInflation → OpenBalloon → AssetShell → BalloonAVBD`（零分族特例） |
-| **Phase 3** | 实机 60/30 fps 压测 + 安全删旧（移出旧过渡物理文件）+ 严格验签封版 + 更新 `Docs/Progress.md` 与 `Docs/Manual-Acceptance.md` | 待启动 | 目标：编辑 `≥ 59 fps`，接触折叠 `≥ 30 fps`，`codesign --verify --deep --strict` 通过 |
+| **Phase 2.5** | 接入云端最新《BalloonSpace-3D 七族28态及物理成果统一交接包 20261227》，原生支持全部 7 族（Round / Donut / Treble / Notes / Bunny / Rabbit-cookie / Heart）新 GLB 四态交接包 | **已完成** | 统一走 `OpenBalloonPackage → ShellOpenSource → ShellOpenInflation → OpenBalloon → AssetShell → BalloonAVBD`（零分族特例）；7/7 族四态外壁容积单调通过；全部 7 族均完成实拍 12 帧实时无阻碍充放气目视审片（`Notes` 颈部过早鼓包已用通用初始颈部刚度护栏 one-shot 根治） |
+| **Phase 3** | 实机/离屏 60/30 fps 提速验证 + 安全删旧（12 个退役求解器文件移入 `__deprecated/LegacyDynamics/`）+ 严格验签封版 + 更新 `Docs/Progress.md` 与 `Docs/Manual-Acceptance.md` | **已完成** | 8 核并行 `AssetSurface.mesh()` + 全局平衡延拓预测器将实时无阻碍步时从 `68.6 ms` 压至 `22.9–25.4 ms`（RealityKit GPU 实测 `101.8–106.3 fps`）；发布版 `BalloonBox.app` 与 `BalloonBoxProjectQuickLook.appex` `codesign --verify --deep --strict` 全过（零 `AVBDBench`/离屏符号编入） |
 
 ---
 
@@ -76,3 +76,15 @@
   - `--offscreen-shell-open-check Treble-OPEN.zip ... torus.usdz`（MAX 顶固定盒 195 帧 `0/0` + 全部 8 项 BX-50 880 帧 **`0` 穿模、`0` 异侧**）：**`Result: pass`**（1m39s）
   - `--offscreen-photo-gpu-check ... --only open --layers --open-balloon Round-v11-OPEN.zip`（28 份 CPU/GPU PSD 与物体导出 `p99 diff = 0`，轮廓/卷口/双壁 `1.0000`，GPU PSD `193 ms`，水晶粉壁厚 `654 µm → 16.2 µm → 10.5 µm`）：**PASS**
   - 全部 RealityKit 渲染图（Round/Donut/Treble Normal & MAX、Donut/Treble 3.3× 眼孔特写、GPU 摄影成片）逐帧审片通过。
+
+### 2026-12-27 · Phase 2.5 & Phase 3：全部 7 族 GLB 统一接入、实时观感打磨、清理删旧与严格验签封版
+- **全部 7 族新 GLB 四态交接包原生支持（零分族特例）**：
+  - 扩展 `OpenBalloonPackage.swift`、`ShellOpenSource.swift`、`ShellOpenCache.swift`、`ShellOpenInflation.swift` 与 `OpenBalloon.swift`，在 100% 兼容旧 2026-12-04 `.npz` 交接包的基础上，原生支持 2026-12-27 统一交接包的全部 7 族（`Round` / `Donut` / `Treble` / `Notes` / `Bunny` / `Rabbit-cookie` / `Heart`）四态 GLB（含 `MANIFEST.json` 识别、仅二进制重合点去重避免极薄双壁短接、`donut-d` 绑口单外壁放宽）。
+  - Heart 与 Bunny 新 GLB 包均通过完整 BX-50（MAX 顶固定盒 + 8 项方块/`torus.usdz` 固定与自由工况）**0 穿模、0 异侧**实测。
+- **全 7 族实时无阻碍充放气目视审片与观感/帧率修复**：
+  - 在 `BalloonAVBD` 引入增量平衡延拓预测器（仅作用于非接触自由顶点，接触/局部施力/自由释放全量退回纯 Coupled-Gas AVBD，不冻结颈部、撤压靠纯弹性回缩）+ 无阻碍快通 + `AssetSurface.swift` 8 核并行无锁 CSR 精确法向计算，彻底消除 Round 的顶部极点凹陷、雪人屈曲与放空拉丝，并将实时全循环中位步时从 `68.59 ms` 降至 `22.87–25.41 ms`（RealityKit 上屏实测 `101.8–106.3 fps`）。
+  - 在 `ShellOpenInflation.laplaceStiffness` 加入通用颈部初始刚度护栏（P 态 `z < 26 mm` 保持 `≥ 1.8×` 主体中位数），无需 Blender 一次性彻底根治 `Notes` 在 `D → Normal` 过程中的颈部过早鼓包（lump）；移除 `AssetShell` 重复 `2.8×` 鞍面加硬。
+  - 完成全部 7 族（Round / Donut / Treble / Heart / Bunny / Notes / Rabbit-cookie）12 帧实时物理 RealityKit 接触表逐一审片，并复验 `--offscreen-prop-rigid-interaction-check`（0 穿模、自由贴地 `-0.0000056 mm`）全绿。
+- **安全清理与正式版严格验签封版**：
+  - 将 `Sources/BalloonBox/Dynamics/` 下 12 个已完全退役的旧求解器文件（`BroadCompression.swift`, `Contacts.swift`, `ContactsGeometry.swift`, `ContactsMesh.swift`, `Gas.swift`, `Material.swift`, `Mouth.swift`, `OpenWorldReference.swift`, `RingGrid.swift`, `SelfContact.swift`, `World.swift`, `WorldIntegration.swift`）移入 `__deprecated/LegacyDynamics/`（不入 Git）。
+  - 构建发布版 `BalloonBox.app`（不含 `BALLOONBOX_OFFSCREEN` 与 `AVBDBench`，嵌入 `BalloonBoxProjectQuickLook.appex`），`codesign --verify --deep --strict --verbose=2`（App 与 Quick Look 扩展）及 `--self-check` 全部通过。

@@ -1,6 +1,18 @@
 # 开发进展
 
-## 当前接续
+## 12月27日 AVBD V2 3D 物理重构完成与七族 28 态统一接入（分支 `refactor/avbd-3d-physics`）
+
+在基线标签 `baseline-pre-avbd-20261227`（`main` @ `fbd0439`）之上完成 3D 气球物理子系统全面重构（详见 [AVBD-V2-Progress.md](Refactor/AVBD-V2-Progress.md)），并发布经严格验签的本机 Release 构建（`${TMPDIR}/BalloonBox-build/BalloonBox.app` 与内嵌 `BalloonBoxProjectQuickLook.appex`，`codesign --verify --deep --strict` 通过，零 `AVBDBench`/离屏探针符号编入）。
+
+- **单一通用物理内核（`BalloonAVBD`，零分族特例）**：以图着色顺序 Gauss-Seidel Coupled-Gas AVBD + 不可压缩 Gent 与 $C^2$ 延伸尾（BX-54）+ Discrete Shells 弯曲 + Van Oosterom–Strackee 广义绕数 + PT/EE 空间哈希自碰 + 增量平衡延拓预测器 + Tier-1 实时 / Tier-2 写实静帧双档精修，完整取代旧 `DynamicsWorld` 多轨补丁管线；`SubdivisionStencil.swift` 与 `AssetSurface.swift` 改为严格非负（`NegW == 0`）8 核并行上采样，彻底删除五层事后显示补丁。
+- **全部七族 28 态原生支持**：兼容原有 2026-12-04 `.npz` 交接包（Round v11 / Donut D20 v5 / Treble），并原生接入 2026-12-27 统一交接包的全部 7 族四态 GLB（`Round`、`Donut`、`Treble`、`Notes`、`Bunny`、`Rabbit-cookie`、`Heart`），全部共用同一套求解与上采样管线；通过 `ShellOpenInflation.laplaceStiffness` 通用颈部初始刚度护栏一次性消除 `Notes` 颈部过早鼓包。
+- **全量离屏与实拍验收通过**：
+  - `Round` / `Donut` / `Treble` 全套 `--offscreen-*-open-check`（含 MAX 顶固定盒 + 全部 8 项 BX-50 方块 & `torus.usdz` 固定/自由放空回充）全部 `Result: pass`（**0 穿模、0 异侧**）；新 GLB `Heart` 与 `Bunny` 全部 BX-50 同样 0 穿模、0 异侧。
+  - 全部 7 族均通过实时物理 RealityKit 12 帧无阻碍充放气目视审片（`P → 充气全过程 → Normal → MAX → 放空回 D`），无极点凹陷、无雪人屈曲、无放空拉丝，实时单步中位 `22.9–25.4 ms`（RealityKit 渲染 `101.8–106.3 fps`）。
+  - `--self-check`、`--offscreen-layout-check`、`--offscreen-action-history-check`、`--offscreen-prop-rigid-interaction-check`（97 mm 自由盒/100 mm 自由球 360 帧 0 穿模，自由落位 `-0.0000056 mm`）、`--offscreen-photo-gpu-check`（28 份 CPU/GPU PSD `p99 diff = 0`，水晶壁厚实时联动）全绿；`SceneDocument.dynamicsVersion` 升至 `25` 并保持 v24 存档无损向下兼容。
+- **安全清理**：12 个已退役旧求解器文件（`World*`、`BroadCompression`、`OpenWorldReference`、`RingGrid`、`SelfContact`、`Contacts*`、`Gas`、`Material`、`Mouth`）已移入 `__deprecated/LegacyDynamics/`（不入 Git）。
+
+## 当前接续（历史交接记录，重构前）
 
 2026年12月27日09:17，用户决定暂缓本机开发，由外部agent接手重构。开发时段已结束。本轮只做既有结果归并、证据保全和Git交接。产品源码保持`8f4580f`，本机最后签件见下节。
 

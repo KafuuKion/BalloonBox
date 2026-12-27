@@ -1,6 +1,20 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox-0.1.0-macOS-arm64-20261227-021802.DgI3MX.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/build-receipt.txt>)。产品源提交`8f4580f`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
+## AVBD V2 重构版验收补充（2026-12-27，分支 `refactor/avbd-3d-physics`）
+
+最新本机验签版本由 `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk BBOX_CONFIGURATION=release bash Scripts/build_app.sh --product BalloonBox` 构建输出至 `${TMPDIR}/BalloonBox-build/BalloonBox.app`（含 `BalloonBoxProjectQuickLook.appex`，`codesign --verify --deep --strict` 通过，无 `AVBDBench`/离屏代码编入）。详细实测指标见 [AVBD-V2-Progress.md](Refactor/AVBD-V2-Progress.md)。
+
+- **七族统一充放气观感验收**：除原有 Round v11 / Donut D20 v5 / Treble `.npz` 交接包外，现可直接导入 2026-12-27 统一交接包中的全部七族 GLB ZIP（`01-round`、`01-donut`、`01-treble`、`01-notes`、`01-bunny`、`01-rabbit-cookie`、`01-heart`）。重点核对：
+  1. 无阻碍充气（`D → P → Normal → MAX`）与放空（`MAX → Normal → P → D`）全过程圆润饱满、晶莹顺滑，无顶部凹陷、无雪人双球、无放空拉丝；
+  2. `Notes` 在 `D → Normal` 区间颈部笔直利落、无过早鼓包（lump），仅在 `Normal → MAX` 与其他族一致地平滑展开颈部；
+  3. 顶着固定板/道具继续充气时颈部自由同步拉长撑宽，撤板后同步变短变细回弹，全程不自动暂停、不冻结气量；
+  4. 腔内道具（方块、球体、`torus.usdz`）放空包裹、拖动折返与回充 0 穿模、0 换侧；
+  5. 旧 v24 `.bbproj` 项目无损打开并升级保存为 v25，水晶材质壁厚与写实静帧 Tier-2 精修正常，HDR/HEIC/EXIF/PSD/VRM/Quick Look 无回归。
+- **已知非阻塞艺术项**：`Bunny` 静态 MAX 姿态主体相对 Normal 略有拉长变形（属静态资产形态微调，非物理阻塞项，待后续有 Blender 环境时低成本调整）。
+
+---
+
+历史重构前基线版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox-0.1.0-macOS-arm64-20261227-021802.DgI3MX.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/build-receipt.txt>)。产品源提交`8f4580f`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
 
 ## 1. 水晶乳胶选择与三族观感
 

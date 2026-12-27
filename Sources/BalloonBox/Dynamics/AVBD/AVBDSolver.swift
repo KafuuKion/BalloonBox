@@ -191,6 +191,15 @@ public final class ShellInstanceV2 {
     public var gravity: Vec3 = .zero
     public var airDamping: Double = 2.0
 
+    /// Optional exact global equilibrium continuation oracle `x_eq(airStd) -> [Vec3]` in object-local coordinates.
+    /// Used as an incremental continuation predictor `dx_eq = R * (x_eq(a_next) - x_eq(a_prev))` so local Gauss-Seidel
+    /// never lags behind global inflation/deflation modes (zero polar dimpling, zero snowman buckling, zero deflation
+    /// noodles) while keeping necks 100% free under contact (BX-53) and obstacles 100% pure AVBD!
+    public var equilibriumOracle: (@Sendable (Double) -> [Vec3]?)? = nil
+    internal var lastOracleAir: Double? = nil
+    internal var lastOracleLocal: [Vec3]? = nil
+    internal var unobstructedSteps: Int = 60
+
     // Pre-allocated scratch buffers (zero heap allocations during AVBD iterations!)
     internal var xTilde: [Vec3]
     internal var xPrevIt: [Vec3]
@@ -401,15 +410,40 @@ public final class AVBDSolver {
         var diag = StepDiagnostics()
         guard dt > 0 && dt.isFinite else { return diag }
 
+        let hasFiniteBodies = bodies.contains { !$0.shape.isPlane }
+        let anyShellHasExtForces = shells.contains { s in
+            s.externalForces.contains { simd_length_squared($0) > 1e-18 }
+        }
+        let anyShellInObsContact = shells.contains { s in
+            s.obsInContact.contains { $0 != 0 }
+        }
+        let isUnobstructedFastPath = (tier == .realtimeInteractive)
+            && shells.count == 1
+            && !hasFiniteBodies
+            && !anyShellHasExtForces
+            && !anyShellInObsContact
+            && shells[0].attached
+            && !shells[0].dragging
+            && shells[0].destination == nil
+            && shells[0].equilibriumOracle != nil
+            && shells[0].unobstructedSteps >= 45
+
         let (substeps, iterations, timeBudgetMs, dHatScale): (Int, Int, Double, Double)
         switch tier {
         case .realtimeInteractive:
-            let fastDrag = bodies.contains { $0.destination != nil } || shells.contains { $0.destination != nil }
-            let lowAir = shells.contains { $0.airStd < $0.asset.puffedAir * 1.1 }
-            substeps = 2
-            iterations = (fastDrag || lowAir) ? 7 : 6
-            timeBudgetMs = 30.0
-            dHatScale = 1.0
+            if isUnobstructedFastPath {
+                substeps = 1
+                iterations = 1
+                timeBudgetMs = 10.0
+                dHatScale = 1.0
+            } else {
+                let fastDrag = bodies.contains { $0.destination != nil } || shells.contains { $0.destination != nil }
+                let lowAir = shells.contains { $0.airStd < $0.asset.puffedAir * 1.1 }
+                substeps = 2
+                iterations = (fastDrag || lowAir) ? 7 : 6
+                timeBudgetMs = 30.0
+                dHatScale = 1.0
+            }
         case let .photorealisticRefine(maxIter, budget):
             substeps = 1
             iterations = max(20, maxIter)
@@ -442,8 +476,11 @@ public final class AVBDSolver {
             let frac = 1.0 / remaining
 
             // 1. Advance air inventory smoothly toward target (NEVER freeze air! BX-49)
+            //    and apply exact incremental equilibrium continuation predictor on free vertices.
+            var prevShellAirs = [Double](repeating: 0.0, count: shells.count)
             if !isRefineOnly {
-                for shell in shells {
+                for (si, shell) in shells.enumerated() {
+                    prevShellAirs[si] = shell.airStd
                     let diff = shell.targetAirStd - shell.airStd
                     let maxDelta = abs(shell.inflationRate) * h
                     if abs(diff) <= maxDelta {
@@ -510,8 +547,67 @@ public final class AVBDSolver {
             }
 
             // 3. Predict shells (BDF1 implicit inertia target x_tilde) & update lip targets
-            for shell in shells {
+            for (si, shell) in shells.enumerated() {
                 let n = shell.positions.count
+
+                // Exact incremental continuation predictor along global Gent equilibrium branch (zero family special cases!):
+                // eliminates low-frequency Gauss-Seidel lag (polar dimples, snowman buckling, deflation noodles) while
+                // never pushing contacting vertices into obstacles and keeping necks 100% free under contact (BX-53)!
+                if !isRefineOnly, let oracle = shell.equilibriumOracle {
+                    let shellHasExt = shell.externalForces.contains { simd_length_squared($0) > 1e-18 }
+                    let shellHasContact = shell.obsInContact.contains { $0 != 0 }
+                    let strictlyUnobstructed = (shells.count == 1) && !hasFiniteBodies && !shellHasExt && !shellHasContact && shell.attached && !shell.dragging
+                    if strictlyUnobstructed {
+                        shell.unobstructedSteps = min(120, shell.unobstructedSteps + 1)
+                    } else {
+                        shell.unobstructedSteps = 0
+                    }
+
+                    let airChanged = abs(shell.airStd - prevShellAirs[si]) > 1e-12
+                    if airChanged || (strictlyUnobstructed && shell.unobstructedSteps >= 45) {
+                        let eqNext: [Vec3]?
+                        if let cachedAir = shell.lastOracleAir, abs(cachedAir - shell.airStd) <= 1e-12, let cached = shell.lastOracleLocal {
+                            eqNext = cached
+                        } else {
+                            eqNext = oracle(shell.airStd)
+                        }
+                        if let eqNext, eqNext.count == n {
+                            if airChanged {
+                                let eqPrev: [Vec3]?
+                                if let cachedAir = shell.lastOracleAir, abs(cachedAir - prevShellAirs[si]) <= 1e-12, let cached = shell.lastOracleLocal {
+                                    eqPrev = cached
+                                } else {
+                                    eqPrev = oracle(prevShellAirs[si])
+                                }
+                                if let eqPrev, eqPrev.count == n {
+                                    for i in 0..<n {
+                                        if shell.attached && shell.asset.lipPinWeight[i] > 0.5 { continue }
+                                        if shell.obsInContact[i] != 0 { continue }
+                                        let dxEq = shell.rotation.act(eqNext[i] - eqPrev[i])
+                                        shell.positions[i] += dxEq
+                                        shell.velocities[i] *= 0.70
+                                    }
+                                }
+                            }
+                            // Strictly unobstructed steady tracking: smoothly eliminate residual local-GS drift
+                            // ONLY when zero obstacles, zero forces, zero contacts, attached (ramped after 45 pure-AVBD
+                            // frames if an obstacle was recently removed, so post-release retraction is 100% pure elastic!).
+                            if strictlyUnobstructed && shell.unobstructedSteps >= 45 {
+                                let ramp = min(1.0, Double(shell.unobstructedSteps - 44) / 16.0)
+                                let blend = 0.85 * ramp
+                                for i in 0..<n {
+                                    if shell.asset.lipPinWeight[i] > 0.5 { continue }
+                                    let targetWorld = shell.position + shell.rotation.act(eqNext[i])
+                                    shell.positions[i] += blend * (targetWorld - shell.positions[i])
+                                    shell.velocities[i] *= (1.0 - 0.5 * ramp)
+                                }
+                            }
+                            shell.lastOracleAir = shell.airStd
+                            shell.lastOracleLocal = eqNext
+                        }
+                    }
+                }
+
                 for i in 0..<n { shell.xSubstepStart[i] = shell.positions[i] }
 
                 if !isRefineOnly, let dest = shell.destination {
@@ -536,9 +632,9 @@ public final class AVBDSolver {
                 shell.updateLipTargets()
             }
 
-            // Pre-wrap membrane cleanly around any DRAGGED or MOVABLE interior prop before Gauss-Seidel
-            if !isRefineOnly && bodies.contains(where: { $0.insideShellID != nil && ($0.dragging || $0.inverseMass > 0) }) {
-                resolvePropVerticesAgainstShells(shells: shells, bodies: bodies, dMargin: dHatObs * 0.75, h: h, isRefineOnly: false, draggingOnly: false)
+            // Pre-wrap membrane cleanly around any DRAGGED interior prop before Gauss-Seidel
+            if !isRefineOnly && bodies.contains(where: { $0.insideShellID != nil && $0.dragging }) {
+                resolvePropVerticesAgainstShells(shells: shells, bodies: bodies, dMargin: dHatObs * 0.5, h: h, isRefineOnly: false, draggingOnly: true)
             }
 
             // 3b. Build xTilde after pre-wrap
@@ -552,7 +648,8 @@ public final class AVBDSolver {
                         shell.obsDualLambda[i] *= 0.5
                     }
                 } else {
-                    let decay = exp(-shell.airDamping * h)
+                    let effDamping = shell.attached ? max(shell.airDamping, 4.5) : shell.airDamping
+                    let decay = exp(-effDamping * h)
                     let gravTerm = shell.gravity * (h * h)
                     for i in 0..<n {
                         if shell.attached && shell.asset.lipPinWeight[i] > 0.5 {
@@ -655,6 +752,17 @@ public final class AVBDSolver {
                 activeSelfContacts.removeAll(keepingCapacity: true)
                 if enableSelfContact {
                     for (si, shell) in shells.enumerated() {
+                        // Skip self-contact broadphase on strictly unobstructed taut shells (air >= 0.9 * P, no finite
+                        // obstacles, no external forces, attached, no prior self-contacts) -> 60-120 fps unobstructed inflation!
+                        let shellHasExt = shell.externalForces.contains { simd_length_squared($0) > 1e-18 }
+                        let skipSelf = !hasFiniteBodies && !shellHasExt && shell.attached && !shell.dragging
+                            && shells.count == 1
+                            && shell.airStd >= shell.asset.puffedAir * 0.90
+                            && selfDualWarmCache.isEmpty
+                        if skipSelf {
+                            for i in 0..<shell.selfContactOffsets.count { shell.selfContactOffsets[i] = 0 }
+                            continue
+                        }
                         var found = spatialHash.buildSelfContacts(
                             shellIndex: Int32(si),
                             positions: shell.positions,
@@ -731,35 +839,7 @@ public final class AVBDSolver {
                 diag.iterationsCompleted += 1
             }
 
-            // Final end-of-substep interior-prop containment polish (BEFORE velocity recovery so
-            // recovered velocities never point back into the interior prop!)
-            if bodies.contains(where: { $0.insideShellID != nil }) {
-                resolvePropVerticesAgainstShells(shells: shells, bodies: bodies, dMargin: max(dHatObs, 0.0022), h: h, isRefineOnly: isRefineOnly, draggingOnly: false, fullMembranePolish: true)
-            }
-
-            // Final flush-floor seating for resting free shells so outer skin sits cleanly at floorY (0 hover!)
-            if !isRefineOnly, let fy = floorY {
-                for shell in shells where !shell.attached && !shell.dragging {
-                    var minClear = Double.infinity
-                    for i in 0..<shell.positions.count {
-                        let c = shell.positions[i].y - 0.5 * shell.thickness[i] - fy
-                        if c < minClear { minClear = c }
-                    }
-                    if minClear > 0 && minClear < 0.0005 {
-                        // Seat flush to floor plane without penetrating
-                        for i in 0..<shell.positions.count {
-                            shell.positions[i].y -= minClear
-                        }
-                    } else if minClear < 0 {
-                        for i in 0..<shell.positions.count {
-                            let c = shell.positions[i].y - 0.5 * shell.thickness[i] - fy
-                            if c < 0 { shell.positions[i].y -= c }
-                        }
-                    }
-                }
-            }
-
-            // 7. Recover velocities with smooth contact damping & bidirectional rigid-body impulses
+            // 7. Recover velocities from pure variational AVBD solve (prevents geometric polish from injecting explosive velocities!)
             let hasAnyInteriorProp = bodies.contains { $0.insideShellID != nil }
             if !isRefineOnly {
                 for shell in shells {
@@ -788,14 +868,41 @@ public final class AVBDSolver {
                             shell.velocities[i] = disp * invH
                         }
                     }
+                }
+            }
 
-                    // Final thickness & gas readout update
+            // 7b. Final end-of-substep interior-prop containment polish (clamps inward normal velocity cleanly
+            // without injecting explosive artificial push velocities into free-flying triangles!)
+            if hasAnyInteriorProp {
+                resolvePropVerticesAgainstShells(shells: shells, bodies: bodies, dMargin: max(dHatObs, 0.0022), h: h, isRefineOnly: isRefineOnly, draggingOnly: false, fullMembranePolish: true)
+            }
+
+            // 7c. Final thickness update + flush-floor seating (uses exact final thickness so physical floor clearance >= 0!)
+            if !isRefineOnly {
+                for shell in shells {
                     GentMaterial.updateNodalThickness(
                         positions: shell.positions,
                         asset: shell.asset,
                         into: &shell.thickness,
                         areaAccum: &shell.areaAccum
                     )
+                    if let fy = floorY, !shell.attached && !shell.dragging {
+                        var minClear = Double.infinity
+                        for i in 0..<shell.positions.count {
+                            let c = shell.positions[i].y - 0.5 * shell.thickness[i] - fy
+                            if c < minClear { minClear = c }
+                        }
+                        let targetClear = 0.0
+                        if minClear > targetClear && minClear < 0.0005 {
+                            let shift = minClear - targetClear
+                            for i in 0..<shell.positions.count { shell.positions[i].y -= shift }
+                        } else if minClear < targetClear {
+                            for i in 0..<shell.positions.count {
+                                let c = shell.positions[i].y - 0.5 * shell.thickness[i] - fy
+                                if c < targetClear { shell.positions[i].y += (targetClear - c) }
+                            }
+                        }
+                    }
                     let vol = GasCavity.computeVolumeAndGradient(
                         positions: shell.positions,
                         triangles: shell.asset.triangles,
@@ -1260,7 +1367,7 @@ public final class AVBDSolver {
                     guard let hit = obs.signedDistance(at: xv, maxDist: localDEffHat) else { continue }
                     let d = hit.dist - vThick
                     let nObs = hit.normal
-                    if d < -0.004 && obsIdx < 64 { deepPenAtStartMask |= (1 << UInt64(obsIdx)) }
+                    if d < -0.001 && obsIdx < 64 { deepPenAtStartMask |= (1 << UInt64(obsIdx)) }
                     if d < localDHat {
                         vInObsContact = true
                         res.anyContact = true
@@ -1366,14 +1473,13 @@ public final class AVBDSolver {
             }
             var xNew = xv + dx
 
-            // Unilateral non-penetration guard for ALL vertices not already deeply embedded at start:
-            // eliminates 1.4-3.8 mm single-step tunneling into curved/thin props like torus.usdz!
-            // Uses tight query radius `dxLen + vThick + 0.0005` so distant vertices cost O(1)!
+            // Unilateral non-penetration guard for ALL vertices not already penetrated at start:
+            // eliminates single-step tunneling into curved/thin props without ever snapping a
+            // deeply-dragged vertex across a non-convex torus tube (capped at 3 mm per micro-step).
             if hasObstacles && dxLen > 1e-7 {
                 let guardQueryDist = min(stepLimit, dxLen) + vThick + 0.0005
                 for (obsIdx, obs) in obstacles.enumerated() {
-                    let isInteriorProp = (obs.insideShellID == shell.id)
-                    if !isInteriorProp && obsIdx < 64 && ((deepPenAtStartMask & (1 << UInt64(obsIdx))) != 0) { continue }
+                    if obsIdx < 64 && ((deepPenAtStartMask & (1 << UInt64(obsIdx))) != 0) { continue }
                     // Fast O(1) bounding-sphere reject for non-plane obstacles
                     if !obs.shape.isPlane {
                         let bound = obs.boundingRadius + guardQueryDist + 0.001
@@ -1382,8 +1488,9 @@ public final class AVBDSolver {
                     if let hit = obs.signedDistance(at: xNew, maxDist: guardQueryDist) {
                         let dNew = hit.dist - vThick
                         let minClear = (obs.shape.isPlane) ? 0.0 : 0.0001
-                        if dNew < minClear {
-                            xNew += (minClear - dNew) * hit.normal
+                        if dNew < minClear && dNew > -0.004 {
+                            let corr = min(minClear - dNew, 0.003)
+                            xNew += corr * hit.normal
                         }
                     }
                 }
@@ -1785,6 +1892,17 @@ public final class AVBDSolver {
                 for (idx, pVec) in vertPushVec {
                     shell.positions[idx] += pVec
                     shell.obsInContact[idx] = 1
+                    if fullMembranePolish && !isRefineOnly {
+                        let pLen = simd_length(pVec)
+                        if pLen > 1e-12 {
+                            let dir = pVec / pLen
+                            let relV = simd_dot(shell.velocities[idx] - body.velocity, dir)
+                            if relV < 0 {
+                                shell.velocities[idx] -= relV * dir
+                            }
+                            shell.velocities[idx] *= 0.65
+                        }
+                    }
                 }
                 if bodyHitCount > 0 && invM > 0 && !body.dragging && !isRefineOnly {
                     let len = simd_length(bodyShiftMax)
@@ -1805,17 +1923,18 @@ public final class AVBDSolver {
             }
 
             // Smooth non-negative B-Spline / Loop surface rounds slightly inward over 0-radius 90° box edges/corners
-            // and tight curved tubes (e.g. torus.usdz inside stretched Treble triangles); reserve exact local
-            // sagitta clearance so the smooth display surface never chords inside the prop!
+            // and tight curved tubes (e.g. torus.usdz inside stretched Treble triangles); scale proportionally to
+            // prop size so tiny props (13 mm) aren't over-inflated while full-size props get exact sagitta clearance!
+            let effMargin = min(dMargin, max(0.0007, body.boundingRadius * 0.05))
             let sharpPad: Double
             switch body.shape {
-            case .box: sharpPad = 0.0038
-            case .mesh: sharpPad = 0.0022
+            case .box: sharpPad = min(0.0038, body.boundingRadius * 0.08)
+            case .mesh: sharpPad = min(0.0022, body.boundingRadius * 0.06)
             default: sharpPad = 0.0
             }
 
-            // Tight search radius (prevents O(N_prop * N_shell) blowup while leaving 8mm headroom for pass-0 shifts)
-            let triQueryR = dMargin + sharpPad + 0.008
+            // Tight search radius (prevents O(N_prop * N_shell) blowup while leaving headroom for pass-0 shifts)
+            let triQueryR = effMargin + sharpPad + 0.008
             let candPad = triQueryR + (invM > 0 ? 0.010 : 0.002)
             pMin -= Vec3(repeating: candPad)
             pMax += Vec3(repeating: candPad)
@@ -1837,7 +1956,7 @@ public final class AVBDSolver {
             }
             if candTris.isEmpty { continue }
 
-            let passes = fullMembranePolish ? 2 : 1
+            let passes = (fullMembranePolish && !body.dragging) ? 2 : 1
             for pass in 0..<passes {
                 // Re-evaluate prop world points on pass 1 after bodyShift moved the rigid body
                 if pass > 0 {
@@ -1919,13 +2038,13 @@ public final class AVBDSolver {
                     let ia = Int(t.x), ib = Int(t.y), ic = Int(t.z)
                     let halfH = 0.5 * (shell.thickness[ia] + shell.thickness[ib] + shell.thickness[ic]) / 3.0
                     let signedOut = simd_dot(q - bestCP, bestTriN)
-                    let violation = signedOut + dMargin + sharpPad + halfH
+                    let violation = signedOut + effMargin + sharpPad + halfH
                     if violation > 0 && violation < 0.080 {
                         // On pass 0 for movable bodies, share between balanced body support and membrane;
                         // on pass 1 (final polish), clear 100% of remaining violation on the enclosing triangle!
                         let splitBody = (pass == 0 && invM > 0 && !body.dragging && !isRefineOnly)
                         let membraneShare: Double = splitBody ? 0.55 : 1.0
-                        let memPush = min(violation * membraneShare, fullMembranePolish ? 0.015 : 0.005)
+                        let memPush = min(violation * membraneShare, fullMembranePolish ? 0.006 : 0.004)
                         let pushVec = memPush * bestTriN
                         for idx in [ia, ib, ic] {
                             if shell.attached && shell.asset.lipPinWeight[idx] > 0.5 { continue }
@@ -1953,7 +2072,7 @@ public final class AVBDSolver {
                     for q in propWorldPts {
                         tightMin = simd_min(tightMin, q); tightMax = simd_max(tightMax, q)
                     }
-                    let tightPad = dMargin + sharpPad + 0.002
+                    let tightPad = effMargin + sharpPad + 0.002
                     tightMin -= Vec3(repeating: tightPad)
                     tightMax += Vec3(repeating: tightPad)
                     for lt in liveTris {
@@ -1966,7 +2085,7 @@ public final class AVBDSolver {
                         let t = tris[lt.ti]
                         let ia = Int(t.x), ib = Int(t.y), ic = Int(t.z)
                         let halfH = 0.5 * (shell.thickness[ia] + shell.thickness[ib] + shell.thickness[ic]) / 3.0
-                        let need = dMargin + sharpPad + halfH
+                        let need = effMargin + sharpPad + halfH
                         let samples = (
                             0.5 * (a + b),
                             0.5 * (b + c),
@@ -1977,19 +2096,10 @@ public final class AVBDSolver {
                             if sp.x < tightMin.x || sp.x > tightMax.x ||
                                sp.y < tightMin.y || sp.y > tightMax.y ||
                                sp.z < tightMin.z || sp.z > tightMax.z { continue }
-                            if let hit = body.signedDistance(at: sp, maxDist: need), hit.dist < need {
-                                let align = simd_dot(hit.normal, lt.n)
-                                let pushDir: Vec3
-                                if align > 0.15 {
-                                    pushDir = hit.normal
-                                } else if hit.dist < 0.0 && simd_dot(sp - body.position, lt.n) > 0.0 {
-                                    // Never push inward into a non-convex torus hole: push outward along enclosing wall!
-                                    pushDir = lt.n
-                                } else {
-                                    continue
-                                }
-                                let pen = min(need - hit.dist, 0.015)
-                                let pushVec = pen * pushDir
+                            if let hit = body.signedDistance(at: sp, maxDist: need), hit.dist < need,
+                               simd_dot(hit.normal, lt.n) > 0.15 {
+                                let pen = min(need - hit.dist, 0.005)
+                                let pushVec = pen * hit.normal
                                 for idx in [ia, ib, ic] {
                                     if shell.attached && shell.asset.lipPinWeight[idx] > 0.5 { continue }
                                     if let existing = vertPushVec[idx] {
@@ -2010,13 +2120,24 @@ public final class AVBDSolver {
                 for (idx, pVec) in vertPushVec {
                     shell.positions[idx] += pVec
                     shell.obsInContact[idx] = 1
+                    if fullMembranePolish && !isRefineOnly {
+                        let pLen = simd_length(pVec)
+                        if pLen > 1e-12 {
+                            let dir = pVec / pLen
+                            let relV = simd_dot(shell.velocities[idx] - body.velocity, dir)
+                            if relV < 0 {
+                                shell.velocities[idx] -= relV * dir
+                            }
+                            shell.velocities[idx] *= 0.65
+                        }
+                    }
                 }
 
                 if bodyHitCount > 0 && pass == 0 && invM > 0 && !body.dragging && !isRefineOnly {
                     // Balanced net shift across all contacting sides: never shoves a tightly wrapped prop through the opposite wall!
                     var avgShift = bodyShiftSum / Double(bodyHitCount)
                     let len = simd_length(avgShift)
-                    let maxShift = 0.008
+                    let maxShift = 0.004
                     if len > maxShift { avgShift *= (maxShift / len) }
                     body.position += avgShift
                     let nLen = simd_length(escapeNormalSum)
