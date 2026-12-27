@@ -334,7 +334,11 @@ final class DynamicsWorld {
                 // surface is omitted. Multiple shells keep their cross checks.
                 var relaxing = relaxingSurfaces()
                 for iteration in 0..<rounds {
-                    for s in shells { materials[s.id]?.project(s, dt: h, iteration: iteration, bodies: bodies) }
+                    for s in shells {
+                        materials[s.id]?.project(s, dt: h, iteration: iteration, bodies: bodies) { body in
+                            contacts.placementRemainder(shell: s.id, body: body, dt: h)
+                        }
+                    }
                     if relaxing {
                         relaxing = relaxingSurfaces()
                         if relaxing {

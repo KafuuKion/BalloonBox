@@ -79,12 +79,15 @@ final class DynamicsMaterial {
 
     func measure(_ shell: DynamicsShell) { gas.measure(shell) }
 
-    func project(_ s: DynamicsShell, dt: Double, iteration: Int, bodies: [DynamicsBody]) {
+    func project(_ s: DynamicsShell, dt: Double, iteration: Int, bodies: [DynamicsBody],
+                 placementRemainder: (UUID) -> Double) {
         if iteration == 0 {
             let changed = cachedAir == nil || cachedAir != s.referenceAir
             if changed { gas.setReference(s) }
             let wasCompressed = compressed != nil
-            compressed = BroadCompression.target(s, bodies: bodies, dt: dt, stiffnessPerMass: 0.024 * frequencySquared)
+            compressed = BroadCompression.target(s, bodies: bodies, dt: dt,
+                                                 stiffnessPerMass: 0.024 * frequencySquared,
+                                                 placementRemainder: placementRemainder)
             if compressed != nil && (changed || !wasCompressed) {
                 supportShare = Self.offsetMomentFraction(s)
             }

@@ -139,7 +139,7 @@ private final class FoldGroup {
 }
 
 // Synchronous concurrentPerform assigns each buffer to a single writer.
-// The solver takes back the arrays only after BOTH writers have joined.
+// The solver takes back the arrays only after all writers have joined.
 private final class FoldOutput: @unchecked Sendable {
     var pairs: [FoldPair] = []
 }
@@ -154,9 +154,9 @@ private struct FoldSolver {
     private var leaves: [T] = []
     private var vertices = 0, faces = 0, edges = 0
     private var pairs: [FoldPair] = []
-    private let front = FoldOutput()
-    private let back = FoldOutput()
-    private let parallel = ProcessInfo.processInfo.activeProcessorCount > 2
+    // One worker for point-face, up to three for the edge tree. Keep a
+    // processor free for the editor and avoid splitting very small trees.
+    private let outputs: [FoldOutput]
     private var layers: [FoldLayer] = []
     private var attempted: Set<SIMD2<Int>> = []
     private var center: [V]
@@ -242,6 +242,8 @@ private struct FoldSolver {
         let count = points.count + surfaces.count + segments.count
         leaves.reserveCapacity(count)
         nodes.reserveCapacity(2 * count)
+        let workers = min(4, ProcessInfo.processInfo.activeProcessorCount - 1, segments.count / 512)
+        outputs = (0..<max(1,workers)).map { _ in FoldOutput() }
         vertices = build(&points, points.indices)
         faces = build(&surfaces, surfaces.indices)
         edges = build(&segments, segments.indices)
@@ -352,33 +354,33 @@ private struct FoldSolver {
         }
         let tree = FoldTraversal(nodes: nodes, leaves: leaves, center: center, radius: radius,
                                  travel: travel, tubes: tubes, adjacency: adjacency, localDiameter: localDiameter)
-        let left = nodes[edges].left
-        guard parallel, left >= 0, nodes[left].left >= 0 else {
+        let batches = outputs
+        guard batches.count > 1 else {
             tree.visit(vertices, faces, false, &pairs)
             tree.visitEdges(edges, &pairs)
             return
         }
-        // Edge pairs typically take about twice as long as point-face.
-        // Split after the first quarter of the edge tree. The two ranges
-        // are contiguous in serial traversal order, so no sort is needed.
-        let quarter = nodes[left].left
-        let front = self.front, back = self.back
-        let pointRoot = vertices, faceRoot = faces, right = edges-1
-        swap(&front.pairs,&pairs)
-        back.pairs.removeAll(keepingCapacity: true)
-        DispatchQueue.concurrentPerform(iterations: 2) { task in
+        // Expand just the top level of visitEdges. Left-internal, cross
+        // and right-internal pairs are consecutive in depth-first order.
+        // Join in that order even when a later range finished first.
+        let pointRoot = vertices, faceRoot = faces
+        let left = nodes[edges].left, right = edges - 1
+        swap(&batches[0].pairs, &pairs)
+        DispatchQueue.concurrentPerform(iterations: batches.count) { task in
+            let out = batches[task]
             if task == 0 {
-                tree.visit(pointRoot,faceRoot,false,&front.pairs)
-                tree.visitEdges(quarter,&front.pairs)
-            } else {
-                tree.visit(quarter,left-1,true,&back.pairs)
-                tree.visitEdges(left-1,&back.pairs)
-                tree.visit(left,right,true,&back.pairs)
-                tree.visitEdges(right,&back.pairs)
+                tree.visit(pointRoot, faceRoot, false, &out.pairs)
+                return
             }
+            out.pairs.removeAll(keepingCapacity: true)
+            if task == 1 { tree.visitEdges(left, &out.pairs) }
+            if task == min(2, batches.count - 1) { tree.visit(left, right, true, &out.pairs) }
+            if task == batches.count - 1 { tree.visitEdges(right, &out.pairs) }
         }
-        swap(&front.pairs,&pairs)
-        pairs.append(contentsOf: back.pairs)
+        swap(&batches[0].pairs, &pairs)
+        for batch in batches.dropFirst() {
+            pairs.append(contentsOf: batch.pairs)
+        }
     }
 
     mutating func solve(_ shells: [DynamicsShell], final: Bool, freePose: [[V]]?) {

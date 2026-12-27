@@ -8,7 +8,7 @@ enum BroadCompression {
     typealias V = DynamicsPoint
 
     static func target(_ shell: DynamicsShell, bodies: [DynamicsBody], dt: Double,
-                       stiffnessPerMass: Double) -> [V]? {
+                       stiffnessPerMass: Double, placementRemainder: (UUID) -> Double) -> [V]? {
         var modes = shell.compression
         defer { shell.compression = modes }
         guard !modes.isEmpty || bodies.contains(where: { body in
@@ -58,13 +58,31 @@ enum BroadCompression {
             let gap = simd_max(simd_abs(local) - half, V.zero)
             let squared = simd_length_squared(gap)
             guard squared > 0 else { continue }
+            let remainder = placementRemainder(body.id)
             for axis in 0..<3 where gap[axis] > 0 {
                 let n = local[axis] > 0 ? -frame[axis] : frame[axis]
                 let height = result.reduce(0.0) { max($0, simd_dot(n, $1 - centre)) }
-                let free = gap[axis]
+                guard height > gap[axis] else { continue }
+                // An edited overlap is already being resolved gradually by
+                // contact. Releasing its full strain here would kick the entire
+                // shell away from the support on the first frame. Only defer
+                // the old overlap, never new motion or gas expansion.
+                var relief = 0.0
+                if remainder > 0 {
+                    let inverse = simd_double3x3(body.previousRotation).transpose
+                    let u = (axis + 1) % 3, v = (axis + 2) % 3
+                    for point in shell.previous {
+                        let p = inverse * (point - body.previousPosition)
+                        guard abs(p[u]) <= half[u], abs(p[v]) <= half[v], abs(p[axis]) <= half[axis] else { continue }
+                        let depth = half[axis] - (local[axis] > 0 ? p[axis] : -p[axis])
+                        relief = max(relief, remainder * depth)
+                    }
+                }
+                let free = gap[axis] + relief
                 guard height > free else { continue }
+                let support = body.position + relief * n
                 let shape = Self.coverage(points: result, triangles: shell.triangles, axis: axis,
-                                     centre: body.position, frame: frame, half: half, n: n)
+                                     centre: support, frame: frame, half: half, n: n)
                 guard shape.coverage > 0 else { continue }
                 // A final layer the size of a surface element remains compliant.
                 // Let contact, rather than this global mode, form the footprint.
@@ -72,7 +90,7 @@ enum BroadCompression {
                 let strain = share * (height - free) / (free + shape.spacing)
                 let face = 2 * axis + (local[axis] > 0 ? 0 : 1)
                 if shape.coverage < 1 {
-                    partial.append((body.id, face, frame, body.position, half, free, shape.spacing,
+                    partial.append((body.id, face, frame, support, half, free, shape.spacing,
                                     1 - shape.coverage))
                 }
                 let active = DynamicsCompression(id: body.id, face: face, axis: localToWorld.inverse.act(n), strain: strain)

@@ -19,6 +19,7 @@ final class DynamicsContacts {
     private struct Pair: Hashable { let a, b: UUID }
     private var placementChanged = true
     private var checkedFolds = false
+    private let placementDuration = 0.24
     private var easing: [Pair: Double] = [:]
     func recheckPlacement() { placementChanged = true }
 
@@ -27,11 +28,19 @@ final class DynamicsContacts {
     private func separationFraction(_ key: Pair, _ a0: ContactPrimitive,
                                     _ b0: ContactPrimitive, _ dt: Double) -> Double {
         if placementChanged && easing[key] == nil && a0.separation(from: b0,margin: 0).gap < 0 {
-            easing[key] = 0.24
+            easing[key] = placementDuration
         }
         guard let remaining = easing[key] else { return 1 }
         return min(1,dt/remaining)
     }
+    /// Material prediction can precede the first contact query after an edit.
+    /// Use the same clock for both, without starting a timer for a near miss.
+    func placementRemainder(shell: UUID, body: UUID, dt: Double) -> Double {
+        guard placementChanged || !easing.isEmpty else { return 0 }
+        let remaining = placementChanged ? placementDuration : easing[Pair(a: shell, b: body)] ?? 0
+        return remaining > dt ? 1 - dt / remaining : 0
+    }
+
     private(set) var projected = 0
     private(set) var unresolved = 0
     private(set) var maxPenetration = 0.0
@@ -179,8 +188,7 @@ final class DynamicsContacts {
         let old = mesh == nil ? obstacle.primitive(previous: true) : nil
         var current = mesh == nil ? obstacle.primitive(previous: false) : nil
         if let q = current, let previous = old, q.form == .box, body.inverseMass == 0,
-           !placementChanged, easing[pair] == nil,
-           solveBroadFace(s,body,q,previous,dt,audit) { return }
+           solveBroadFace(s,body,q,previous,dt,audit,pair) { return }
         var region = current.map { $0.bounds.union(old!.bounds) }
         let movable = body.inverseMass > 0
         mesh?.update(body)
@@ -345,22 +353,43 @@ final class DynamicsContacts {
     /// If the entire swept membrane fits inside the footprint of a fixed box face,
     /// that face is a plane. Each vertex then needs a single independent constraint.
     private func solveBroadFace(_ s: DynamicsShell, _ body: DynamicsBody, _ box: ContactPrimitive,
-                                _ old: ContactPrimitive, _ dt: Double, _ audit: Bool) -> Bool {
+                                _ old: ContactPrimitive, _ dt: Double, _ audit: Bool, _ pair: Pair) -> Bool {
         guard body.previousRotation.vector == body.rotation.vector else { return false }
+        let edited = placementChanged || easing[pair] != nil
+        if edited && body.inside == s.id { return false }
         var lo = V(repeating: .infinity), hi = -lo
+        var priorLo = lo, priorHi = hi
         let rotation = box.frame.transpose
         for i in s.positions.indices {
             let a = rotation*(s.positions[i]-box.centre)
             let b = rotation*(s.previous[i]-old.centre)
+            priorLo = simd_min(priorLo,b)
+            priorHi = simd_max(priorHi,b)
             lo = simd_min(lo,simd_min(a,b))
             hi = simd_max(hi,simd_max(a,b))
         }
         let reach = simd_max(-lo,hi)
         for k in 0..<3 {
             let u = (k+1)%3, v = (k+2)%3
-            guard reach[u] <= box.half[u], reach[v] <= box.half[v],
-                  lo[k] >= 0 || hi[k] <= 0 else { continue }
-            let n = lo[k] >= 0 ? box.frame[k] : -box.frame[k]
+            guard reach[u] <= box.half[u], reach[v] <= box.half[v] else { continue }
+            // During recovery a thin plate may already cover the crown
+            // beyond its centre plane. The whole shell must still enter via
+            // one face, without wrapping a side or reaching the far face.
+            let h = box.half[k]
+            let n: V
+            var fraction = 1.0
+            if edited {
+                if lo[k] > -h && priorLo[k] < h && priorHi[k] > h {
+                    n = box.frame[k]
+                } else if hi[k] < h && priorHi[k] > -h && priorLo[k] < -h {
+                    n = -box.frame[k]
+                } else { continue }
+                if placementChanged { easing[pair] = placementDuration }
+                fraction = 1 - placementRemainder(shell: s.id, body: body.id, dt: dt)
+            } else {
+                guard lo[k] >= 0 || hi[k] <= 0 else { continue }
+                n = lo[k] >= 0 ? box.frame[k] : -box.frame[k]
+            }
             let support = simd_dot(n,box.centre)+box.half[k]
             for i in s.positions.indices {
                 let p = s.positions[i]
@@ -368,7 +397,7 @@ final class DynamicsContacts {
                 if depth <= 1e-12 { continue }
                 if audit { report(depth); continue }
                 let t = DynamicsTriangle(repeating: Int32(i))
-                resolve(.membrane(s,t,V(1,0,0)),.rigid(body,p-body.position),n,depth,dt)
+                resolve(.membrane(s,t,V(1,0,0)),.rigid(body,p-body.position),n,depth,dt,fraction)
             }
             return true
         }
