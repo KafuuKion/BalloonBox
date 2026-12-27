@@ -774,6 +774,7 @@ private struct FoldSolver {
         return true
     }
 
+    @inline(__always)
     private mutating func resolve(_ index: Int, measure: Bool, protect: Bool = false, separationOnly: Bool = false) {
         let pair = pairs[index]
         let q = pair.ids
@@ -793,6 +794,17 @@ private struct FoldSolver {
         if tail > reach && end.clears(tail,reach) { return }
         let start = FoldGeometry(old[a],old[b],old[c],old[d])
         guard start.overlaps(end, ee, reach) else { return }
+        resolveOverlap(index, start, end, thickness, reach, tail, cached, measure, protect, separationOnly)
+    }
+
+    // Keep the common separating tests in the pair loop. Only overlapping
+    // features need to materialize both geometries for the contact solver.
+    @inline(never)
+    private mutating func resolveOverlap(_ index: Int, _ start: FoldGeometry, _ end: FoldGeometry,
+                                         _ thickness: W, _ reach: Double, _ tail: Double, _ cached: Bool,
+                                         _ measure: Bool, _ protect: Bool, _ separationOnly: Bool) {
+        let pair = pairs[index], q = pair.ids, ee = pair.edges
+        let a = Int(q.x), b = Int(q.y), c = Int(q.z), d = Int(q.w)
         let hit: FoldHit
         if tail > 0 {
             guard let contact = end.endpointContact(ee,thickness) else { return }
@@ -1021,6 +1033,7 @@ private struct FoldGeometry {
         w.x * (a-d) + w.y * (b-d) + w.z * (c-d)
     }
 
+    @inline(__always)
     func overlaps(_ end: Self, _ ee: Bool, _ reach: Double) -> Bool {
         var lo = simd_min(a,end.a), hi = simd_max(a,end.a)
         var low = simd_min(simd_min(c,d),simd_min(end.c,end.d))
