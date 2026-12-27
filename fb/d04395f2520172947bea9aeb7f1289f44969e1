@@ -1,0 +1,72 @@
+Docs/Refactor/Evidence/Clearance.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-7
+Docs/Refactor/Evidence/CandidateSources.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-10
+Docs/Refactor/Evidence/Force.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-373
+Docs/Refactor/Native.md
+  s_3dfdabfb74d881::t_df9fc869c58998 53
+  s_3dfdabfb74d881::t_2de0b25183472a 1-52,54-70
+Docs/BalloonBox-Requirements-History.md
+  s_3dfdabfb74d881::t_df9fc869c58998 117-120
+Docs/Refactor/Evidence/Release.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-1081
+Docs/Refactor/Evidence/Motion.html
+  s_3dfdabfb74d881::t_696fb0182200b9 1-33
+Docs/Refactor/Evidence/MakeTorus.py
+  s_3dfdabfb74d881::t_59b1c4d95a6fbe 1-41
+Docs/Refactor/Evidence/BS3D-Current-Physical-Target-Index-20261226-r2.json
+  s_3dfdabfb74d881::t_696fb0182200b9 1-195
+Docs/Refactor/README.md
+  s_3dfdabfb74d881::t_ed6af2aba7c790 1-33
+Docs/Refactor/Evidence/ForceRepeat.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-373
+Docs/Progress.md
+  s_3dfdabfb74d881::t_df9fc869c58998 5-12
+Docs/Refactor/Evidence/Cloud-R45.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-12
+Docs/Refactor/Evidence/APPROVED-MATERIAL-MANIFEST.json
+  s_3dfdabfb74d881::t_696fb0182200b9 1-1069
+Docs/Refactor/Cloud.md
+  s_3dfdabfb74d881::t_14aeffec1cd2e1 1-64
+Docs/Refactor/Evidence/Occupancy.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-296
+Docs/Refactor/Evidence.md
+  s_3dfdabfb74d881::t_0ee22483b8387d 1-64
+Docs/Refactor/Evidence/CloudFiles.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-108
+README.md
+  s_3dfdabfb74d881::t_df9fc869c58998 5-6
+Docs/Refactor/Evidence/Pumps.csv
+  s_3dfdabfb74d881::t_696fb0182200b9 1-31
+Docs/Refactor/Candidates/peak76.patch
+  s_3dfdabfb74d881::t_696fb0182200b9 1-232
+Docs/Refactor/Candidates/smooth77.patch
+  s_3dfdabfb74d881::t_696fb0182200b9 1-266
+Docs/Refactor/Evidence/GLTF-ACTUAL-PREFLIGHT.json
+  s_3dfdabfb74d881::t_696fb0182200b9 1-111
+Docs/Refactor/Candidates/fair75.patch
+  s_3dfdabfb74d881::t_696fb0182200b9 1-231
+Docs/Refactor/Evidence/BS3D-Current-Static-Art-20261226.json
+  s_3dfdabfb74d881::t_696fb0182200b9 1-335
+Docs/BalloonBox-Requirements.md
+  s_3dfdabfb74d881::t_df9fc869c58998 18
+Docs/Refactor/Evidence/smooth77-sha256.txt
+  s_3dfdabfb74d881::t_696fb0182200b9 1-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "fbd04395f2520172947bea9aeb7f1289f44969e1",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
