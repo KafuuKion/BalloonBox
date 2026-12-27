@@ -1,0 +1,25 @@
+Sources/BalloonBox/Dynamics/SurfaceCreases.swift
+  s_3dfdabfb74d881::t_8ab4e79f9eb23e 17-20,56,70-79,151,169-170,174-205,243
+Sources/BalloonBox/Dynamics/AssetShell.swift
+  s_3dfdabfb74d881::t_8ab4e79f9eb23e 78,81-84
+Sources/BalloonBox/Dynamics/AssetSurface.swift
+  s_3dfdabfb74d881::t_8ab4e79f9eb23e 182,266-275
+Sources/BalloonBox/Dynamics/CreaseRelief.swift
+  s_3dfdabfb74d881::t_8ab4e79f9eb23e 1-373
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "6b6021672071d66276fe9e9129e0b320a55536e0",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
