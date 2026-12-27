@@ -157,6 +157,7 @@ private struct FoldSolver {
     // One worker for point-face, up to three for the edge tree. Keep a
     // processor free for the editor and avoid splitting very small trees.
     private let outputs: [FoldOutput]
+    private let concurrentSearches: Int
     private var layers: [FoldLayer] = []
     private var attempted: Set<SIMD2<Int>> = []
     private var center: [V]
@@ -242,7 +243,9 @@ private struct FoldSolver {
         let count = points.count + surfaces.count + segments.count
         leaves.reserveCapacity(count)
         nodes.reserveCapacity(2 * count)
-        let workers = min(4, ProcessInfo.processInfo.activeProcessorCount - 1, segments.count / 512)
+        let available = ProcessInfo.processInfo.activeProcessorCount - 1
+        let workers = min(4, available, segments.count / 512)
+        concurrentSearches = min(workers, available - 1)
         outputs = (0..<max(1,workers)).map { _ in FoldOutput() }
         vertices = build(&points, points.indices)
         faces = build(&surfaces, surfaces.indices)
@@ -276,7 +279,18 @@ private struct FoldSolver {
         return nodes.count - 1
     }
 
-    private mutating func refresh() {
+    // A change invalidates all pairs involving that vertex, preserving
+    // the relative order of every surviving projection.
+    private mutating func discardChanged(_ flags: [Bool]) {
+        pairs.removeAll { pair in
+            let q = pair.ids
+            return flags[Int(q.x)] || flags[Int(q.y)] || flags[Int(q.z)] || flags[Int(q.w)]
+        }
+    }
+
+    /// Return the first pair not yet processed. New candidate generation
+    /// reads only the frozen envelopes, never the projected positions.
+    private mutating func refresh(measure: Bool, protect: Bool, separationOnly: Bool) -> Int {
         var changed = false
         for i in x.indices {
             let tube = tubes[i]
@@ -299,12 +313,8 @@ private struct FoldSolver {
                 }
             }
         }
-        guard changed else { return }
+        guard changed else { return 0 }
         let flags = dirty
-        pairs.removeAll { pair in
-            let q = pair.ids
-            return flags[Int(q.x)] || flags[Int(q.y)] || flags[Int(q.z)] || flags[Int(q.w)]
-        }
         for j in nodes.indices {
             let n = nodes[j]
             if n.left < 0 {
@@ -355,32 +365,38 @@ private struct FoldSolver {
         let tree = FoldTraversal(nodes: nodes, leaves: leaves, center: center, radius: radius,
                                  travel: travel, tubes: tubes, adjacency: adjacency, localDiameter: localDiameter)
         let batches = outputs
+        let pointRoot = vertices, faceRoot = faces, edgeRoot = edges
+        let workers = concurrentSearches
+        if workers >= 2 && pairs.count >= 8192 {
+            // Only the retained prefix touches live solver state. Generate
+            // fresh candidates from the pre-projection tree in parallel,
+            // then process them in the original depth-first order.
+            tree.search(vertices: pointRoot, faces: faceRoot, edges: edgeRoot,
+                        batches: batches, workers: workers) {
+                discardChanged(flags)
+                for i in pairs.indices {
+                    resolve(i, measure: measure, protect: protect, separationOnly: separationOnly)
+                }
+            }
+            let first = pairs.count
+            for i in 0..<workers { pairs.append(contentsOf: batches[i].pairs) }
+            return first
+        }
+
+        discardChanged(flags)
         guard batches.count > 1 else {
             tree.visit(vertices, faces, false, &pairs)
             tree.visitEdges(edges, &pairs)
-            return
+            return 0
         }
-        // Expand just the top level of visitEdges. Left-internal, cross
-        // and right-internal pairs are consecutive in depth-first order.
-        // Join in that order even when a later range finished first.
-        let pointRoot = vertices, faceRoot = faces
-        let left = nodes[edges].left, right = edges - 1
         swap(&batches[0].pairs, &pairs)
         DispatchQueue.concurrentPerform(iterations: batches.count) { task in
-            let out = batches[task]
-            if task == 0 {
-                tree.visit(pointRoot, faceRoot, false, &out.pairs)
-                return
-            }
-            out.pairs.removeAll(keepingCapacity: true)
-            if task == 1 { tree.visitEdges(left, &out.pairs) }
-            if task == min(2, batches.count - 1) { tree.visit(left, right, true, &out.pairs) }
-            if task == batches.count - 1 { tree.visitEdges(right, &out.pairs) }
+            if task != 0 { batches[task].pairs.removeAll(keepingCapacity: true) }
+            tree.visitRange(task, batches.count, pointRoot, faceRoot, edgeRoot, &batches[task].pairs)
         }
         swap(&batches[0].pairs, &pairs)
-        for batch in batches.dropFirst() {
-            pairs.append(contentsOf: batch.pairs)
-        }
+        for batch in batches.dropFirst() { pairs.append(contentsOf: batch.pairs) }
+        return 0
     }
 
     mutating func solve(_ shells: [DynamicsShell], final: Bool, freePose: [[V]]?) {
@@ -439,10 +455,10 @@ private struct FoldSolver {
         // pump a thickness offset back into a supporting rigid object.
         let limit = final && !separationOnly ? 3 : 1
         for sweep in 0..<limit {
-            refresh()
             if !attempted.isEmpty { attempted.removeAll(keepingCapacity: true) }
             let before = projected
-            for index in pairs.indices {
+            let first = refresh(measure: false, protect: separationOnly || sweep > 0, separationOnly: separationOnly)
+            for index in first..<pairs.count {
                 resolve(index, measure: false, protect: separationOnly || sweep > 0, separationOnly: separationOnly)
             }
             // Repair a persistent crossing before the next rigid projection.
@@ -451,10 +467,10 @@ private struct FoldSolver {
             if projected == before { return }
         }
         guard final else { return }
-        refresh()
         unresolved = 0
         maxPenetration = 0
-        for index in pairs.indices { resolve(index, measure: true) }
+        let first = refresh(measure: true, protect: false, separationOnly: false)
+        for index in first..<pairs.count { resolve(index, measure: true) }
     }
 
     // A rigid projection can drive a whole edge through a neighbouring
@@ -793,6 +809,41 @@ private struct FoldTraversal {
     let tubes: [FoldTube]
     let adjacency: [[Int32]]
     let localDiameter: [Double]
+
+    // concurrentPerform joins before this exclusive borrow of the solver
+    // ends. Only task zero invokes the borrow, exactly once. All other
+    // tasks read this immutable tree and write separate output buffers.
+    private struct Retained: @unchecked Sendable {
+        let process: () -> Void
+    }
+
+    func search(vertices: Int, faces: Int, edges: Int, batches: [FoldOutput],
+                workers: Int, retained: () -> Void) {
+        withoutActuallyEscaping(retained) { body in
+            let prefix = Retained(process: body)
+            DispatchQueue.concurrentPerform(iterations: workers + 1) { job in
+                if job == 0 { prefix.process(); return }
+                let task = job - 1
+                let out = batches[task]
+                out.pairs.removeAll(keepingCapacity: true)
+                visitRange(task, workers, vertices, faces, edges, &out.pairs)
+            }
+        }
+    }
+
+    // Expand one level of visitEdges. The order of its three subranges
+    // is left-internal, cross, right-internal even with fewer workers.
+    func visitRange(_ task: Int, _ count: Int, _ vertices: Int, _ faces: Int,
+                    _ edges: Int, _ pairs: inout [FoldPair]) {
+        if task == 0 {
+            visit(vertices, faces, false, &pairs)
+            return
+        }
+        let left = nodes[edges].left, right = edges - 1
+        if task == 1 { visitEdges(left, &pairs) }
+        if task == min(2, count - 1) { visit(left, right, true, &pairs) }
+        if task == count - 1 { visitEdges(right, &pairs) }
+    }
 
     func visitEdges(_ i: Int, _ pairs: inout [FoldPair]) {
         let n = nodes[i]
