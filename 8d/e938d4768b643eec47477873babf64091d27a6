@@ -1,0 +1,41 @@
+Docs/Refactor/Evidence/FoldLeafTiming.csv
+  s_3dfdabfb74d881::t_4647b8c4aa0407 1-10
+Docs/Refactor/Evidence/FoldFieldComparison.csv
+  s_3dfdabfb74d881::t_4647b8c4aa0407 1-41
+Docs/Refactor/Candidates/firstField.patch
+  s_3dfdabfb74d881::t_4647b8c4aa0407 1-349
+Docs/Refactor/Candidates/localGate.patch
+  s_3dfdabfb74d881::t_4647b8c4aa0407 1-68
+Docs/Progress.md
+  s_3dfdabfb74d881::t_3a358dc138c822 5-8
+Docs/Refactor/Evidence/FoldClosingStages.csv
+  s_3dfdabfb74d881::t_4647b8c4aa0407 1-53
+Docs/Refactor/Compare-2026-12-27.md
+  s_3dfdabfb74d881::t_3a358dc138c822 1-53
+Docs/Refactor/Evidence/FoldFieldSources.csv
+  s_3dfdabfb74d881::t_4647b8c4aa0407 1-15
+Docs/Refactor/README.md
+  s_3dfdabfb74d881::t_3a358dc138c822 3-4
+Docs/Refactor/ExternalReview-2026-12-27.md
+  s_3dfdabfb74d881::t_3a358dc138c822 1-32
+Docs/Refactor/Candidates/stillCover.patch
+  s_3dfdabfb74d881::t_4647b8c4aa0407 1-90
+Docs/Refactor/Evidence/FoldHandoffTrials.csv
+  s_3dfdabfb74d881::t_4647b8c4aa0407 1-223
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "8de938d4768b643eec47477873babf64091d27a6",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
