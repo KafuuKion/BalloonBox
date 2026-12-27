@@ -2,6 +2,8 @@
 
 ## 当前接续
 
+2026年12月27日17:36更新[密集折叠逐帧实测](Refactor/ContactReplay-2026-12-27.md)。同一原件上对照5条充放气路径，每版3,160帧。相邻膜点分担载荷的独立候选将有中面自交的帧从421降至137，重开横拖从198降至2。继续处理固定环途中峰值、自由环放空时的显示面和其他腔内道具。
+
 2026年12月27日16:55，本机main与外部重构并行。产品源码`fd7aec7`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox-0.1.0-macOS-arm64-20261227-165105.64Oghj.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/build-receipt.txt>)。应用与Quick Look扩展采用本机临时签名，严格验签、ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。
 
 - [卷口、贴地和密集折叠](RollSupport-2026-12-27.md)。三族原包共2,788帧，物理中面、摆位网格和完整绘制面均未穿入环形道具，未换侧。与旧版逐帧气量一致，8次放空重开通过。直径2毫米的球能进出三族真实开口。[卷口与贴地穿入时点](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/卷口与贴地穿入时点.html>)逐帧区分Round原有的177帧摆位穿入和另外27帧绘制穿入。
