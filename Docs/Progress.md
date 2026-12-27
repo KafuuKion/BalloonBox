@@ -2,6 +2,14 @@
 
 ## 当前接续
 
+2026年12月27日16:55，本机main与外部重构并行。产品源码`fd7aec7`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/BalloonBox-0.1.0-macOS-arm64-20261227-165105.64Oghj.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-fd7aec7/build-receipt.txt>)。应用与Quick Look扩展采用本机临时签名，严格验签、ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。
+
+- [卷口、贴地和密集折叠](RollSupport-2026-12-27.md)。三族原包共2,788帧，物理中面、摆位网格和完整绘制面均未穿入环形道具，未换侧。与旧版逐帧气量一致，8次放空重开通过。直径2毫米的球能进出三族真实开口。[卷口与贴地穿入时点](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/卷口与贴地穿入时点.html>)逐帧区分Round原有的177帧摆位穿入和另外27帧绘制穿入。
+- [交叉计时](Refactor/Evidence/ContactSubstepTiming.csv)。每个子步继续计算碰撞，只在最后子步统计要发布的剩余穿入。四次共7,360帧、488份快照的求解结果一致。固定环保持段中位耗时从131.11降至124.52毫秒，内球从49.20升到50.54毫秒。
+- [中面自交快照](Refactor/Evidence/RollMiddle.csv)。Round自由环放空保持从38对降到0。Treble固定环放空及保持仍有76和16对，重开横拖回充与自由环贴地拉长仍在处理。将张力施加到所有膜片接触会使部分回充恶化。[本机记录](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/README.md>)保留这些独立试验。16:47回看[外部目录](https://drive.google.com/drive/u/0/folders/19R7xPH0fpTeLFplqEFKblRgnC2D-aqw_)的7项名称和更新时间，无新增。
+
+## 12月27日16:11颈部、眼孔与接触查找
+
 2026年12月27日16:11，本机main与外部重构并行。产品源码`6b60216`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/BalloonBox-0.1.0-macOS-arm64-20261227-160637.LAdVlk.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-6b60216/build-receipt.txt>)。应用及Quick Look扩展采用本机临时签名，严格验签和ZIP解包回读通过。[人工验收](Manual-Acceptance.md)。
 
 - [接触、颈部与眼孔](Contact-2026-12-27.md)。Treble自由环回充正常时，颈部双壁相交从89对降到0，立即换向路径从93对降到0。复核直接充放气1,788帧、6次重开。[回充后颈部对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/回充后颈部对照.html>)和[眼孔与上环实测](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/contact-work/眼孔与上环实测.html>)。最大气量时眼孔右端超出原件轮廓的距离从3.60降至0.20毫米。

@@ -1,0 +1,13 @@
+版本,场景,记录帧数,字段不一致帧数,穿膜或换侧帧数,快照数,快照差异数,求解合计秒
+stepOldA,treble-sphere,646,0,0,29,0,10.40048
+stepOldA,donut-mesh,634,0,0,38,0,14.74764
+stepOldA,treble-torus,560,0,0,55,0,24.16076
+stepNewA,treble-sphere,646,0,0,29,0,10.32285
+stepNewA,donut-mesh,634,0,0,38,0,14.59638
+stepNewA,treble-torus,560,0,0,55,0,23.44995
+stepNewB,treble-sphere,646,0,0,29,0,10.82937
+stepNewB,donut-mesh,634,0,0,38,0,14.65057
+stepNewB,treble-torus,560,0,0,55,0,23.20421
+stepOldB,treble-sphere,646,0,0,29,0,10.65132
+stepOldB,donut-mesh,634,0,0,38,0,15.06402
+stepOldB,treble-torus,560,0,0,55,0,24.25857
