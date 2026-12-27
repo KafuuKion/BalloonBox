@@ -4,9 +4,11 @@
 
 ## 版本和可用资料
 
+交接后当前分支的独立求解记录见[顶板恢复与并行对照](Parallel-2026-12-27.md)。以下为交接基线。
+
 |对象|可复核入口|边界|
 |---|---|---|
-|最新本机产品|[8f4580f](https://github.com/KafuuKion/BalloonBox/commit/8f4580f1a94b975444aba365d4377e97f32ca95c)，源码树`fc0bb2909f7cf3ba3fd2278314a3442497b251a3`|0.1.0，Apple Silicon，macOS 26以上。本机临时签名，App和Quick Look扩展严格验签、ZIP解包回读通过。|
+|交接时本机产品|[8f4580f](https://github.com/KafuuKion/BalloonBox/commit/8f4580f1a94b975444aba365d4377e97f32ca95c)，源码树`fc0bb2909f7cf3ba3fd2278314a3442497b251a3`|0.1.0，Apple Silicon，macOS 26以上。本机临时签名，App和Quick Look扩展严格验签、ZIP解包回读通过。|
 |构建与恢复|[源码增量、签件回执、局部施力记录](https://drive.google.com/file/d/1T6fVb42sxUZA9ym8-rmEye6KqEmL2GZ7/view)，[本机发行入口](../Manual-Acceptance.md)|发行ZIP为7874469字节，SHA-256为`5e720e0181f46130cbde4962a9b09893f3dbee887f7202f501258f14c1dfa50f`。恢复包是源码和证据，发行App留在本机。|
 |解开态原包|[Round v11](https://drive.google.com/file/d/1SghVKyBfgP9KMDch819uvJaW0OBiwWqV/view)、[Donut D20 v5](https://drive.google.com/file/d/1pyuEQ7o5wd5s7WU2shpGm__9Z_n0qDMp/view)、[Treble](https://drive.google.com/file/d/1XPnlr6Blp_MDOx9xugaz1xFCEocc_VKw/view)|12月4日原件。应用指纹按D、P、N、MAX四份端点内容依次计算，区别于压缩文件摘要。|
 |环形道具|[torus.usdz](Evidence/torus.usdz)、[生成源](Evidence/MakeTorus.py)|本机12月26日试验的288点、576面闭合环面，主半径28毫米、管半径11毫米，进入夹具后按气腔调整缩放。SHA-256为`1b0fd1fe106d0b4467aa9b6f67904548a19d37eb903be0f95bdf05818ff10d56`。生成源以独占方式创建同目录文件，复现时复制到空目录执行。|

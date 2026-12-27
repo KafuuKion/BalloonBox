@@ -1,6 +1,6 @@
 # 人工验收
 
-本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/BalloonBox-0.1.0-macOS-arm64-20261227-021802.DgI3MX.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/release/20261227-021802.DgI3MX/build-receipt.txt>)。产品源提交`8f4580f`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用、Quick Look扩展严格验签及ZIP解包回读均通过。[离屏实测范围](Fold-2026-12-26.md)
+本机验收版本为[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/BalloonBox-0.1.0-macOS-arm64-20261227-121610.Jnfqaa.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/build-receipt.txt>)。产品源提交`34b45df`，版本0.1.0，适用于Apple Silicon及macOS 26以上。本机临时签名，应用与Quick Look扩展严格验签及ZIP解包回读通过。[顶板与折叠实测](Refactor/Parallel-2026-12-27.md)
 
 ## 1. 水晶乳胶选择与三族观感
 
@@ -27,6 +27,8 @@
 3. 在Photoshop打开PSD，查看背景、气球图层及深度层；编辑或关闭蒙版，确认图层可继续编辑且画面关系正确。
 
 ## 3. 充放气、接触和形状
+
+[顶板恢复对照](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/顶板恢复与回弹.html>)可切换三种气球和板厚。复看现版时，让固定板完整覆盖气球顶部，暂停摆位压入约17毫米，再继续充气。留意恢复首帧、Treble随后的侧摆和中途撤板时的回弹。
 
 打开[三球同场充放气](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/三球同场充放气.bbproj>)，点「继续物理」。从左到右，Round充气、Donut放气、Treble充气，初始速率分别为每秒2、1、2升。把Round改为每秒5升，点「保持当前气量」，核对Round的当前气量与目标气量相同。撤回后再拖动目标气量反向放气。留意另两只气球是否持续按各自速率变化。项目保存了三种取景，附[项目预览](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/58d947d/三球同场.png>)。
 

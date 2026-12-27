@@ -1,6 +1,6 @@
 # BalloonBox重构交接与经验集
 
-2026年12月27日。本机开发暂缓，由外部agent接手。最后一份经过本机打包、验签和解包回读的产品源码为[8f4580f](https://github.com/KafuuKion/BalloonBox/commit/8f4580f1a94b975444aba365d4377e97f32ca95c)，随后记录为`6e0d79c`。本次归并不改变产品代码。推荐先读本页和[本机失败案例](Native.md)，再根据任务读[云端试验和交付状态](Cloud.md)或[证据与复现](Evidence.md)。
+2026年12月27日。外部重构与当前分支开发并行。交接提交为`fbd0439`，对应产品源码[8f4580f](https://github.com/KafuuKion/BalloonBox/commit/8f4580f1a94b975444aba365d4377e97f32ca95c)。交接后的本机产品更新见[顶板恢复、并行查找和外部原型核对](Parallel-2026-12-27.md)，当前本机构建见[开发进展](../Progress.md)。推荐先读本页和[本机失败案例](Native.md)，再根据任务读[云端试验和交付状态](Cloud.md)或[证据与复现](Evidence.md)。
 
 ## 可以直接交给接手者的任务
 

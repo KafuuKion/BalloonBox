@@ -2,6 +2,14 @@
 
 ## 当前接续
 
+2026年12月27日12:21，用户要求外部重构与本机main并行。当前产品源码`34b45df`，[BalloonBox.app](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/BalloonBox.app>)、[发行ZIP](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/BalloonBox-0.1.0-macOS-arm64-20261227-121610.Jnfqaa.zip>)和[构建回执](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/build-receipt.txt>)。本机临时签名，应用和Quick Look扩展验签、ZIP解包对比通过。
+
+- [顶板恢复、折叠实测与外部报告核对](Refactor/Parallel-2026-12-27.md)。压入17毫米后继续充气，20和80毫米厚的固定板在三族上首帧最大位移从13.47-15.85毫米降到1.18-1.23毫米，穿入低于0.1毫米需15帧。Treble第9帧仍有5.795毫米的运动。[逐帧图](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/顶板恢复与回弹.html>)与[离屏证据](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-27/main-34b45df/README.md>)。
+- 自接触候选按原顺序合并，单独对照两轮总耗时均减少，密集折叠慢帧、膜层自相交和眼孔尖角仍在。接下来优先查恢复后的整体摆动与接触响应，沿用三族共用计算。[人工验收入口](Manual-Acceptance.md)。
+- [交接基线](Refactor/README.md)保留原结论。外部原型第3项未达到原型颈部相邻帧变化标准，暂不据此替换显示或求解架构。
+
+## 12月27日09:17交接时状态
+
 2026年12月27日09:17，用户决定暂缓本机开发，由外部agent接手重构。开发时段已结束。本轮只做既有结果归并、证据保全和Git交接。产品源码保持`8f4580f`，本机最后签件见下节。
 
 - 从[重构经验集](Refactor/README.md)进入。[本机问题](Refactor/Native.md)覆盖通用物理、折叠接触、气量、局部施力、显示、恢复、摄影和设备。[云端进展](Refactor/Cloud.md)按应用与3D两份详情归并，含R45的11个实际结果、正式材质绑定和glTF核查。
