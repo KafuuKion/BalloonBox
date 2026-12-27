@@ -1,0 +1,38 @@
+Docs/Refactor/Native.md
+  s_3dfdabfb74d881::t_1174dec288190a 18-19
+Docs/Refactor/Parallel-2026-12-27.md
+  s_3dfdabfb74d881::t_1174dec288190a 19,40
+  s_3dfdabfb74d881::t_ebfc51dc974b01 1-18,20-39
+Docs/Refactor/Evidence/FoldComparison.csv
+  s_3dfdabfb74d881::t_eb5174f3a53795 1-9
+Docs/Refactor/Evidence.md
+  s_3dfdabfb74d881::t_1174dec288190a 7-8,11
+Docs/BalloonBox-Requirements-History.md
+  s_3dfdabfb74d881::t_5ae6a5bd116950 121
+Docs/Refactor/README.md
+  s_3dfdabfb74d881::t_1174dec288190a 3
+Docs/Refactor/Evidence/PlateComparison.csv
+  s_3dfdabfb74d881::t_eb5174f3a53795 1-361
+Docs/BalloonBox-Requirements.md
+  s_3dfdabfb74d881::t_5ae6a5bd116950 18
+Docs/Manual-Acceptance.md
+  s_3dfdabfb74d881::t_06abf511cb14f3 3,31
+Docs/Progress.md
+  s_3dfdabfb74d881::t_06abf511cb14f3 5-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "810f8eceb5fde10631d4d71e0b4174b251f29be8",
+  "prompts": {},
+  "sessions": {
+    "s_3dfdabfb74d881": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b1a9-f79b-7291-8072-e54ad03313a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
