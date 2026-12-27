@@ -86,9 +86,9 @@ final class DynamicsContacts {
         projected += selfContact.projected
     }
 
-    func finish(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double) {
+    func finish(shells: [DynamicsShell], bodies: [DynamicsBody], floor: Double?, dt: Double, report: Bool) {
         if checkedFolds && (selfContact.projected > 0 || selfContact.unresolved > 0) {
-            selfContact.project(shells: shells, final: true)
+            selfContact.project(shells: shells, final: true, report: report)
             projected += selfContact.projected
         }
         if !bodies.isEmpty || floor != nil {
@@ -114,7 +114,7 @@ final class DynamicsContacts {
                 }
                 if let freePose, !closed, correctionPeak > 1e-8 {
                     closed = true
-                    selfContact.project(shells: shells, final: true, freePose: freePose)
+                    selfContact.project(shells: shells, final: true, freePose: freePose, report: report)
                     projected += selfContact.projected
                     if selfContact.projected > 0 { continue }
                 }
@@ -152,7 +152,7 @@ final class DynamicsContacts {
                 }
                 stabilizing = false
             }
-            solve(shells, bodies, floor, dt, audit: true)
+            if report { solve(shells, bodies, floor, dt, audit: true) }
         }
         if checkedFolds {
             unresolved += selfContact.unresolved

@@ -37,7 +37,7 @@ final class DynamicsSelfContact {
     typealias Reactions = [ObjectIdentifier: [Int: DynamicsPoint]]
 
     func project(shells: [DynamicsShell], final: Bool = false, freePose: [[DynamicsPoint]]? = nil,
-                 reactions: Reactions? = nil) {
+                 reactions: Reactions? = nil, report: Bool = true) {
         projected = 0
         unresolved = 0
         maxPenetration = 0
@@ -52,7 +52,7 @@ final class DynamicsSelfContact {
             group = FoldGroup(shells)
             groups[key] = group
         }
-        group.solver.solve(shells, final: final, freePose: freePose, reactions: reactions)
+        group.solver.solve(shells, final: final, freePose: freePose, reactions: reactions, report: report)
         projected = group.solver.projected
         unresolved = group.solver.unresolved
         maxPenetration = group.solver.maxPenetration
@@ -295,7 +295,7 @@ private struct FoldSolver {
 
     /// Return the first pair not yet processed. New candidate generation
     /// reads only the frozen envelopes, never the projected positions.
-    private mutating func refresh(measure: Bool, protect: Bool, separationOnly: Bool) -> Int {
+    private mutating func refresh(measure: Bool, protect: Bool, separationOnly: Bool, process: Bool = true) -> Int {
         var changed = false
         for i in x.indices {
             let tube = tubes[i]
@@ -379,6 +379,7 @@ private struct FoldSolver {
             tree.search(vertices: pointRoot, faces: faceRoot, edges: edgeRoot,
                         batches: batches, workers: workers) {
                 discardChanged(flags)
+                guard process else { return }
                 for i in pairs.indices {
                     resolve(i, measure: measure, protect: protect, separationOnly: separationOnly)
                 }
@@ -405,7 +406,7 @@ private struct FoldSolver {
     }
 
     mutating func solve(_ shells: [DynamicsShell], final: Bool, freePose: [[V]]?,
-                        reactions: DynamicsSelfContact.Reactions?) {
+                        reactions: DynamicsSelfContact.Reactions?, report: Bool) {
         let separationOnly = freePose != nil
         crossedPlane = false
         projected = 0
@@ -494,7 +495,11 @@ private struct FoldSolver {
         guard final else { return }
         unresolved = 0
         maxPenetration = 0
-        let first = refresh(measure: true, protect: false, separationOnly: false)
+        // Every pass above made a correction, so projected already carries
+        // activity into the coupled solve. Preserve candidate lifetimes and
+        // ordering even on substeps whose residuals will be overwritten.
+        let first = refresh(measure: true, protect: false, separationOnly: false, process: report)
+        guard report else { return }
         for index in first..<pairs.count { resolve(index, measure: true) }
     }
 

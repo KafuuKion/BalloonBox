@@ -353,7 +353,9 @@ final class DynamicsWorld {
                         for b in bodies where b.inverseMass > 0 { b.support(on: floor, dt: h) }
                     }
                 }
-                contacts.finish(shells: shells, bodies: bodies, floor: floor, dt: h)
+                // Only the final substep publishes its residuals. All
+                // substeps still project every contact and count its motion.
+                contacts.finish(shells: shells, bodies: bodies, floor: floor, dt: h, report: left == 1)
             }
             updateOccupancy(measure: inBalance)
             projected += contacts.projected
