@@ -16,7 +16,11 @@
 
 保存了新物理帧的项目使用版本25（`SceneShellState.schemaVersion == 2`）。每只气球的`checkpoint.openWalls[].dynamics`仅记录本地坐标的物理控制笼状态：膜面位置、速度、壁厚、气量、容积、相对气压、腔内道具及已占用容积，不再写入事后显示补丁块（降低50+步撤销/重做内存开销）。重新打开时保留保存的那一帧，点击「继续物理」即可续算；恢复状态初始将无阻碍步数置零，保证撤除道具后先按纯弹性AVBD回弹。
 
-版本24存档向下无损兼容：旧版可解码保留的可选字段（`compression`、`meshPatch`、`surfaceContacts`、`supportPlane`、`peerPlanes`）在读取时自动忽略；对于旧版Round v11使用`RingGrid`缩减网格保存的v24帧（`schemaVersion == nil`且节点数小于全节点数），恢复时由`AssetShell.migrateLegacyV24State`自动无损上采样至v25全节点网格（保留位置、速度、非负壁厚及`inside`列表）。版本23及以前的充放气形变沿用原显示面读取，恢复时从内外壁重建中面。下面关于`nodes`的说明适用于旧格式。[本机回读与续算记录](OpenWorld-2026-12-26.md)
+**v24读取仍有阻塞。** 2026-12-29按[v24三球原件](Refactor/Evidence.md#v24三球场景)和`c12051f`静态核对。三只气球都保存了`checkpoint.openWalls[].dynamics`。[解码入口](https://github.com/KafuuKion/BalloonBox/blob/c12051f3b81b2f4cbec2d944a73ac0e33045b71a/Sources/BalloonBox/SceneDocument.swift#L903-L951)允许版本24，随后调用`validate()`。[版本校验](https://github.com/KafuuKion/BalloonBox/blob/c12051f3b81b2f4cbec2d944a73ac0e33045b71a/Sources/BalloonBox/SceneDocument.swift#L1054-L1111)为含这类状态的项目要求版本25，现有例外没有覆盖24。按该路径，样例会在恢复网格前被判为`invalidContents`。跨版本重开、续算和另存仍待实机验证。
+
+[Round迁移逻辑](../Sources/BalloonBox/Dynamics/AssetShell.swift)在[恢复物理状态](../Sources/BalloonBox/SceneDynamics.swift)时处理旧版`RingGrid`缩减网格。验收需核对位置、速度、非负壁厚与腔内道具列表。旧帧中的可选字段`compression`、`meshPatch`、`surfaceContacts`、`supportPlane`与`peerPlanes`仅用于解码旧格式，v25新帧不写入这些字段。
+
+版本23及以前的充放气形变沿用原显示面读取，恢复时从内外壁重建中面。下面关于`nodes`的说明适用于旧格式。[本机回读与续算记录](OpenWorld-2026-12-26.md)
 
 ## 保存和恢复范围
 

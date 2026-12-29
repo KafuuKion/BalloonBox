@@ -22,6 +22,12 @@
 |Donut D20 v5|90,987,619|`21b1adc9cf6199be81af5ac1cace729574971c051111b9fdec0f4158b5fc9aaf`|`e46be08a96d7db1b00f7f6d0e932b126c4eee63d5ea133eec55eee4b9f8d77e9`|
 |Treble|56,558,052|`3c60a969ac1eca77fc9233c86acae955d604d8dbee6742e0ecba95f569f9de84`|`86223e3ca3861fa7beeafacd3200214d1e17075e702a85069db701b9acea3e94`|
 
+## v24三球场景
+
+跨版本重开请取[58d947d的原始验收包](https://drive.google.com/file/d/1vTtM6hMI46qE0pLWzYuwwvvcPCen7_8o/view)内的`sample/三球同场充放气.bbproj`，同目录有预览图。保留一份原件，使用副本验收。外层ZIP的字节数与SHA-256见[交接清单](Evidence/CloudFiles.csv)中`BalloonBox-World-58d947d-Source-and-Receipts-20261227-0119.zip`一行。项目本身为3,269,262字节，包内`SHA256SUMS.txt`记录的SHA-256为`5a4119d79e9c1ba11b1294a576c62eaad0c6a68b81442dec54b6712b8327e746`。
+
+场景书签对应上表的三份12月4日OPEN原包。换机时保留原文件名，按四端点指纹核对。分别检查各对象的位置、速度与壁厚数组长度。Round的三个数组均为1,401项，Donut均为4,159项，Treble均为4,183项，三份物理状态均未写入`schemaVersion`。用这份文件复核[版本校验与Round网格迁移](../Scene-Document.md#充放气气球的连续物理存档)，再做[重开与续算验收](../Manual-Acceptance.md#3-充放气接触和形状)。
+
 ## 七族GLB交接包
 
 从[3D艺术与资产详情](https://drive.google.com/file/d/12YXuIJfXzr_YPMyt5qAtY4Uaciv11K_Y/view)的「BalloonBox交接资料与历史恢复」进入2026-12-27七族28态统一交接目录。导入时选择每族的`01-<family>-D-P-N-MAX-GLB.zip`。保留Heart原四态。Donut的静态D为TIED，复现历史OPEN D时使用上表的Donut D20 v5原包。

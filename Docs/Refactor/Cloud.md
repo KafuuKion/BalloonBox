@@ -6,7 +6,7 @@
 
 从[BalloonBox项目详情](https://drive.google.com/file/d/1_NOGZlExjMJgYZB2LjWqJw59CKgV-Q3Y/view)或[3D艺术与资产详情](https://drive.google.com/file/d/12YXuIJfXzr_YPMyt5qAtY4Uaciv11K_Y/view)的「BalloonBox交接资料与历史恢复」打开七族统一交接目录和逐件地图。按[整包与端点摘要](Evidence.md#七族glb交接包)核对应用输入。交接目录中的`editable-source-index.json`列出22份可编辑原件，`PHYSICAL-COMPLETED-INDEX.json`对应403条工程记录。
 
-按历史记录恢复时，在逐件地图中搜索原Drive ID。先看「状态」和「替代位置」。同内容副本按「替代ID」取回。合并压缩的文件按「归档组名」找齐新卷，在空目录解压后按原清单和依赖关系重组。原始审批范围和试验结论以各自记录为准。
+按历史记录恢复时，在[逐件地图](https://drive.google.com/file/d/1615dQeSh_Jq0wxdbFZ0k2psWd8SsU_Ox/view)中搜索原Drive ID，查看「状态」「替代位置」和恢复方法。同内容副本按「替代ID」取回。合并压缩的文件按「归档组名」找齐新卷，在空目录按原清单和依赖顺序重组。标为「只留结论」的条目可在[迁移总账](https://drive.google.com/file/d/1_-QI_LVAP2jrCDT97S0QFIjSGjSX6iRC/view)的`balloonbox_3d_20261229.summary_records`中查到依据、适用范围和复现限制。原始审批范围和试验结论以各自记录为准。旧项目的跨版本验证可从[v24三球原件](Evidence.md#v24三球场景)开始。
 
 ## 增量索引的范围
 

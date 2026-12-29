@@ -12,7 +12,7 @@
   3. 顶着固定板/道具继续充气时颈部自由同步拉长撑宽，撤板后同步变短变细回弹，全程不自动暂停、不冻结气量；
   4. 腔内道具（方块、球体、`torus.usdz`）放空包裹、拖动折返与回充 0 穿模、0 换侧；拖动松手最后一段位移连贯，固定道具松手后无异常滑移；
   5. 同一作用点同向持续调力时场景保持推进，停止单只气泵时其他自由物体照常下落/运动；
-  6. 旧 v24 `.bbproj` 项目（含旧 Round 缩减网格项目如 `三球同场充放气.bbproj`、`Round-自由环形道具.bbproj`）无损打开并升级保存为 v25，水晶材质壁厚与写实静帧 Tier-2 精修正常，HDR/HEIC/EXIF/PSD/VRM/Quick Look 无回归。
+  6. 旧 v24 `.bbproj` 项目（含旧 Round 缩减网格项目如[三球同场充放气.bbproj](Refactor/Evidence.md#v24三球场景)、`Round-自由环形道具.bbproj`）无损打开并升级保存为 v25，水晶材质壁厚与写实静帧 Tier-2 精修正常，HDR/HEIC/EXIF/PSD/VRM/Quick Look 无回归。
 - **已知非阻塞艺术项**：`Bunny` 静态 MAX 姿态主体相对 Normal 略有拉长变形（属静态资产形态微调，非物理阻塞项，待后续有 Blender 环境时低成本调整）。
 
 ---
@@ -45,7 +45,9 @@
 
 ## 3. 充放气、接触和形状
 
-打开[三球同场充放气](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/三球同场充放气.bbproj>)，点「继续物理」。从左到右，Round充气、Donut放气、Treble充气，初始速率分别为每秒2、1、2升。把Round改为每秒5升，点「保持当前气量」，核对Round的当前气量与目标气量相同。撤回后再拖动目标气量反向放气。留意另两只气球是否持续按各自速率变化。项目保存了三种取景，附[项目预览](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/58d947d/三球同场.png>)。
+跨机器验收使用[v24三球原件和同包预览](Refactor/Evidence.md#v24三球场景)。先检查[项目版本校验](Scene-Document.md#充放气气球的连续物理存档)。打开副本后确认三份12月4日原包均已关联，续算并另存为v25，再重开检查保存帧和三种取景。
+
+在原机可直接打开[三球同场充放气](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/三球同场充放气.bbproj>)，点「继续物理」。从左到右，Round充气、Donut放气、Treble充气，初始速率分别为每秒2、1、2升。把Round改为每秒5升，点「保持当前气量」，核对Round的当前气量与目标气量相同。撤回后再拖动目标气量反向放气。留意另两只气球是否持续按各自速率变化。项目保存了三种取景，附[项目预览](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/58d947d/三球同场.png>)。
 
 直接打开本机样例[Round](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/Round-自由环形道具.bbproj>)、[Donut](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/Donut-自由环形道具.bbproj>)、[Treble](</Users/kion_ct/.codex/visualizations/2026/12/12/01a26808-f2b4-7041-9ac3-867462b83b29/BalloonBox/2026-12-26/samples/本机验收/Treble-自由环形道具.bbproj>)。三份项目都已放入自由环形道具，保存到放空至正常区间的35%，默认选中道具。选中气球可查看气体体积和道具在腔内占用的体积。打开后点「继续物理」，立即横拖约20毫米再折返。要看局部，选择「环形道具近景」。要充到最大，切到「完整充放气」并选中气球。样例从本机读取模型原件，Finder预览可用上方带预览图的摄影项目检查。
 

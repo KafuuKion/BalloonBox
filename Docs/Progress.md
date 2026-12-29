@@ -6,7 +6,7 @@
 
 - **吸收原主线修复与审计加固**：
   - **连续调力与停泵场景时钟（吸收 `origin/main` `7cdb1f3`）**：[SceneState.swift](../Sources/BalloonBox/SceneState.swift) 在原作用点同向持续调力时保留已算完的物理步（新参数从下一步生效），取消单个气泵或无气流清除施力时不再抹除其他物体的待积分时间。
-  - **v24 存档无损兼容（Round `RingGrid` 自动迁移）**：[AssetShell.swift](../Sources/BalloonBox/Dynamics/AssetShell.swift) 与 [SceneDynamics.swift](../Sources/BalloonBox/SceneDynamics.swift) 为 v24 旧版 Round 缩减网格（`schemaVersion == nil`）补齐按需无损上采样迁移（位置、速度、非负壁厚及腔内道具列表全保留），消除打开旧版 Round `.bbproj` 时节点数不匹配导致的 `invalidContents` 报错。
+  - **v24存档仍受版本校验阻挡。** 合流时已在[AssetShell.swift](../Sources/BalloonBox/Dynamics/AssetShell.swift)和[SceneDynamics.swift](../Sources/BalloonBox/SceneDynamics.swift)增加Round缩减网格迁移。12月29日核对[三球原件](Refactor/Evidence.md#v24三球场景)发现，含旧物理状态的项目仍会在迁移前被[版本校验](Scene-Document.md#充放气气球的连续物理存档)拒绝。跨版本重开和续算仍待验收。
   - **拖动释放两阶段连续性与固定道具零残留速度**：[SceneDynamics.swift](../Sources/BalloonBox/SceneDynamics.swift) 与 [AVBDSolver.swift](../Sources/BalloonBox/Dynamics/AVBD/AVBDSolver.swift) 在释放帧保留完整扫掠位移，扫掠后再解除 `dragging` 并应用释放速度；固定道具扫掠结束后清零速度，避免后续摩擦残留虚假表面速度。
   - **根治 Round BX-50 放空自碰爆炸回归（14.6 GB / 49 分钟 → 2 分 20 秒）**：将 `AVBDSolver` 增量延拓预测严格限定于完全无阻碍工况（存在任何有限道具、局部施力、自由释放或多球时退回 100% 纯 Coupled-Gas AVBD）；为 [SpatialHashContact.swift](../Sources/BalloonBox/Dynamics/AVBD/SpatialHashContact.swift) Edge-Edge 自碰加入法向锥剔除（`dot > 0.55`）与每点/每边/总量硬上限。
   - **消除并发数据竞争与静态精修隔离**：`solveColorSlice` 改为按分块规约刚体冲量 + 每色批只读快照 `xColorRead` 消除多线程数据竞争；`refineForStill` 改为在独立临时 `WorldV2` 上执行，确保暂停移动/撤销重做后始终同步且不污染实时求解状态；恢复旧物理帧时 `unobstructedSteps = 0` 保证删道具后先走 45 帧纯弹性 AVBD 回弹。
@@ -28,7 +28,7 @@
 2. **工程小缺口与可在命令行补齐的回归核对（非架构阻塞）**：
    - **菜单与提示文案同步**：[WorkspaceView.swift](../Sources/BalloonBox/WorkspaceView.swift#L221)、[WorkspaceDocumentOpenEvents.swift](../Sources/BalloonBox/WorkspaceDocumentOpenEvents.swift#L7) 与 [WorkspaceDroppedFile.swift](../Sources/BalloonBox/WorkspaceDroppedFile.swift#L65-L66) 仍显示「导入充放气气球（Round v11、Donut、Treble）…」，需更新为涵盖全部 7 族的文案。
    - **其余 5 族新版 GLB 的 BX-50 全套离屏复核**：目前旧 NPZ 3 族与新版 GLB `Heart`、`Bunny` 已全绿；新版 GLB `Round`、`Donut`、`Treble`、`Notes`、`Rabbit-cookie` 仅完成了无阻碍 12 帧实时审计，尚未逐一跑完固定／自由方块与 `torus.usdz` 8 项 BX-50。
-   - **专项回归补跑**：使用真实历史 v24 Round `.bbproj`（如 `三球同场充放气.bbproj`）实测跨版本重开与续算；在重构版上补跑旧主线同口径的「35% 重开横拖 20 mm 折返 + 放空静置 1 秒」物理中面与绘制双壁自交统计；在 `main` 合流版上复跑一轮未改动模块（VRM、深度编辑／遮挡蒙版、镜头散景、`--offscreen-carrier-regression-check`、`--offscreen-workspace-navigation-check`、`--offscreen-project-checkpoint-save/reopen`）收口回归。
+   - **专项回归补跑**：使用真实历史 v24 Round `.bbproj`（如[三球同场充放气.bbproj](Refactor/Evidence.md#v24三球场景)）实测跨版本重开与续算；在重构版上补跑旧主线同口径的「35% 重开横拖 20 mm 折返 + 放空静置 1 秒」物理中面与绘制双壁自交统计；在 `main` 合流版上复跑一轮未改动模块（VRM、深度编辑／遮挡蒙版、镜头散景、`--offscreen-carrier-regression-check`、`--offscreen-workspace-navigation-check`、`--offscreen-project-checkpoint-save/reopen`）收口回归。
 3. **低优先级项、云端资产微调与暂缓线**：
    - **静态艺术微调（依赖云端 Blender，BX-09）**：`Bunny` 静态 MAX 主体相对 Normal 略有拉长变形；Treble 画出形进一步微调（BX-57，低优先级，现状已可保底）。
    - **BX-51 触控板压感（Force Touch）按压膜**：待决第 17 项已定方向，尚未实现。
