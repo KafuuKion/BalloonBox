@@ -22,6 +22,24 @@
 |Donut D20 v5|90,987,619|`21b1adc9cf6199be81af5ac1cace729574971c051111b9fdec0f4158b5fc9aaf`|`e46be08a96d7db1b00f7f6d0e932b126c4eee63d5ea133eec55eee4b9f8d77e9`|
 |Treble|56,558,052|`3c60a969ac1eca77fc9233c86acae955d604d8dbee6742e0ecba95f569f9de84`|`86223e3ca3861fa7beeafacd3200214d1e17075e702a85069db701b9acea3e94`|
 
+## 七族GLB交接包
+
+从[3D艺术与资产详情](https://drive.google.com/file/d/12YXuIJfXzr_YPMyt5qAtY4Uaciv11K_Y/view)的「BalloonBox交接资料与历史恢复」进入2026-12-27七族28态统一交接目录。导入时选择每族的`01-<family>-D-P-N-MAX-GLB.zip`。保留Heart原四态。Donut的静态D为TIED，复现历史OPEN D时使用上表的Donut D20 v5原包。
+
+先按目录中的`00-SHA256SUMS.txt`核对整包，再按包内`MANIFEST.json`和`SHA256SUMS.txt`核对四个GLB。应用按[端点顺序](../../Sources/BalloonBox/RoundOpenSource.swift)依次读取D、P、N、MAX原始字节，连续计算一次SHA-256。表中两列摘要取自2026-12-29回读的七个原包。
+
+|族|ZIP字节|ZIP SHA-256|四端点内容SHA-256|
+|---|---:|---|---|
+|Round|29,774,641|`08341fdcdf0e8bedeebee4306a15aef8918557a661a588d275df4a2a1deec075`|`ddcfae10cdb2b2679b650bb59c91425547557574f183d9970cc3413f27507e36`|
+|Donut|76,857,842|`91b7409a6dac33e7bbc6702e5ac71b79696619fb1527ec572a1e71ff9e0f6623`|`fe22868e4ac7ec6ca2b96a60caaefed7569ce91c6e70a322b344ec0f55ae67aa`|
+|Treble|67,723,920|`492b18d6cc3580c7c26db21817ea1d67217964779dcfa459697847705052109f`|`ac40a4cf3ed8e5d7cfdb42c4eb7fcc33808e575912aa8770e01c0fb917518b73`|
+|Notes|66,059,287|`df7468a6092b991cbf75561401ff582762fd42b30dc63a45bd980c303f7df122`|`c48ce6da4da73b8405de5ac765e098fed9e49cc76ccd016cf0e131a4c49fd453`|
+|Bunny|82,082,090|`3eb90170a5026bf505cdda7e5f958acfa8ea8250a4d6f6f9701e10134ce15691`|`2dbf9abb5ca69cdc0c4162328d08e1d368256c4c84e61d4a9e459a73735c23df`|
+|Rabbit-cookie|64,984,139|`8ff71d0cbbfb3adaa0f960c48e3e77ae8766f0ba031917e3ff44c02b980fcd5a`|`de21994a740cf311db790057b26fc09806dd0850668fbd8119c30e821c982f99`|
+|Heart|56,520,862|`94b6c7a3c4c33c5de588ba8e091e0e39689ef5636a458c0e2a4cf2c8abf926d7`|`b157b5fca27eaf8aa5caceb572c36897017e24624656cab07030ac46b1709224`|
+
+重开旧项目时保留原包名和书签。若需重新定位，先核对项目所记的内容指纹，再按[场景文档](../Scene-Document.md)核对v24到v25的状态恢复。模型来源、材质审批与物理目标分别见[云端资料说明](Cloud.md)。
+
 ## 最小复现选择
 
 现成命令及其覆盖范围见[测试指引](../Testing-Guide.md)。下面从仓库根目录构建独立诊断App，按实际问题选一条。环境变量`ROUND_ZIP`、`DONUT_ZIP`、`TREBLE_ZIP`指向上述原件的本机绝对路径。首次拟合需要时间，确认缓存指纹及推导代数后可以复用。

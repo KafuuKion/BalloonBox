@@ -214,6 +214,6 @@ python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
 
 ## 需求文档
 
-- [现行需求](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束（BX-01–60），B区记录阶段判断和技术方案。2026-12-03 起以仓库内文件为准；[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)停在 v0.25。
-- [变更历史](Docs/BalloonBox-Requirements-History.md)按轮次追加有明确来源的需求变更。[Drive原件](https://drive.google.com/file/d/19y-fZbaFOwQciNeymvIhtrf5LEiwj3qQ/view)停在 v0.25，之后的变更只记在仓库。
+- [现行需求](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束（BX-01至BX-65），B区记录阶段判断和技术方案。2026-12-03起以仓库内文件为准。[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)保留2026-11-28的v0.28，记录至BX-48。
+- [变更历史](Docs/BalloonBox-Requirements-History.md)按轮次追加有明确来源的需求变更。[Drive原件](https://drive.google.com/file/d/19y-fZbaFOwQciNeymvIhtrf5LEiwj3qQ/view)记录至2026-11-28的v0.28，后续变更见仓库。
 - [待决事项](Docs/Pending-Decisions.md)集中列出需要用户决定、或只能在设备上验收的项。

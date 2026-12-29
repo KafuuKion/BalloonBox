@@ -2,6 +2,12 @@
 
 [交接入口](README.md)　[本机经验](Native.md)　[107份资料索引](Evidence/CloudFiles.csv)
 
+## 现行资料入口
+
+从[BalloonBox项目详情](https://drive.google.com/file/d/1_NOGZlExjMJgYZB2LjWqJw59CKgV-Q3Y/view)或[3D艺术与资产详情](https://drive.google.com/file/d/12YXuIJfXzr_YPMyt5qAtY4Uaciv11K_Y/view)的「BalloonBox交接资料与历史恢复」打开七族统一交接目录和逐件地图。按[整包与端点摘要](Evidence.md#七族glb交接包)核对应用输入。交接目录中的`editable-source-index.json`列出22份可编辑原件，`PHYSICAL-COMPLETED-INDEX.json`对应403条工程记录。
+
+按历史记录恢复时，在逐件地图中搜索原Drive ID。先看「状态」和「替代位置」。同内容副本按「替代ID」取回。合并压缩的文件按「归档组名」找齐新卷，在空目录解压后按原清单和依赖关系重组。原始审批范围和试验结论以各自记录为准。
+
 ## 增量索引的范围
 
 [CloudFiles.csv](Evidence/CloudFiles.csv) 记录下述两次快照之间的增量。仅应用详情引用 28 项，仅云端 3D 详情引用 78 项，两边共用 1 项，记录的文件大小合计 1,299,265,371 字节。这里的范围仅表示哪份详情引用过文件。核对当前交付、所属项目或实际占用时，需要另查实时父目录、权限和计费数据。

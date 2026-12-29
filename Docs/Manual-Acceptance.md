@@ -1,5 +1,7 @@
 # 人工验收
 
+从[七族GLB交接包及摘要](Refactor/Evidence.md#七族glb交接包)查找每族的四态ZIP。复核旧项目时按[12月4日三族原包与指纹](Refactor/Evidence.md#版本和可用资料)重联，保留项目原来使用的版本。
+
 ## AVBD V2 主线版验收补充（2026-12-27，`main` @ `0047505`，含审计加固 `aef935b`）
 
 最新本机验签版本由 `bash Scripts/build_app.sh` 构建输出至 `${TMPDIR}/BalloonBox-build/BalloonBox.app`（含 `BalloonBoxProjectQuickLook.appex`，`codesign --verify --deep --strict` 通过，零 `AVBDBench`/离屏代码编入）。详细实测指标与剩余事项盘点见 [Progress.md](Progress.md) 与 [AVBD-V2-Progress.md](Refactor/AVBD-V2-Progress.md)。
