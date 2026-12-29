@@ -2,6 +2,14 @@
 
 [交接入口](README.md)　[本机经验](Native.md)　[107份资料索引](Evidence/CloudFiles.csv)
 
+## 增量索引的范围
+
+[CloudFiles.csv](Evidence/CloudFiles.csv) 记录下述两次快照之间的增量。仅应用详情引用 28 项，仅云端 3D 详情引用 78 项，两边共用 1 项，记录的文件大小合计 1,299,265,371 字节。这里的范围仅表示哪份详情引用过文件。核对当前交付、所属项目或实际占用时，需要另查实时父目录、权限和计费数据。
+
+- [静态索引](Evidence/BS3D-Current-Static-Art-20261226.json)的 28 项形体指向 22 个可编辑源 ID。其中 13 个可在增量表查到，另 9 个沿用已有原件。四个合包各被多个形体引用。例如 `Four-Fixed-MAX` 仍供 Bunny、Notes、Rabbit-cookie 使用，Heart 沿用旧件的决定只涉及 Heart。
+- [物理目标 r2](Evidence/BS3D-Current-Physical-Target-Index-20261226-r2.json)保留了上一版入口及独立几何来源。Donut 的静态 D 为 TIED，原 OPEN D 仍需保留。七族 GLB 统一交接另见[后续接入记录](AVBD-V2-Progress.md)和[原包指纹](Evidence.md)。
+- [水晶绑定清单](Evidence/APPROVED-MATERIAL-MANIFEST.json)中的 `review_archive_drive_id` 指向审阅样本（[BX-61 认可范围](../BalloonBox-Requirements.md)），`source_static_index_drive_id` 指向静态索引。材质包、审阅样本与可编辑几何分别承担不同的复现步骤。
+
 ## 本次同步范围
 
 按北京时间2026年12月27日09:07的两份云端详情，与12月26日15:22保存的两份全文逐行比较。读取的是整个文件。BalloonBox新改28个非空行，3D艺术与资产新改33个非空行，多数为含多次试验的大段记录。两者分别引用29和79个Drive文件，共用一份水晶材质包。索引按文件ID去重，107份均核对Drive文件名、大小、更新时间、SHA-256。远端Git的main基线为`d676b99`，云端原生版本与本地同源。

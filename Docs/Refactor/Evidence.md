@@ -4,21 +4,23 @@
 
 ## 版本和可用资料
 
+[现行验收清单](../Manual-Acceptance.md)同时使用 12 月 27 日统一交接中的七族四态 GLB 包和 12 月 4 日的三族 OPEN 原包。旧项目重联还依赖[原名、书签和内容指纹](../Scene-Document.md)。下表对应重构前的交接，后续版本见[开发进展](../Progress.md)。
+
 |对象|可复核入口|边界|
 |---|---|---|
-|最新本机产品|[8f4580f](https://github.com/KafuuKion/BalloonBox/commit/8f4580f1a94b975444aba365d4377e97f32ca95c)，源码树`fc0bb2909f7cf3ba3fd2278314a3442497b251a3`|0.1.0，Apple Silicon，macOS 26以上。本机临时签名，App和Quick Look扩展严格验签、ZIP解包回读通过。|
-|构建与恢复|[源码增量、签件回执、局部施力记录](https://drive.google.com/file/d/1T6fVb42sxUZA9ym8-rmEye6KqEmL2GZ7/view)，[本机发行入口](../Manual-Acceptance.md)|发行ZIP为7874469字节，SHA-256为`5e720e0181f46130cbde4962a9b09893f3dbee887f7202f501258f14c1dfa50f`。恢复包是源码和证据，发行App留在本机。|
+|重构前的交接产品|[8f4580f](https://github.com/KafuuKion/BalloonBox/commit/8f4580f1a94b975444aba365d4377e97f32ca95c)，源码树`fc0bb2909f7cf3ba3fd2278314a3442497b251a3`|0.1.0，Apple Silicon，macOS 26以上。本机临时签名，App和Quick Look扩展严格验签、ZIP解包回读通过。|
+|构建与恢复|[源码增量、签件回执、局部施力记录](https://drive.google.com/file/d/1T6fVb42sxUZA9ym8-rmEye6KqEmL2GZ7/view)，[人工验收入口](../Manual-Acceptance.md)|发行ZIP为7874469字节，SHA-256为`5e720e0181f46130cbde4962a9b09893f3dbee887f7202f501258f14c1dfa50f`。恢复包是源码和证据，发行App留在本机。|
 |解开态原包|[Round v11](https://drive.google.com/file/d/1SghVKyBfgP9KMDch819uvJaW0OBiwWqV/view)、[Donut D20 v5](https://drive.google.com/file/d/1pyuEQ7o5wd5s7WU2shpGm__9Z_n0qDMp/view)、[Treble](https://drive.google.com/file/d/1XPnlr6Blp_MDOx9xugaz1xFCEocc_VKw/view)|12月4日原件。应用指纹按D、P、N、MAX四份端点内容依次计算，区别于压缩文件摘要。|
 |环形道具|[torus.usdz](Evidence/torus.usdz)、[生成源](Evidence/MakeTorus.py)|本机12月26日试验的288点、576面闭合环面，主半径28毫米、管半径11毫米，进入夹具后按气腔调整缩放。SHA-256为`1b0fd1fe106d0b4467aa9b6f67904548a19d37eb903be0f95bdf05818ff10d56`。生成源以独占方式创建同目录文件，复现时复制到空目录执行。|
-|新版静态和物理资料|[云端文件列表](Evidence/CloudFiles.csv)、[静态索引](Evidence/BS3D-Current-Static-Art-20261226.json)、[物理目标](Evidence/BS3D-Current-Physical-Target-Index-20261226-r2.json)|目录含原始Drive地址和内容摘要。按原件、候选几何、已审艺术、已审材质和物理试验分开使用。|
+|12月26日静态和物理资料|[云端文件列表](Evidence/CloudFiles.csv)、[静态索引](Evidence/BS3D-Current-Static-Art-20261226.json)、[物理目标](Evidence/BS3D-Current-Physical-Target-Index-20261226-r2.json)|目录含原始Drive地址和内容摘要。按原件、候选几何、已审艺术、已审材质和物理试验分开使用。|
 
-应用三份原始OPEN资产的内容指纹如下。
+[原包回执](../Continuation-2026-12-12.md#原件与夹具)记录 ZIP 字节数和整包摘要。[应用](../../Sources/BalloonBox/OpenBalloonPackage.swift)按 D、P、N、MAX 顺序对四份端点的原始字节连续计算 SHA-256。若重新压缩，核对外包和端点两层摘要，并另查清单和附件是否齐全。
 
-|文件|端点内容SHA-256|
-|---|---|
-|Round v11|`52d631383ff4b1583975fcdfd244c29c249e71c2cffbfe8cd5497b9ffc8bcc86`|
-|Donut D20 v5|`e46be08a96d7db1b00f7f6d0e932b126c4eee63d5ea133eec55eee4b9f8d77e9`|
-|Treble|`86223e3ca3861fa7beeafacd3200214d1e17075e702a85069db701b9acea3e94`|
+|原包|ZIP 字节|ZIP SHA-256|端点内容 SHA-256|
+|---|---:|---|---|
+|Round v11|32,453,278|`d4964d3c507c7f9a9ed36f3e9b36def2d088348cff69bc34f5fbab9fc04642a1`|`52d631383ff4b1583975fcdfd244c29c249e71c2cffbfe8cd5497b9ffc8bcc86`|
+|Donut D20 v5|90,987,619|`21b1adc9cf6199be81af5ac1cace729574971c051111b9fdec0f4158b5fc9aaf`|`e46be08a96d7db1b00f7f6d0e932b126c4eee63d5ea133eec55eee4b9f8d77e9`|
+|Treble|56,558,052|`3c60a969ac1eca77fc9233c86acae955d604d8dbee6742e0ecba95f569f9de84`|`86223e3ca3861fa7beeafacd3200214d1e17075e702a85069db701b9acea3e94`|
 
 ## 最小复现选择
 
@@ -42,7 +44,7 @@ prop="$PWD/Docs/Refactor/Evidence/torus.usdz"
 
 ## 眼孔候选如何恢复
 
-三个补丁均来自独立构建的源码快照，相对同一个`8f4580f`，各自包含`AssetShell.swift`、`AssetSurface.swift`、`SurfaceCreases.swift`的差异。它们是备选方案，在独立工作树中任选其一。fair75和peak76保留原试验的诊断输出。最后一次构建成功的候选是smooth77，正式产品仍为原基线。
+[候选补丁目录](https://github.com/KafuuKion/BalloonBox/tree/fbd04395f2520172947bea9aeb7f1289f44969e1/Docs/Refactor/Candidates)中的三个补丁均来自独立构建的源码快照，相对同一个`8f4580f`，各自包含`AssetShell.swift`、`AssetSurface.swift`、`SurfaceCreases.swift`的差异。它们是备选方案，在独立副本中任选其一。fair75和peak76保留原试验的诊断输出。当时最后一次构建成功的候选是smooth77。
 
 |候选|已有结果|未解决的问题|
 |---|---|---|
@@ -52,12 +54,19 @@ prop="$PWD/Docs/Refactor/Evidence/torus.usdz"
 
 前两版五档的物理中面、参考面、厚度数据与既有捕获一致，变动区未检出严格穿面，内外壁相邻面未检出超过90°。以上开口数值只比较原包MAX同一坐标系下沿深度方向投影的外壁，栅格0.025毫米。新几何r0开口的量级不同，详见[几何装载报告](../Geometry-2026-12-26.md)。
 
-```sh
-git apply --check Docs/Refactor/Candidates/smooth77.patch
-git apply Docs/Refactor/Candidates/smooth77.patch
+```bash
+# 在包含完整历史的仓库根目录，将独立副本还原到空目录。无需切换当前分支。
+set -eo pipefail
+dest="$(mktemp -d)"
+git archive 8f4580f1a94b975444aba365d4377e97f32ca95c Sources/BalloonBox/Dynamics | tar -xf - -C "$dest"
+git show fbd04395f2520172947bea9aeb7f1289f44969e1:Docs/Refactor/Candidates/smooth77.patch > "$dest/smooth77.patch"
+(cd "$dest" && git apply --check smooth77.patch && git apply smooth77.patch)
+echo "$dest"
 ```
 
 [三组源码摘要](Evidence/CandidateSources.csv)可核对补丁应用前后文件。[smooth77云端恢复包](https://drive.google.com/file/d/1F5mVcE-cMVBwFsj1nk4r4Cd0JjhgbbFO/view)保留两套源码、选帧、五档预览及回读记录。[33份捕获文件指纹](Evidence/smooth77-sha256.txt)中每行依次为SHA-256、文件名和字节数。完整捕获留在本机。
+
+另有[折层试验交接](https://github.com/KafuuKion/BalloonBox/blob/66a461f56db2d12f8672434148a412b246048102/Docs/Refactor/Compare-2026-12-27.md)中的 `firstField`、`localGate` 和 `stillCover`。复核时从 `66a461f` 提取对应补丁，以 `50479ee` 为源码基线，每次只试一个。Git 中的补丁只能还原源码差异，恢复选帧、签件和原始输入仍需各自的回执与原件。
 
 ## 核对原则
 
